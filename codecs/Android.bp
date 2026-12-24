@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// igsi-codecs: iOS's video decoding and encoding on the phone's hardware codecs.
+cc_binary {
+    name: "igsi-codecs",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: [
+        "codecsd.cpp",
+        "decoder.cpp",
+        "encoder.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    header_libs: ["media_plugin_headers"],
+    shared_libs: [
+        "libbinder_ndk",
+        "libhidlbase",
+        "liblog",
+        "libmediandk",
+    ],
+    init_rc: ["igsi-codecs.rc"],
+}
+
+// The links' bytes (protocol.h).
+cc_test_host {
+    name: "igsi_codecs_protocol_test",
+    gtest: false,
+    srcs: ["protocol_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

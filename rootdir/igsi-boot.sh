@@ -191,6 +191,9 @@ kernel)
         args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 iGSI"
         ;;
     esac
+    # iOS's video decoding on the phone's codecs (igsi-codecs): the iPhone's VideoToolbox only.
+    [ -n "$S" ] || [ "$(getprop persist.igsi.hwvideo)" = 0 ] ||
+        args="$args --avc-decoder --hevc-decoder"
     $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
         --battery-socket $LOG/battery.sock \
         --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args \

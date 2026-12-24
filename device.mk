@@ -37,6 +37,9 @@ PRODUCT_PACKAGES += \
     igsi-audio-services \
     igsi-audio
 
+# Video decoding and encoding on the phone's hardware codecs (codecs/).
+PRODUCT_PACKAGES += igsi-codecs
+
 # iOS's haptics on the vibrator HAL (haptics/).
 PRODUCT_PACKAGES += igsi-haptics
 
