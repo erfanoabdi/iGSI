@@ -77,11 +77,6 @@ bool wifi() {
     return GetProperty("persist.igsi.adb.wifi", "") == "1";
 }
 
-bool root() {
-    const std::string set = GetProperty("persist.igsi.adb.root", "");
-    return set.empty() ? GetProperty("ro.secure", "1") == "0" : set == "1";
-}
-
 bool authRequired() {
     return GetProperty("ro.adb.secure", "1") == "1";
 }
@@ -95,12 +90,6 @@ void setEnabled(bool on) {
 void setWifi(bool on) {
     SetProperty("persist.igsi.adb.wifi", on ? "1" : "0");
     SetProperty("service.adb.tcp.port", on ? "5555" : "0");
-    restart();
-}
-
-void setRoot(bool on) {
-    SetProperty("persist.igsi.adb.root", on ? "1" : "0");
-    SetProperty("service.adb.root", on ? "1" : "0");
     restart();
 }
 
