@@ -40,6 +40,9 @@ PRODUCT_PACKAGES += \
 # iOS's haptics on the vibrator HAL (haptics/).
 PRODUCT_PACKAGES += igsi-haptics
 
+# iOS's flashlight on the camera LED (torch/).
+PRODUCT_PACKAGES += igsi-torch
+
 # The sensors' service, in system_server's place; igsi-display takes iOS what it asks for
 # (sensors/).
 PRODUCT_PACKAGES += \
