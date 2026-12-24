@@ -1,0 +1,20 @@
+# Stands in for system_server towards audioserver, which waits for it (services.cpp).
+service idroid-audio-services /system_ext/bin/idroid-audio-services
+    user system
+    group system audio
+    capabilities SYS_NICE
+    seclabel u:r:su:s0
+    disabled
+
+# ikernel's speaker, volume and microphone links, over AAudio (bridge.cpp).
+service idroid-audio /system_ext/bin/idroid-audio
+    user 2900
+    group 2900 audio
+    capabilities SYS_NICE
+    seclabel u:r:su:s0
+    disabled
+
+# Before iOS boots: its audio server looks for the microphone's FIFOs once.
+on nonencrypted
+    start idroid-audio-services
+    start idroid-audio

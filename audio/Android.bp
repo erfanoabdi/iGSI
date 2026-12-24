@@ -1,0 +1,42 @@
+// What replaces the framework for sound (docs/platform-services.md, audio).
+cc_binary {
+    name: "idroid-audio",
+    srcs: ["bridge.cpp"],
+    cflags: ["-Wall", "-Werror", "-Wno-unused-result"],
+    shared_libs: [
+        "libaaudio",
+        "liblog",
+    ],
+    init_rc: ["idroid-audio.rc"],
+    system_ext_specific: true,
+}
+
+cc_binary {
+    name: "idroid-audio-services",
+    srcs: ["services.cpp"],
+    cflags: ["-Wall", "-Werror"],
+    defaults: ["latest_android_media_audio_common_types_cpp_shared"],
+    shared_libs: [
+        "audioclient-types-aidl-cpp",
+        "audiopolicy-aidl-cpp",
+        "audiopolicy-types-aidl-cpp",
+        "framework-permission-aidl-cpp",
+        "libbinder",
+        "liblog",
+        "libutils",
+    ],
+    static_libs: ["audio-permission-aidl-cpp"],
+    system_ext_specific: true,
+}
+
+cc_test {
+    name: "idroid-audio-test",
+    srcs: ["test.cpp"],
+    gtest: false,
+    cflags: ["-Wall", "-Werror", "-Wno-unused-result"],
+    shared_libs: [
+        "libaaudio",
+        "liblog",
+    ],
+    system_ext_specific: true,
+}
