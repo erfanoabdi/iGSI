@@ -1,0 +1,13 @@
+# The phone's battery for iOS, over ikernel's battery link: as ikernel's user, which the link
+# demands. Not oneshot: init starts it again if it ends.
+service idroid-battery /system_ext/bin/idroid-battery /data/idroid/tmp/battery.sock
+    user 2900
+    group 2900
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.idroid-kernel=running
+    start idroid-battery
+
+on property:init.svc.idroid-kernel=stopped
+    stop idroid-battery
