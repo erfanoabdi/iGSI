@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 //
 // idroid-audio: the phone side of ikernel's audio links, over AAudio. The speaker from
 // audio.sock, iOS's volume from volume.sock, and the microphone into the two FIFOs beside the

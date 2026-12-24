@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 // The rules are iDroid v0.12.0's: Setup.java (CPU, kernel), SetupActivity.java (memory) and
 // Gpu.java (the probe).
 #define LOG_TAG "idroid-recovery"

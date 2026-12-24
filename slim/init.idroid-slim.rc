@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stops services nothing of ours calls (services from their rc files; none tried on a phone).
+# Each group is off until its property is 1:  setprop persist.idroid.slim.<group> 1
+# Setting it to 0 starts the group's services again.
+# Two triggers per group: the property as loaded or set, and again after class_start.
+# Kept: servicemanager, netd, vold, keystore2, surfaceflinger, audioserver, logd, lmkd,
+# mmd (zram), tombstoned, system_suspend.
+# live.sh reads the stop lines: keep one "on property:...=1" block per group.
+
+on property:persist.idroid.slim.camera=1
+    stop cameraserver
+
+on nonencrypted && property:persist.idroid.slim.camera=1
+    stop cameraserver
+
+on property:persist.idroid.slim.camera=0
+    start cameraserver
+
+on property:persist.idroid.slim.codecs=1
+    stop mediaextractor
+    stop mediametrics
+    stop media.swcodec
+
+on nonencrypted && property:persist.idroid.slim.codecs=1
+    stop mediaextractor
+    stop mediametrics
+    stop media.swcodec
+
+on property:persist.idroid.slim.codecs=0
+    start mediaextractor
+    start mediametrics
+    start media.swcodec
+
+on property:persist.idroid.slim.stats=1
+    stop statsd
+    stop incidentd
+    stop storaged
+
+on nonencrypted && property:persist.idroid.slim.stats=1
+    stop statsd
+    stop incidentd
+    stop storaged
+
+# statsd also starts at zygote-start, which comes before nonencrypted.
+on property:persist.idroid.slim.stats=0
+    start statsd
+    start incidentd
+    start storaged
+
+on property:persist.idroid.slim.apps=1
+    stop installd
+    stop idmap2d
+
+on nonencrypted && property:persist.idroid.slim.apps=1
+    stop installd
+    stop idmap2d
+
+on property:persist.idroid.slim.apps=0
+    start installd
+    start idmap2d
+
+on property:persist.idroid.slim.creds=1
+    stop credstore
+    stop gatekeeperd
+
+on nonencrypted && property:persist.idroid.slim.creds=1
+    stop credstore
+    stop gatekeeperd
+
+on property:persist.idroid.slim.creds=0
+    start credstore
+    start gatekeeperd
+
+on property:persist.idroid.slim.gpustats=1
+    stop gpu
+
+on nonencrypted && property:persist.idroid.slim.gpustats=1
+    stop gpu
+
+on property:persist.idroid.slim.gpustats=0
+    start gpu

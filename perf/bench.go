@@ -1,7 +1,8 @@
-// bench measures iDroid on the phone itself, over ikernel's panel link (127.0.0.1:27042),
-// so that USB bandwidth does not limit the frames.
+// bench measures iDroid on the phone itself, over ikernel's panel link, so that USB bandwidth
+// does not limit the frames: its Unix socket (run as root), else TCP 127.0.0.1:27042
+// (setprop persist.idroid.panel_tcp 1, then restart iOS).
 //
-//	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o idroid-bench bench.go
+//	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o idroid-bench bench.go glass.go
 //	adb -s SERIAL push idroid-bench /data/local/tmp/
 //	idroid-bench cpu                      single- and all-core integer work
 //	idroid-bench launch X Y               tap at (X,Y); first changed frame and settled, ms
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -61,8 +63,28 @@ func read() {
 	}
 }
 
+// ikernel lets only its own user (2900) through its socket: this thread is that user for the
+// connect, as in display/host.cpp.
+func dialSocket() (net.Conn, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	keep := ^uintptr(0)
+	self := uintptr(os.Geteuid())
+	if _, _, e := syscall.RawSyscall(syscall.SYS_SETRESUID, keep, 2900, keep); e != 0 {
+		return nil, e
+	}
+	c, err := net.Dial("unix", "/data/idroid/tmp/panel.sock")
+	if _, _, e := syscall.RawSyscall(syscall.SYS_SETRESUID, keep, self, keep); e != 0 {
+		panic(e)
+	}
+	return c, err
+}
+
 func connect() {
-	c, err := net.Dial("tcp", "127.0.0.1:27042")
+	c, err := dialSocket()
+	if err != nil {
+		c, err = net.Dial("tcp", "127.0.0.1:27042")
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -240,6 +262,11 @@ func main() {
 		}
 		fmt.Printf("scroll frames=%d fps=%.1f gap_p50=%.1f p95=%.1f over25ms=%d\n", total,
 			float64(len(gaps))/span.Seconds(), gaps[len(gaps)/2], gaps[len(gaps)*95/100], over)
+	case "gtap", "gswipe", "gwake", "gscroll":
+		glass(a)
+		if a[0] == "gswipe" || a[0] == "gwake" {
+			return
+		}
 	case "temp":
 		fmt.Println(temps())
 		return

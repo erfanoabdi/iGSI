@@ -1,0 +1,14 @@
+Patches to the Android/Lineage tree that cannot live in this device tree. A `repo sync` can
+drop them: apply again afterwards, or SELinux enforces on user builds (and the flag in
+lineage_gsi_idroid_arm64.mk does nothing).
+
+    cd <tree>/system/core
+    git apply <tree>/device/idroid/patches/system_core/*.patch    # or: git am
+
+Check that it is applied:
+
+    git -C <tree>/system/core apply --check -R <tree>/device/idroid/patches/system_core/*.patch
+
+system_core/0001-init-force-permissive.patch: init boots SELinux permissive on every variant,
+for products that set soong config libinit.force_permissive. Made on LineageOS 24.0,
+system/core 65d661b1a.

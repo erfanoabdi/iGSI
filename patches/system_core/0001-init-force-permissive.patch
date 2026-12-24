@@ -1,0 +1,51 @@
+From fddb5b552deadae9fc4f9703063ce14d48b47b1b Mon Sep 17 00:00:00 2001
+From: The iGSI authors <igsi@localhost>
+Date: Thu, 24 Dec 2026 21:24:44 +0000
+Subject: [PATCH] init: let a product boot permissive on every build variant
+
+User builds compile permissive mode out of init, and a GSI cannot set
+the kernel command line. A product that runs no Android userspace can
+now set:
+
+    $(call soong_config_set,libinit,force_permissive,true)
+
+Without it nothing changes.
+---
+ init/Android.bp  | 5 +++++
+ init/selinux.cpp | 4 ++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/init/Android.bp b/init/Android.bp
+index 703542f34..b32f849bf 100644
+--- a/init/Android.bp
++++ b/init/Android.bp
+@@ -278,6 +278,11 @@ cc_defaults {
+ cc_library_static {
+     name: "libinit",
+     defaults: ["libinit_defaults"],
++    // Off unless a product sets it: $(call soong_config_set,libinit,force_permissive,true)
++    cflags: select(soong_config_variable("libinit", "force_permissive"), {
++        "true": ["-DFORCE_PERMISSIVE_SELINUX"],
++        default: [],
++    }),
+ }
+ 
+ cc_library_static {
+diff --git a/init/selinux.cpp b/init/selinux.cpp
+index 4baf9a4fe..e8c06d910 100644
+--- a/init/selinux.cpp
++++ b/init/selinux.cpp
+@@ -112,6 +112,10 @@ EnforcingStatus StatusFromProperty() {
+ }
+ 
+ bool IsEnforcing() {
++#ifdef FORCE_PERMISSIVE_SELINUX
++    // The product has no Android userspace to confine: permissive on every build variant.
++    return false;
++#endif
+     if (ALLOW_PERMISSIVE_SELINUX) {
+         return StatusFromProperty() == SELINUX_ENFORCING;
+     }
+-- 
+2.34.1
+

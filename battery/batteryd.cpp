@@ -6,13 +6,21 @@
 // else AOSP's BatteryMonitor on /sys/class/power_supply.
 //
 //   idroid-battery [--source aidl|hidl|sysfs] SOCKET
+//   idroid-battery [--source aidl|hidl|sysfs] --protect
 //
-// SOCKET "-" prints the readings instead of sending them.
+// SOCKET "-" prints the readings instead of sending them. --protect sends nothing: it powers
+// the phone off when the battery is empty or too hot (protect.h), which system_server would.
+//
+// To test that without draining or heating anything (not on user builds):
+//   setprop debug.idroid.battery "LEVEL STATUS PLUGGED TENTHS_C MILLIVOLTS"
+// replaces the reading, e.g. "0 3 0 300 3400" or "50 2 1 700 4000", and only logs what it
+// would do; with a sixth word, "poweroff", it does it.
 
 #define LOG_TAG "idroid-battery"
 
 #include <aidl/android/hardware/health/BnHealthInfoCallback.h>
 #include <aidl/android/hardware/health/IHealth.h>
+#include <android-base/properties.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
 #include <batteryservice/BatteryService.h>
@@ -26,12 +34,14 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
 
 #include "idroid/kernel/battery.h"
+#include "protect.h"
 
 namespace {
 
@@ -53,6 +63,7 @@ static_assert(sizeof(Record) == 40);
 constexpr int kRetryMs = 200;
 // Between readings: a HAL also calls back when the battery changes, sysfs does not.
 constexpr int kHalPollMs = 30000, kSysfsPollMs = 5000;
+constexpr int kProtectPollMs = 5000;
 
 std::shared_ptr<IHealth> g_health;  // null: sysfs
 android::BatteryMonitor g_monitor;
@@ -158,20 +169,101 @@ int connectLink(const char* path) {
     return -1;
 }
 
+namespace protect = idroid::protect;
+
+// The reading to judge. False if there is none.
+bool readProtect(protect::Reading* out) {
+    HealthInfo info;
+    protect::Reading r;
+    if (g_health) {
+        auto status = g_health->getHealthInfo(&info);
+        if (!status.isOk()) {
+            ALOGE("getHealthInfo: %s", status.getDescription().c_str());
+            return false;
+        }
+        r.levelKnown = true;
+    } else {
+        g_monitor.updateValues();
+        info = g_monitor.getHealthInfo();
+        // Without the file the level stays 0.
+        r.levelKnown = !g_config.batteryCapacityPath.empty();
+    }
+    r.present = info.batteryPresent;
+    r.level = info.batteryLevel;
+    r.status = static_cast<int>(info.batteryStatus);
+    r.plugged = info.chargerAcOnline || info.chargerUsbOnline || info.chargerWirelessOnline ||
+                info.chargerDockOnline;
+    r.temperature = info.batteryTemperatureTenthsCelsius;
+    r.millivolts = info.batteryVoltageMillivolts;
+    r.capacityLevel = static_cast<int>(info.batteryCapacityLevel);
+    *out = r;
+    return true;
+}
+
+// The test's reading in place of the real one (see the top). True if there is one.
+bool fakeReading(protect::Reading* r, bool* poweroff) {
+    if (!android::base::GetBoolProperty("ro.debuggable", false)) return false;
+    const std::string s = android::base::GetProperty("debug.idroid.battery", "");
+    int level, status, plugged, temperature, millivolts;
+    char word[16] = "";
+    if (sscanf(s.c_str(), "%d %d %d %d %d %15s", &level, &status, &plugged, &temperature,
+               &millivolts, word) < 5) {
+        return false;
+    }
+    *r = {true, true, level, status, plugged != 0, temperature, millivolts,
+          protect::kLevelUnsupported};
+    *poweroff = !strcmp(word, "poweroff");
+    return true;
+}
+
+int protectLoop() {
+    protect::Debounce debounce;
+    bool said = false;
+    while (true) {
+        protect::Reading r;
+        bool poweroff = true;
+        if (!fakeReading(&r, &poweroff) && !readProtect(&r)) return 1;  // init starts us again
+        timespec t;
+        clock_gettime(CLOCK_BOOTTIME, &t);
+        const protect::Reason now = protect::judge(r);
+        const protect::Reason due = debounce.update(now, t.tv_sec * 1000LL + t.tv_nsec / 1000000);
+        if (due == protect::Reason::kNone) {
+            said = false;
+        } else if (!said) {
+            const bool hot = due == protect::Reason::kHot;
+            ALOGW("%s: %d%%, status %d, %d.%d C, %d mV: %s", hot ? "too hot" : "battery empty",
+                  r.level, r.status, r.temperature / 10, abs(r.temperature % 10), r.millivolts,
+                  poweroff ? "powering off" : "would power off (test)");
+            // BatteryService's reasons; init ends the services and unmounts /data.
+            if (poweroff) {
+                android::base::SetProperty("sys.powerctl",
+                                           hot ? "shutdown,thermal,battery" : "shutdown,battery");
+            }
+            said = true;
+        }
+        pollfd fd = {g_changed, POLLIN, 0};
+        poll(&fd, 1, kProtectPollMs);
+        eventfd_t n;
+        if (fd.revents) eventfd_read(g_changed, &n);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const char* only = nullptr;
     const char* path = nullptr;
+    bool guard = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--source") && i + 1 < argc) only = argv[++i];
+        else if (!strcmp(argv[i], "--protect")) guard = true;
         else path = argv[i];
     }
-    if (!path) {
-        fprintf(stderr, "usage: idroid-battery [--source aidl|hidl|sysfs] SOCKET|-\n");
+    if (!path && !guard) {
+        fprintf(stderr, "usage: idroid-battery [--source aidl|hidl|sysfs] SOCKET|-|--protect\n");
         return 2;
     }
-    const bool print = !strcmp(path, "-");
+    const bool print = path && !strcmp(path, "-");
 
     g_changed = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     const char* source = openSource(only);
@@ -180,6 +272,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     ALOGI("battery from %s", source);
+    if (guard) return protectLoop();
     if (print) printf("source: %s\n", source);
 
     int link = -1;

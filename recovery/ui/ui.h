@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // iOS's look on LVGL: the few pieces the recovery's screens are made of. Sizes are in
 // points, of a screen 390 points wide.
 #pragma once

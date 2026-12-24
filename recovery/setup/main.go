@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 
 // idroid-setup downloads iOS from Apple's servers and prepares it, for idroid-recovery, which
 // reads what it prints:

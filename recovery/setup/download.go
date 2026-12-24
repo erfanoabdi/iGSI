@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 
 package main
 

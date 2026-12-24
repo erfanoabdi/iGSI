@@ -1,0 +1,11 @@
+# The power HAL's hints that system_server would give (powerd.cpp). Mode LAUNCH while the
+# screen is touched: without it the test phone's GPU stays at its lowest clock and Settings
+# scrolls at 15 fps instead of 50.
+service idroid-power /system_ext/bin/idroid-power --mode 5
+    user root
+    group root input
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.idroid-recovery=stopped
+    start idroid-power

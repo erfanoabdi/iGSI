@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Stands in for system_server towards audioserver, which waits for it (services.cpp).
 service idroid-audio-services /system_ext/bin/idroid-audio-services
     user system

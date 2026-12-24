@@ -1,0 +1,14 @@
+// idroid-power: the power HAL's hints that system_server would give (powerd.cpp).
+cc_binary {
+    name: "idroid-power",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["powerd.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    defaults: ["android.hardware.power-ndk_shared"],
+    shared_libs: ["libbinder_ndk"],
+    init_rc: ["idroid-power.rc"],
+}

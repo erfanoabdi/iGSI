@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 // idroid-wifilink <socket>: tells iOS about Wi-Fi, as the app's WifiLink.java does where there
 // is a framework. It asks idroid-wifi for the state and the nearby networks and speaks ikernel's
 // Wi-Fi link (--wifi-socket; records as in iDroid's kernel/wifi.h).

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Android apps left out of the image: without zygote none of them can run. This module
 # installs nothing; it only overrides them.
 LOCAL_PATH := $(call my-dir)

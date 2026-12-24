@@ -5,17 +5,16 @@
 // rest of the pictures and the panel's power over the panel link (kernel/hostlink.h), and
 // touches and the phone's buttons, read from evdev, go back over it.
 //
-//   idroid-display [--port N] [--z N]
+//   idroid-display [--socket PATH] [--z N]
 //   idroid-display --print-mode      the iOS display mode for this screen
+//   idroid-display --print-refresh   the panel's refresh rate
 
 #define LOG_TAG "idroid-display"
 
-#include <arpa/inet.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <math.h>
-#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -23,7 +22,9 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/system_properties.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -54,7 +55,8 @@ namespace {
 
 // Below iDroid Recovery's layer (0x40000001), above the boot animation's.
 constexpr int32_t kLayerZ = 0x40000000;
-constexpr int kDefaultPort = 27042;  // ikernel --panel-port
+constexpr char kSocket[] = "/data/idroid/tmp/panel.sock";  // ikernel --panel-socket
+constexpr uid_t kKernelUid = 2900;                          // ikernel's user (init.idroid.rc)
 
 constexpr uint32_t magic(const char (&s)[5]) {
     return uint32_t(s[0]) | uint32_t(s[1]) << 8 | uint32_t(s[2]) << 16 | uint32_t(s[3]) << 24;
@@ -84,6 +86,7 @@ void onPicture(uint32_t width, uint32_t height) {
     Transaction().show(gRoot).apply();
     // Something else draws now: ends the running boot animation, for this boot only.
     __system_property_set("service.bootanim.exit", "1");
+    __system_property_set("idroid.boot.ok", "ios");  // init may count the boot (idroid-watch)
     ALOGI("iOS is on the screen, %ux%u", width, height);
 }
 
@@ -235,22 +238,35 @@ bool receive(int fd, void* to, size_t size) {
     return true;
 }
 
-void panelLink(int port) {
+// ikernel serves only its own user, and judges by who connects: this thread is that user for
+// the connect. The bare system call changes one thread's credentials, not the process's.
+int connectLink(const char* path) {
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    if (strlcpy(a.sun_path, path, sizeof a.sun_path) >= sizeof a.sun_path) return -1;
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    const uid_t self = geteuid();
+    if (syscall(SYS_setresuid, -1, kKernelUid, -1) != 0) ALOGE("setresuid: %s", strerror(errno));
+    const bool ok = connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
+    if (syscall(SYS_setresuid, -1, self, -1) != 0) _exit(1);  // init starts this again
+    ucred peer{};
+    socklen_t len = sizeof peer;
+    if (ok && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.uid == kKernelUid)
+        return fd;
+    close(fd);
+    return -1;
+}
+
+void panelLink(const char* path) {
     std::vector<uint8_t> pixels;
     for (;;) {
-        int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        sockaddr_in a{};
-        a.sin_family = AF_INET;
-        a.sin_port = htons(port);
-        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         // The guest serves it once its display is up.
-        if (fd < 0 || connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
-            if (fd >= 0) close(fd);
+        const int fd = connectLink(path);
+        if (fd < 0) {
             usleep(500000);
             continue;
         }
-        const int one = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         timeval timeout{1, 0};  // input is not to wait on a stuck link
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
         {
@@ -454,14 +470,29 @@ int printMode() {
     return 0;
 }
 
+int printRefresh() {
+    ProcessState::self()->startThreadPool();
+    const auto ids = SurfaceComposerClient::getPhysicalDisplayIds();
+    ui::DisplayMode mode;
+    if (ids.empty() ||
+        SurfaceComposerClient::getActiveDisplayMode(
+                SurfaceComposerClient::getPhysicalDisplayToken(ids.front()), &mode) != NO_ERROR ||
+        mode.peakRefreshRate <= 0) {
+        return 1;
+    }
+    printf("%ld\n", lround(mode.peakRefreshRate));
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--print-mode")) return printMode();
-    int port = kDefaultPort;
+    if (argc == 2 && !strcmp(argv[1], "--print-refresh")) return printRefresh();
+    const char* path = kSocket;
     int32_t z = kLayerZ;
     for (int i = 1; i + 1 < argc; i += 2) {
-        if (!strcmp(argv[i], "--port")) port = atoi(argv[i + 1]);
+        if (!strcmp(argv[i], "--socket")) path = argv[i + 1];
         else if (!strcmp(argv[i], "--z")) z = strtol(argv[i + 1], nullptr, 0);
     }
     // Blocked before any thread starts: one thread takes them, and leaves the panel on.
@@ -480,6 +511,6 @@ int main(int argc, char** argv) {
         setPanelPower(true);
         _exit(0);
     }).detach();
-    std::thread(panelLink, port).detach();
+    std::thread(panelLink, path).detach();
     inputLoop();
 }

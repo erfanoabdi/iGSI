@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // idroid-display: iOS on the device's screen, and its touches and buttons, without the
 // framework. link.c is derived from iDroid's app/jni/display.c; idroid/ holds unmodified
 // iDroid sources (GPL-3.0, https://github.com/tiann/idroid).

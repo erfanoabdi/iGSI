@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // idroid-wifilink: Wi-Fi's state and nearby networks for iOS, from idroid-wifi.
 cc_binary {
     name: "idroid-wifilink",

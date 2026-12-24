@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 # guest-files.sh iDroid-v0.12.0.apk: takes out of the release APK what the app does outside
 # Java: fwprep, and iDroid's own files for iOS's side, which the app puts into the root
 # before each boot. The latter become prebuilt/guest.tar, laid out as in the root.

@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Installed only with IDROID_SLIM=daemons (slim.mk), and even then stops nothing by itself.
+prebuilt_etc {
+    name: "init.idroid-slim.rc",
+    src: "init.idroid-slim.rc",
+    sub_dir: "init",
+    system_ext_specific: true,
+}

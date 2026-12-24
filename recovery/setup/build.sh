@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds prebuilt/idroid-setup. Go programs are not built by Soong; needs Go and an Android
 # NDK (cgo: names are resolved by bionic, so that netd's DNS is used).
 set -eu

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // How idroid-recovery asks idroid-wifi. One request per connection to the abstract socket
 // kSocket, root only. A request is one line, its fields separated by tabs; SSIDs and
 // passphrases go as hex, so that no byte of theirs can be a separator.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #define LOG_TAG "idroid-host"
 
 #include "host.h"

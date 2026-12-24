@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The screen and the input devices without the Android framework: one full-screen
 // SurfaceFlinger layer, and evdev. Knows nothing about what is drawn on it, so that
 // another program can put something else on screen through it.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What would stop iOS on this phone, as iDroid's app finds it (Setup.java, Gpu.java), and the
 // firmware that is installed.
 #pragma once

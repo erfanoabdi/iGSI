@@ -1,6 +1,6 @@
-# iDroid Recovery
+# iGSI Recovery
 
-First-run setup and recovery for the iDroid GSI, with no Android framework.
+First-run setup and recovery for iGSI (based on iDroid), with no Android framework.
 
 | Part | What it is | Built from |
 |---|---|---|
@@ -18,6 +18,12 @@ The menu: Wi-Fi; software update (the firmware this build pins, `kBuild` in `ui/
 `setup/main.go`) and reinstall; storage (delete downloads, clear caches, erase iOS); the phone's
 checks (`ui/checks.cpp`, iDroid's rules); power (restart, power off, bootloader, Android
 recovery). Nothing is removed from `/data/idroid` while iOS is running.
+
+**Developer Options** switches ADB, which `rootdir/init.idroid.rc` applies from
+`persist.idroid.adb` (unset: `ro.idroid.adb.default`, 1 in development builds and 0 with
+`IDROID_RELEASE=true`), `.wifi` (port 5555) and `.root`. Where `ro.adb.secure=1`, **Trust a
+Computer** does system_server's part on adbd's socket and keeps the key in
+`/data/misc/adb/adb_keys`; a computer is only asked about while that screen is open.
 
 ## Testing from adb
 

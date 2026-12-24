@@ -1,9 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // iDroid's binaries are the unmodified ones of the v0.12.0 release APK (GPL-3.0,
 // https://github.com/tiann/idroid). They sit together so $ORIGIN finds gpuhost's library.
 prebuilt_etc {
     name: "init.idroid.rc",
     src: "rootdir/init.idroid.rc",
     sub_dir: "init",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "idroid-watch",
+    src: "rootdir/idroid-watch.sh",
+    filename: "idroid-watch",
     system_ext_specific: true,
 }
 

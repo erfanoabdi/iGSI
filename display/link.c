@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 // iDroid's display link server (kernel/display_link.h) for a native host: the app's
 // app/jni/display.c (github.com/tiann/idroid) without Java, its view, the hardware cursor,
 // frame pacing and ADPF. The release fences and the glass times are its code as it was.

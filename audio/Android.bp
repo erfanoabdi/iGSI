@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What replaces the framework for sound (docs/platform-services.md, audio).
 cc_binary {
     name: "idroid-audio",

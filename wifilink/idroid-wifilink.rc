@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # iOS's view of Wi-Fi, over ikernel's Wi-Fi link. Root, to ask idroid-wifi; it connects to
 # the link as ikernel's user. Not oneshot: init starts it again if it ends.
 service idroid-wifilink /system_ext/bin/idroid-wifilink /data/idroid/tmp/wifi.sock

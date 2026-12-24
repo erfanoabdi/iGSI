@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The UI's two helpers: the Wi-Fi daemon and the firmware setup program.
 #pragma once
 

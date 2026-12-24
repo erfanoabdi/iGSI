@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // idroid-battery: the phone's battery for iOS, without the framework. idroid/ holds unmodified
 // iDroid sources (GPL-3.0, https://github.com/tiann/idroid).
 cc_binary {
@@ -29,4 +30,15 @@ cc_binary {
         "libutils",
     ],
     init_rc: ["idroid-battery.rc"],
+}
+
+// The rules for powering off (protect.h).
+cc_test_host {
+    name: "idroid_battery_protect_test",
+    gtest: false,
+    srcs: ["protect_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
 }

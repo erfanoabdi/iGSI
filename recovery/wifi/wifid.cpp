@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // idroid-wifi: Wi-Fi with no Android framework. It does what WifiService, IpClient and
 // ConnectivityService would: powers the radio through the vendor's Wi-Fi HAL, drives the
 // vendor's wpa_supplicant by its control socket, gets an address with libnetutils' DHCP

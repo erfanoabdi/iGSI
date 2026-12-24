@@ -1,4 +1,5 @@
-// idroid-recovery: iDroid's first-run setup and its recovery menu, drawn with LVGL on a
+// SPDX-License-Identifier: GPL-3.0-or-later
+// idroid-recovery: iGSI's first-run setup and its recovery menu, drawn with LVGL on a
 // SurfaceFlinger layer of its own, with no Android framework.
 //
 // It runs at every boot, before iOS (init.idroid.rc starts iOS once it ends). With iOS
@@ -27,6 +28,7 @@
 #include <android-base/properties.h>
 #include <log/log.h>
 
+#include "adb.h"
 #include "checks.h"
 #include "client.h"
 #include "host.h"
@@ -64,6 +66,7 @@ void menuScreen();
 void welcomeScreen();
 void licenseScreen();
 void installScreen();
+void developerScreen();
 std::string gigabytes(long long n);
 
 void home() {
@@ -228,7 +231,7 @@ void licenseScreen() {
     ui::paragraph(p.body,
                   "iOS " + std::string(kVersion) + " for iPhone 14 (" + kBuild +
                   "). Apple's software license agreements are "
-                  "at apple.com/legal/sla.\n\niDroid contains none of Apple's software and is "
+                  "at apple.com/legal/sla.\n\niGSI contains none of Apple's software and is "
                   "not affiliated with Apple or Google.");
     ui::paragraph(p.body,
                   "About 10.8 GB is downloaded, and 50 GB of free storage is needed. Keep the "
@@ -252,7 +255,7 @@ void doneScreen() {
     ui::paragraph(p.body, "iOS is installed. Its first start takes a few minutes.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  "To come back to iDroid Recovery, press Volume Down while the device is "
+                  "To come back to iGSI Recovery, press Volume Down while the device is "
                   "starting.");
     ui::button(p.footer, "Start iOS", [] { gQuit = true; });
     show(nullptr);
@@ -352,11 +355,12 @@ void installScreen() {
 // ---- the guide's start, and the menu ----
 
 void welcomeScreen() {
-    auto p = ui::page("Welcome to iDroid");
+    auto p = ui::page("Welcome to iGSI");
     ui::paragraph(p.body, "iOS on this device, on Android's kernel.", ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
                   "Setting up takes three steps: joining a Wi-Fi network, downloading iOS from "
                   "Apple, and preparing it.");
+    ui::paragraph(p.body, "iGSI is based on iDroid.", ui::fonts().footnote);
     ui::button(p.footer, "Get Started", [] { checkScreen(); });
     show(nullptr);
 }
@@ -565,7 +569,7 @@ void updateScreen() {
     ui::row(c, "Installed", f.version.empty() ? "Unknown" : f.version + " (" + f.build + ")");
     ui::row(c, "Available", std::string(kVersion) + " (" + kBuild + ")");
     if (f.build == kBuild) {
-        ui::paragraph(p.body, "iOS is up to date. Newer versions come with a newer iDroid.");
+        ui::paragraph(p.body, "iOS is up to date. Newer versions come with a newer iGSI.");
     } else {
         ui::paragraph(p.body,
                       "Updating installs the new version from scratch: apps and data are not "
@@ -593,8 +597,115 @@ void powerScreen() {
     show(nullptr);
 }
 
+// ---- ADB ----
+
+// A computer that asks is answered here: nothing else on this image can.
+void trustScreen() {
+    auto p = ui::page("Trust a Computer", "Developer", [] { developerScreen(); });
+    ui::paragraph(p.body, "Connect the computer and run “adb devices” on it. If nothing shows "
+                          "up here, unplug the cable and plug it in again.");
+    lv_obj_t* who = ui::paragraph(p.body, "Waiting for a computer…", ui::fonts().body, ui::kText);
+    auto approver = std::make_shared<idroid::adb::Approver>();
+    auto reply = [approver, who](bool allow) {
+        if (approver->poll().empty()) return;
+        approver->answer(allow);
+        lv_label_set_text(who, allow ? "Trusted." : "Not trusted.");
+    };
+    lv_obj_t* yes = ui::button(p.footer, "Trust", [reply] { reply(true); });
+    lv_obj_t* no = ui::button(p.footer, "Don't Trust", [reply] { reply(false); }, false);
+    auto shown = std::make_shared<std::string>();
+    show([approver, who, yes, no, shown] {
+        const std::string asking = approver->poll();
+        for (lv_obj_t* b : {yes, no}) {
+            lv_obj_set_style_opa(b, asking.empty() ? LV_OPA_30 : LV_OPA_COVER, 0);
+        }
+        if (asking == *shown) return;
+        *shown = asking;
+        if (!asking.empty()) lv_label_set_text(who, asking.c_str());
+    });
+}
+
+void developerScreen() {
+    namespace adb = idroid::adb;
+    auto p = ui::page("Developer", "Recovery", [] { menuScreen(); });
+    const bool on = adb::enabled();
+    // Drawn anew after a change, once the tap that made it is over.
+    static const auto redraw = [] { lv_async_call([](void*) { developerScreen(); }, nullptr); };
+
+    lv_obj_t* first = ui::card(p.body);
+    ui::row(first, "USB Debugging", on ? "On" : "Off", [on] {
+        if (on) {
+            ui::confirm("Turn Off USB Debugging?",
+                        "A connected computer is disconnected. It can be turned on again here.",
+                        "Turn Off", [] { adb::setEnabled(false); redraw(); });
+        } else {
+            ui::confirm("Turn On USB Debugging?",
+                        "A computer connected to this device can then control it and read "
+                        "everything on it. Turn it on only if you know why you need it.",
+                        "Turn On", [] { adb::setEnabled(true); redraw(); });
+        }
+    });
+    lv_obj_t* wifi = nullptr;
+    if (on) {
+        const bool overWifi = adb::wifi();
+        wifi = ui::row(first, "Debugging over Wi-Fi", overWifi ? "On" : "Off", [overWifi] {
+            if (overWifi) {
+                adb::setWifi(false);
+                redraw();
+                return;
+            }
+            ui::confirm("Turn On over Wi-Fi?",
+                        adb::authRequired()
+                                ? "Trusted computers on the same network can then control this "
+                                  "device. The connection is not encrypted."
+                                : "ANYONE on the same network can then control this device: this "
+                                  "build asks no computer for its key.",
+                        "Turn On", [] { adb::setWifi(true); redraw(); });
+        }, ui::kText, " ");
+        // A user build's adbd cannot be root.
+        if (GetProperty("ro.build.type", "") != "user") {
+            const bool asRoot = adb::root();
+            ui::row(first, "Root Access", asRoot ? "On" : "Off", [asRoot] {
+                if (asRoot) {
+                    adb::setRoot(false);
+                    redraw();
+                    return;
+                }
+                ui::confirm("Turn On Root Access?",
+                            "A connected computer gets full control of the system, and can damage "
+                            "it beyond what a restart repairs.",
+                            "Turn On", [] { adb::setRoot(true); redraw(); });
+            });
+        }
+    }
+
+    if (adb::authRequired()) {
+        lv_obj_t* second = ui::card(p.body);
+        if (on) ui::row(second, "Trust a Computer", LV_SYMBOL_RIGHT, [] { trustScreen(); });
+        ui::row(second, "Forget Trusted Computers", "", [] {
+            ui::confirm("Forget Trusted Computers?", "Each has to be trusted again.", "Forget",
+                        [] { adb::forgetComputers(); });
+        }, ui::kRed);
+    } else {
+        ui::paragraph(p.body, "Development build: every computer is trusted.",
+                      ui::fonts().footnote, ui::kRed);
+    }
+
+    if (!wifi) {
+        show(nullptr);
+        return;
+    }
+    show([wifi] {
+        const WifiStatus s = idroid::wifiStatus();
+        const std::string text = s.state != "online" ? "Wi-Fi is not connected"
+                                 : idroid::adb::wifi() ? "adb connect " + s.address + ":5555"
+                                                       : "";
+        lv_label_set_text(lv_obj_get_child(wifi, -1), text.c_str());
+    });
+}
+
 void menuScreen() {
-    auto p = ui::page("iDroid Recovery");
+    auto p = ui::page("iGSI Recovery");
     lv_obj_t* first = ui::card(p.body);
     lv_obj_t* wifi = ui::row(first, "Wi-Fi", LV_SYMBOL_RIGHT, [] { wifiScreen(); }, ui::kText,
                              " ");
@@ -611,7 +722,11 @@ void menuScreen() {
     lv_obj_t* third = ui::card(p.body);
     ui::row(third, "Storage", LV_SYMBOL_RIGHT, [] { storageScreen(); });
     ui::row(third, "Check This Phone", LV_SYMBOL_RIGHT, [] { checkScreen(); });
+    ui::row(third, "Developer Options", LV_SYMBOL_RIGHT, [] { developerScreen(); });
     ui::row(third, "Power", LV_SYMBOL_RIGHT, [] { powerScreen(); });
+    ui::paragraph(p.body,
+                  "iGSI is based on iDroid. It is not made or endorsed by the iDroid project.",
+                  ui::fonts().footnote);
     if (installed() && !blocked(idroid::phoneChecks(gDir))) {
         ui::button(p.footer, "Start iOS", [] { gQuit = true; });
     }
@@ -625,11 +740,17 @@ void menuScreen() {
 
 // ---- the splash ----
 
-// What every boot shows, over the boot animation: how to get to the menu, and a moment for it.
-bool recoveryAsked() {
+// The name in the middle of a black screen: the splash, and what idroid-logo keeps up.
+void drawName() {
     lv_obj_t* s = lv_screen_active();
     lv_obj_set_style_bg_color(s, lv_color_black(), 0);
-    lv_obj_center(ui::label(s, "iDroid", ui::fonts().largeTitle, 0xFFFFFF));
+    lv_obj_center(ui::label(s, "iGSI", ui::fonts().largeTitle, 0xFFFFFF));
+}
+
+// What every boot shows: how to get to the menu, and a moment for it.
+bool recoveryAsked() {
+    drawName();
+    lv_obj_t* s = lv_screen_active();
     lv_obj_align(ui::label(s, "Press Volume Down for Recovery", ui::fonts().footnote,
                            ui::kSecondary),
                  LV_ALIGN_BOTTOM_MID, 0, -ui::pt(48));
@@ -673,20 +794,23 @@ void readTouch(lv_indev_t*, lv_indev_data_t* data) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool forced = false;
+    bool forced = false, logo = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dir") && i + 1 < argc) gDir = argv[++i];
         else if (!strcmp(argv[i], "--bin") && i + 1 < argc) gBin = argv[++i];
         else if (!strcmp(argv[i], "--fonts") && i + 1 < argc) gFonts = argv[++i];
         else if (!strcmp(argv[i], "--show")) forced = true;
+        else if (!strcmp(argv[i], "--logo")) logo = true;
     }
     signal(SIGPIPE, SIG_IGN);
     // For testing from adb: setprop idroid.recovery.show 1.
     forced |= GetProperty("idroid.recovery.show", "") == "1";
     gFirstRun = !installed();
     // Opened first, so that a press while the screen is coming up counts.
-    gInput.open(1, 1);
-    if (!gDisplay.open("iDroidRecovery", 0x40000001)) return 1;
+    if (!logo) gInput.open(1, 1);
+    // The logo lies under the recovery screen: it is what shows once that has ended.
+    if (!gDisplay.open(logo ? "iGSILogo" : "iGSIRecovery", logo ? 0x3fffffff : 0x40000001))
+        return 1;
 
     lv_init();
     lv_tick_set_cb(millis);
@@ -699,6 +823,16 @@ int main(int argc, char** argv) {
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, readTouch);
     if (!ui::init(gDisplay.width(), gDisplay.height(), gFonts.c_str())) return 1;
+    if (logo) {
+        // Until iOS has drawn (idroid-display) or the menu is up; never for good.
+        drawName();
+        lv_refr_now(nullptr);
+        const uint32_t start = millis();
+        while (GetProperty("idroid.boot.ok", "").empty() && millis() - start < 180000)
+            usleep(50000);
+        gDisplay.close();
+        return 0;
+    }
     // iOS is not started on a phone that would not run it.
     const bool unfit = !gFirstRun && blocked(idroid::phoneChecks(gDir));
     if (!gFirstRun && !forced && !unfit && !recoveryAsked()) {
@@ -707,6 +841,8 @@ int main(int argc, char** argv) {
     }
     // The setup or the menu it is: the boot animation under it is only work now.
     SetProperty("service.bootanim.exit", "1");
+    // Something the user can work with is up: init may count the boot (idroid-watch).
+    if (!unfit) SetProperty("idroid.boot.ok", "recovery");
     lv_obj_clean(lv_screen_active());
     gInput.open(gDisplay.width(), gDisplay.height());
     // A finger wobbles more on a dense screen than LVGL's few pixels.
