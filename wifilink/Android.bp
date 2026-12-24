@@ -1,0 +1,17 @@
+// idroid-wifilink: Wi-Fi's state and nearby networks for iOS, from idroid-wifi.
+cc_binary {
+    name: "idroid-wifilink",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["wifilinkd.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    shared_libs: [
+        "libbase",
+        "liblog",
+    ],
+    init_rc: ["idroid-wifilink.rc"],
+}
