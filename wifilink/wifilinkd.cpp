@@ -16,6 +16,7 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -25,6 +26,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -46,8 +48,8 @@ constexpr uint32_t kScanMagic = 0x53574449;     // 'IDWS'
 constexpr uint32_t kCommandMagic = 0x43574449;  // 'IDWC'
 constexpr uint32_t kCmdScan = 1;
 constexpr size_t kMaxScanResults = 64;
-// igsi-wifi does not tell the frequency, so every network is put on channel 6. It has to be
-// 2.4 GHz: with all of them on a 5 GHz channel, iOS listed no other network.
+// Where igsi-wifi does not tell a frequency, channel 6. It has to be 2.4 GHz: with all of the
+// networks on a 5 GHz channel, iOS listed no other network.
 constexpr uint32_t kFrequency = 2437;
 
 enum Security : uint8_t { kSecUnknown, kSecOpen, kSecWep, kSecWpa2Psk, kSecWpa3Sae, kSecEap };
@@ -148,7 +150,16 @@ bool listNetworks(std::vector<Network>* out) {
 
 // ---- what iOS is told ----
 
-// The protocol carries no BSSID, and iOS tells networks apart by it: one made from the name.
+// "aa:bb:cc:dd:ee:ff"; out is left alone if it is not one.
+bool parseBssid(const std::string& s, uint8_t* out) {
+    unsigned b[6];
+    if (sscanf(s.c_str(), "%x:%x:%x:%x:%x:%x", b, b + 1, b + 2, b + 3, b + 4, b + 5) != 6)
+        return false;
+    for (int i = 0; i < 6; i++) out[i] = b[i];
+    return true;
+}
+
+// iOS tells networks apart by BSSID: where none is known, one made from the name.
 void bssidOf(const std::string& ssid, uint8_t* out) {
     uint64_t h = 1469598103934665603ull;
     for (unsigned char c : ssid) h = (h ^ c) * 1099511628211ull;
@@ -169,12 +180,19 @@ Report report(const std::vector<Network>& networks) {
     memcpy(r.ssid, ssid.data(), r.ssidLength);
     bssidOf(ssid, r.bssid);
     r.rssi = -55;
-    r.frequency = kFrequency;  // the protocol has no link speed either: 0 is "unknown"
+    r.frequency = kFrequency;  // link speed 0 is "unknown"
     for (const auto& n : networks) {
         if (n.ssid == ssid) {
             r.rssi = n.dbm;
             r.security = n.security;
         }
+    }
+    // The access point in use, as the supplicant has it: LINK <bssid> <MHz> <dBm> <Mbit/s>.
+    auto l = Split(android::base::Trim(ask("LINK")), "\t");
+    if (l.size() >= 5 && l[0] == "LINK" && parseBssid(l[1], r.bssid)) {
+        if (l[2] != "-") r.frequency = atoi(l[2].c_str());
+        if (l[3] != "-") r.rssi = atoi(l[3].c_str());
+        if (l[4] != "-") r.linkSpeed = atoi(l[4].c_str());
     }
     // What igsi-wifi published for ikernel: address, mask, gateway, flags.
     std::string v4;
@@ -190,6 +208,14 @@ std::string scanRecord(const std::vector<Network>& networks, uint32_t seq) {
     const uint32_t count = std::min(networks.size(), kMaxScanResults);
     const uint32_t header[] = {kScanMagic, seq, count};
     std::string out(reinterpret_cast<const char*>(header), sizeof(header));
+    // Each name's strongest access point: AP <bssid> <MHz> <dBm> <ssid>.
+    std::map<std::string, std::vector<std::string>> best;
+    for (const auto& line : Split(ask("APS"), "\n")) {
+        auto f = Split(line, "\t");
+        if (f.size() < 5 || f[0] != "AP") continue;
+        auto& b = best[igsi::fromHex(f[4])];
+        if (b.empty() || atoi(f[3].c_str()) > atoi(b[3].c_str())) b = f;
+    }
     for (uint32_t i = 0; i < count; i++) {
         const Network& n = networks[i];
         ScanEntry e{};
@@ -199,6 +225,10 @@ std::string scanRecord(const std::vector<Network>& networks, uint32_t seq) {
         e.ssidLength = n.ssid.size();
         memcpy(e.ssid, n.ssid.data(), n.ssid.size());
         bssidOf(n.ssid, e.bssid);
+        if (auto it = best.find(n.ssid); it != best.end()) {
+            parseBssid(it->second[1], e.bssid);
+            if (atoi(it->second[2].c_str()) > 0) e.frequency = atoi(it->second[2].c_str());
+        }
         out.append(reinterpret_cast<const char*>(&e), sizeof(e));
     }
     return out;
