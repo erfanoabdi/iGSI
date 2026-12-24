@@ -28,6 +28,9 @@ PRODUCT_PACKAGES += \
 # The phone's battery for iOS (battery/).
 PRODUCT_PACKAGES += igsi-battery
 
+# The phone's Bluetooth controller for iOS's own stack (bluetooth/).
+PRODUCT_PACKAGES += igsi-bluetooth
+
 # Wi-Fi's state and nearby networks for iOS (wifilink/).
 PRODUCT_PACKAGES += igsi-wifilink
 

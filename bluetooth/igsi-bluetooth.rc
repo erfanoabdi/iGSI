@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# iOS's Bluetooth controller: ikernel's HCI socket on the vendor's HAL, as ikernel's user,
+# which the socket demands. Not oneshot: init starts it again if it ends.
+service igsi-bluetooth /system_ext/bin/igsi-bluetooth /data/igsi/tmp/bluetooth.sock
+    user 2900
+    group 2900 bluetooth
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.igsi-kernel=running
+    start igsi-bluetooth
+
+on property:init.svc.igsi-kernel=stopped
+    stop igsi-bluetooth
