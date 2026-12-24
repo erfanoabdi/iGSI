@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Android's sensor service without system_server: AOSP's own binary, which drives the sensors
+# HAL (AIDL, or HIDL 1.0 to 2.1) and works out the fused sensors the HAL lacks. It waits for
+# services that igsi-audio-services stands in for (package_native, activity, sensor_privacy).
+# With nobody listening it has every sensor off.
+service igsi-sensorservice /system/bin/sensorservice
+    user system
+    group system wakelock input
+    capabilities BLOCK_SUSPEND SYS_NICE
+    seclabel u:r:su:s0
+    disabled
+    # Its client's connections die with it: igsi-display starts over.
+    onrestart restart igsi-display
+
+on nonencrypted
+    start igsi-sensorservice

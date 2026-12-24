@@ -73,6 +73,7 @@ switch in Android's Settings, which this image does not have.
 | `display/` | puts iOS's picture on the screen; touch, keys, brightness |
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
 | `haptics/` | iOS's haptics on the vibrator HAL |
+| `sensors/` | motion and light sensors for iOS, through AOSP's sensor service |
 | `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
