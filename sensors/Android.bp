@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The device's sensors for iOS: AOSP's sensor service without system_server, and the client
+// igsi-display links. motion.h and link.cpp are derived from iDroid (GPL-3.0,
+// https://github.com/tiann/idroid).
+// AOSP's own binary is the service (frameworks/native/services/sensorservice, in
+// PRODUCT_PACKAGES as "sensorservice"): this starts it.
+prebuilt_etc {
+    name: "igsi-sensorservice.rc",
+    src: "igsi-sensorservice.rc",
+    sub_dir: "init",
+    system_ext_specific: true,
+}
+
+cc_library_static {
+    name: "libigsi_sensors",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["link.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    shared_libs: [
+        "libandroid",
+        "liblog",
+    ],
+    export_include_dirs: ["."],
+}
+
+cc_test_host {
+    name: "igsi_motion_test",
+    gtest: false,
+    srcs: ["motion_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

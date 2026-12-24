@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# iOS's haptics on the motor (hapticd.cpp): the far end of ikernel's actuator socket, as
+# ikernel's user.
+service igsi-haptics /system_ext/bin/igsi-haptics
+    user 2900
+    group 2900
+    seclabel u:r:su:s0
+    disabled
+
+on nonencrypted
+    start igsi-haptics

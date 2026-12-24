@@ -5,6 +5,8 @@
 // rest of the pictures and the panel's power over the panel link (kernel/hostlink.h), and
 // touches and the phone's buttons, read from evdev, go back over it.
 //
+// The sensors iOS asks for go the same way (sensors/).
+//
 //   igsi-display [--socket PATH] [--z N]
 //   igsi-display --print-mode      the iOS display mode for this screen
 //   igsi-display --print-refresh   the panel's refresh rate
@@ -47,6 +49,7 @@
 #include <utils/String8.h>
 
 #include "link.h"
+#include "sensors.h"
 
 using namespace android;
 using Transaction = SurfaceComposerClient::Transaction;
@@ -62,7 +65,8 @@ constexpr uint32_t magic(const char (&s)[5]) {
     return uint32_t(s[0]) | uint32_t(s[1]) << 8 | uint32_t(s[2]) << 16 | uint32_t(s[3]) << 24;
 }
 constexpr uint32_t kFrame = magic("IDFB"), kPower = magic("IDPW"), kTouch = magic("IDTC"),
-                   kTime = magic("IDTM"), kKey = magic("IDKY"), kNoPictures = magic("IDNP");
+                   kTime = magic("IDTM"), kKey = magic("IDKY"), kNoPictures = magic("IDNP"),
+                   kSensorRate = magic("IDSR");
 // A client record: 20 bytes, all but the time's of five words.
 struct Record {
     uint32_t magic, a, b, c, d;
@@ -226,6 +230,14 @@ uint32_t sendRecords(const Record* r, size_t count, uint32_t only = 0) {
     return gConnection;
 }
 
+// The sensors' records (sensors/), lengths of their own.
+void sendSensors(const void* records, size_t size) {
+    std::lock_guard<std::mutex> hold(gLinkLock);
+    if (gLink >= 0 && send(gLink, records, size, MSG_NOSIGNAL) != ssize_t(size)) {
+        shutdown(gLink, SHUT_RDWR);
+    }
+}
+
 bool receive(int fd, void* to, size_t size) {
     uint8_t* p = static_cast<uint8_t*>(to);
     while (size) {
@@ -282,12 +294,15 @@ void panelLink(const char* path) {
         while (receive(fd, h, sizeof h)) {
             if (h[0] == kPower) {
                 setPanelPower(h[1] != 0);
+                igsi::sensors::screen(h[1] != 0);
                 if (h[1] && h[3]) setBrightness((h[3] - 1) / 65536.f);
             } else if (h[0] == kFrame) {
                 if (!h[1] || !h[2] || h[1] > 8192 || h[2] > 8192) break;
                 pixels.resize(size_t(h[1]) * h[2] * 4);
                 if (!receive(fd, pixels.data(), pixels.size())) break;
                 showPicture(pixels.data(), h[1], h[2]);
+            } else if (h[0] == kSensorRate) {
+                igsi::sensors::rate(h[1], h[2]);
             }
             // Anything else is a header for a peripheral this does not have. Cursors and
             // colour matrices have payloads or more words, but are only sent on request.
@@ -299,6 +314,7 @@ void panelLink(const char* path) {
             close(fd);
         }
         setPanelPower(true);  // never left dark with nobody to say otherwise
+        igsi::sensors::closed();
         usleep(500000);
     }
 }
@@ -511,6 +527,7 @@ int main(int argc, char** argv) {
         setPanelPower(true);
         _exit(0);
     }).detach();
+    igsi::sensors::start(gWidth, gHeight, sendSensors);
     std::thread(panelLink, path).detach();
     inputLoop();
 }

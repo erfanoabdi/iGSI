@@ -35,6 +35,15 @@ PRODUCT_PACKAGES += \
     igsi-audio-services \
     igsi-audio
 
+# iOS's haptics on the vibrator HAL (haptics/).
+PRODUCT_PACKAGES += igsi-haptics
+
+# The sensors' service, in system_server's place; igsi-display takes iOS what it asks for
+# (sensors/).
+PRODUCT_PACKAGES += \
+    sensorservice \
+    igsi-sensorservice.rc
+
 # The power HAL's hints while the screen is touched (perf/).
 PRODUCT_PACKAGES += igsi-power
 
