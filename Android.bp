@@ -1,0 +1,49 @@
+// iDroid's binaries are the unmodified ones of the v0.12.0 release APK (GPL-3.0,
+// https://github.com/tiann/idroid). They sit together so $ORIGIN finds gpuhost's library.
+prebuilt_etc {
+    name: "init.idroid.rc",
+    src: "rootdir/init.idroid.rc",
+    sub_dir: "init",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "idroid-boot",
+    src: "rootdir/idroid-boot.sh",
+    filename: "idroid-boot",
+    system_ext_specific: true,
+}
+
+cc_defaults {
+    name: "idroid_prebuilt",
+    compile_multilib: "64",
+    system_ext_specific: true,
+    check_elf_files: false,
+    strip: { none: true },
+}
+
+cc_prebuilt_binary {
+    name: "ikernel",
+    defaults: ["idroid_prebuilt"],
+    srcs: ["prebuilt/libikernel.so"],
+    relative_install_path: "idroid",
+}
+
+cc_prebuilt_binary {
+    name: "gpuhost",
+    defaults: ["idroid_prebuilt"],
+    srcs: ["prebuilt/libgpuhost.so"],
+    relative_install_path: "idroid",
+}
+
+cc_prebuilt_library_shared {
+    name: "libreims_vgpu",
+    defaults: ["idroid_prebuilt"],
+    srcs: ["prebuilt/libreims_vgpu.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "libreims_vgpu_compile",
+    defaults: ["idroid_prebuilt"],
+    srcs: ["prebuilt/libreims_vgpu_compile.so"],
+}

@@ -1,0 +1,46 @@
+# Replace zygote with a no-op: init.rc still "starts" it, and nothing comes up.
+service zygote /system/bin/true
+    override
+    oneshot
+    disabled
+
+service zygote_secondary /system/bin/true
+    override
+    oneshot
+    disabled
+
+on post-fs-data
+    # Device-encrypted: readable at boot, with nobody there to unlock user storage.
+    mkdir /data/idroid 0771 2900 2900 encryption=Require
+    mkdir /data/idroid/root 0770 2900 2900
+    mkdir /data/idroid/gpu 0770 2900 2900
+    mkdir /data/idroid/tmp 0770 2900 2900
+
+# Both run as an unprivileged user (2900, plus inet for the guest's sockets). The su
+# domain is permissive and exists only on userdebug and eng: bring-up only.
+service idroid-gpu /system_ext/bin/idroid-boot gpu
+    user 2900
+    group 2900 inet
+    seclabel u:r:su:s0
+    disabled
+    oneshot
+
+service idroid-kernel /system_ext/bin/idroid-boot kernel
+    user 2900
+    group 2900 inet
+    seclabel u:r:su:s0
+    disabled
+    oneshot
+
+# Never lose adb: nothing else on this image can show or fix anything yet.
+on boot
+    setprop sys.usb.config adb
+
+on nonencrypted
+    setprop sys.usb.config adb
+    start adbd
+    write /sys/power/wake_lock idroid
+    # No system_server to do it: keep the bootloader from falling back to the other slot.
+    exec_background u:r:su:s0 root root -- /system/bin/bootctl mark-boot-successful
+    start idroid-gpu
+    start idroid-kernel
