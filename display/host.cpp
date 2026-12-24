@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// idroid-display: iOS on the device's own screen, with no Android framework. It does what
+// iDroid's app does for the panel: the GPU's frames come over the display link (link.c), the
+// rest of the pictures and the panel's power over the panel link (kernel/hostlink.h), and
+// touches and the phone's buttons, read from evdev, go back over it.
+//
+//   idroid-display [--port N] [--z N]
+//   idroid-display --print-mode      the iOS display mode for this screen
+
+#define LOG_TAG "idroid-display"
+
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <math.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/system_properties.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include <android/native_window.h>
+#include <binder/IServiceManager.h>
+#include <binder/ProcessState.h>
+#include <gui/Surface.h>
+#include <gui/SurfaceComposerClient.h>
+#include <gui/SurfaceControl.h>
+#include <log/log.h>
+#include <ui/DisplayMode.h>
+#include <ui/PixelFormat.h>
+#include <utils/String16.h>
+#include <utils/String8.h>
+
+#include "link.h"
+
+using namespace android;
+using Transaction = SurfaceComposerClient::Transaction;
+
+namespace {
+
+// Below iDroid Recovery's layer (0x40000001), above the boot animation's.
+constexpr int32_t kLayerZ = 0x40000000;
+constexpr int kDefaultPort = 27042;  // ikernel --panel-port
+
+constexpr uint32_t magic(const char (&s)[5]) {
+    return uint32_t(s[0]) | uint32_t(s[1]) << 8 | uint32_t(s[2]) << 16 | uint32_t(s[3]) << 24;
+}
+constexpr uint32_t kFrame = magic("IDFB"), kPower = magic("IDPW"), kTouch = magic("IDTC"),
+                   kTime = magic("IDTM"), kKey = magic("IDKY"), kNoPictures = magic("IDNP");
+// A client record: 20 bytes, all but the time's of five words.
+struct Record {
+    uint32_t magic, a, b, c, d;
+};
+static_assert(sizeof(Record) == 20);
+
+// ---- the screen ----
+
+sp<SurfaceComposerClient> gClient;
+sp<IBinder> gDisplay;
+sp<SurfaceControl> gRoot;    // black, the whole screen; hidden until there is a picture
+sp<SurfaceControl> gPanel;   // the panel link's pictures (z 0, under the GPU's layer)
+sp<Surface> gRootSurface, gPanelSurface;
+int gWidth, gHeight;
+std::atomic<uint64_t> gPictureSize{0};  // width << 32 | height of iOS's picture; 0: none yet
+std::atomic<bool> gShown{false};
+
+void onPicture(uint32_t width, uint32_t height) {
+    gPictureSize = uint64_t(width) << 32 | height;
+    if (gShown.exchange(true)) return;
+    Transaction().show(gRoot).apply();
+    // Something else draws now: ends the running boot animation, for this boot only.
+    __system_property_set("service.bootanim.exit", "1");
+    ALOGI("iOS is on the screen, %ux%u", width, height);
+}
+
+// iOS's brightness slider (0..1) on the backlight, linear and never below the floor the app
+// keeps (WindowBrightness.java). Panel link thread only.
+void setBrightness(float slider) {
+    static float level = -1;
+    const float wanted = std::clamp(slider, 0.04f, 1.f);
+    if (wanted == level) return;
+    level = wanted;
+    gui::DisplayBrightness b;
+    b.sdrWhitePoint = b.displayBrightness = level;
+    const status_t status = SurfaceComposerClient::setDisplayBrightness(gDisplay, b);
+    if (status != NO_ERROR) ALOGW("brightness %.2f: error %d", level, status);
+}
+
+void setPanelPower(bool on) {
+    static bool powered = true;
+    static std::mutex lock;
+    std::lock_guard<std::mutex> hold(lock);
+    if (on == powered) return;
+    powered = on;
+    idroid_link_set_powered(on);
+    SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
+    ALOGI("panel %s", on ? "on" : "off");
+}
+
+bool openScreen(int32_t z) {
+    ProcessState::self()->startThreadPool();
+    sp<IBinder> flinger =
+            defaultServiceManager()->waitForService(String16("SurfaceFlingerAIDL"));
+    // Its layers die with it: end, and init starts this again.
+    struct Death : IBinder::DeathRecipient {
+        void binderDied(const wp<IBinder>&) override { _exit(1); }
+    };
+    static sp<Death> death = sp<Death>::make();
+    if (flinger != nullptr) flinger->linkToDeath(death);
+
+    std::vector<PhysicalDisplayId> ids;
+    for (int i = 0; i < 100 && (ids = SurfaceComposerClient::getPhysicalDisplayIds()).empty(); i++) {
+        usleep(100000);
+    }
+    if (ids.empty()) return false;
+    gDisplay = SurfaceComposerClient::getPhysicalDisplayToken(ids.front());
+    ui::DisplayMode mode;
+    if (gDisplay == nullptr ||
+        SurfaceComposerClient::getActiveDisplayMode(gDisplay, &mode) != NO_ERROR) {
+        return false;
+    }
+    gWidth = mode.resolution.getWidth();
+    gHeight = mode.resolution.getHeight();
+
+    gClient = sp<SurfaceComposerClient>::make();
+    gRoot = gClient->createSurface(String8("iDroid"), gWidth, gHeight, PIXEL_FORMAT_RGBA_8888,
+                                   ISurfaceComposerClient::eOpaque |
+                                           ISurfaceComposerClient::eHidden);
+    if (gRoot == nullptr || !gRoot->isValid()) return false;
+    Transaction t;
+    t.setDisplayLayerStack(gDisplay, ui::DEFAULT_LAYER_STACK);
+    t.setLayerStack(gRoot, ui::DEFAULT_LAYER_STACK).setLayer(gRoot, z);
+    t.apply(true);
+    gRootSurface = gRoot->getSurface();
+    ANativeWindow* window = gRootSurface.get();
+    ANativeWindow_setBuffersGeometry(window, gWidth, gHeight, WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_Buffer b;
+    if (ANativeWindow_lock(window, &b, nullptr) != 0) return false;
+    for (int y = 0; y < b.height; y++) {
+        uint32_t* row = static_cast<uint32_t*>(b.bits) + static_cast<size_t>(y) * b.stride;
+        std::fill(row, row + b.width, 0xff000000u);
+    }
+    ANativeWindow_unlockAndPost(window);
+
+    ASurfaceControl* parent = ASurfaceControl_createFromWindow(window, "iDroid GPU host");
+    if (!parent) return false;
+    Transaction().show(reinterpret_cast<SurfaceControl*>(parent)).setLayer(
+            reinterpret_cast<SurfaceControl*>(parent), 1).apply();
+    const float rate = mode.peakRefreshRate;
+    const int64_t period = rate > 0 ? static_cast<int64_t>(1e9 / rate) : 0;
+    ALOGI("screen %dx%d at %.1f Hz", gWidth, gHeight, rate);
+    return idroid_link_start(parent, gWidth, gHeight, period, onPicture) == 0;
+}
+
+// A picture of the panel link's: RGBA, on a layer of its own size scaled to the screen.
+void showPicture(const uint8_t* pixels, uint32_t width, uint32_t height) {
+    static uint32_t layerWidth, layerHeight;
+    if (width != layerWidth || height != layerHeight) {
+        if (gPanel != nullptr) Transaction().reparent(gPanel, nullptr).apply();
+        gPanelSurface.clear();
+        gPanel = gClient->createSurface(String8("iDroid panel link"), width, height,
+                                        PIXEL_FORMAT_RGBA_8888, ISurfaceComposerClient::eOpaque,
+                                        gRoot->getHandle());
+        if (gPanel == nullptr || !gPanel->isValid()) {
+            gPanel.clear();
+            layerWidth = layerHeight = 0;
+            return;
+        }
+        ARect r;
+        idroid_fit(width, height, gWidth, gHeight, &r);
+        Transaction()
+                .setLayer(gPanel, 0)
+                .setPosition(gPanel, r.left, r.top)
+                .setMatrix(gPanel, float(r.right - r.left) / width, 0, 0,
+                           float(r.bottom - r.top) / height)
+                .show(gPanel)
+                .apply();
+        gPanelSurface = gPanel->getSurface();
+        ANativeWindow_setBuffersGeometry(gPanelSurface.get(), width, height,
+                                         WINDOW_FORMAT_RGBA_8888);
+        layerWidth = width, layerHeight = height;
+    }
+    ANativeWindow_Buffer b;
+    if (ANativeWindow_lock(gPanelSurface.get(), &b, nullptr) != 0) return;
+    const size_t row = std::min<uint32_t>(width, b.width) * 4u;
+    for (uint32_t y = 0; y < height && y < uint32_t(b.height); y++) {
+        memcpy(static_cast<uint8_t*>(b.bits) + size_t(y) * b.stride * 4,
+               pixels + size_t(y) * width * 4, row);
+    }
+    ANativeWindow_unlockAndPost(gPanelSurface.get());
+    onPicture(width, height);
+}
+
+// ---- the panel link ----
+
+std::mutex gLinkLock;
+int gLink = -1;              // guarded by gLinkLock, as the next
+uint32_t gConnection = 0;    // counts the connections: a finger is lifted only where it went down
+
+// Returns the connection the records went to, 0 if none. With `only`, to that one alone.
+uint32_t sendRecords(const Record* r, size_t count, uint32_t only = 0) {
+    std::lock_guard<std::mutex> hold(gLinkLock);
+    if (gLink < 0 || (only && only != gConnection)) return 0;
+    const size_t size = count * sizeof *r;
+    if (send(gLink, r, size, MSG_NOSIGNAL) != ssize_t(size)) {
+        shutdown(gLink, SHUT_RDWR);
+        return 0;
+    }
+    return gConnection;
+}
+
+bool receive(int fd, void* to, size_t size) {
+    uint8_t* p = static_cast<uint8_t*>(to);
+    while (size) {
+        ssize_t n = recv(fd, p, size, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        p += n;
+        size -= n;
+    }
+    return true;
+}
+
+void panelLink(int port) {
+    std::vector<uint8_t> pixels;
+    for (;;) {
+        int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        // The guest serves it once its display is up.
+        if (fd < 0 || connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
+            if (fd >= 0) close(fd);
+            usleep(500000);
+            continue;
+        }
+        const int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        timeval timeout{1, 0};  // input is not to wait on a stuck link
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
+        {
+            std::lock_guard<std::mutex> hold(gLinkLock);
+            gLink = fd;
+            if (!++gConnection) ++gConnection;
+        }
+        ALOGI("panel link connected");
+        // The GPU's host shows its own pictures (display link): do not copy them here too.
+        const Record none{kNoPictures, 1, 0, 0, 0};
+        sendRecords(&none, 1);
+        uint32_t h[4];
+        while (receive(fd, h, sizeof h)) {
+            if (h[0] == kPower) {
+                setPanelPower(h[1] != 0);
+                if (h[1] && h[3]) setBrightness((h[3] - 1) / 65536.f);
+            } else if (h[0] == kFrame) {
+                if (!h[1] || !h[2] || h[1] > 8192 || h[2] > 8192) break;
+                pixels.resize(size_t(h[1]) * h[2] * 4);
+                if (!receive(fd, pixels.data(), pixels.size())) break;
+                showPicture(pixels.data(), h[1], h[2]);
+            }
+            // Anything else is a header for a peripheral this does not have. Cursors and
+            // colour matrices have payloads or more words, but are only sent on request.
+        }
+        ALOGI("panel link closed");
+        {
+            std::lock_guard<std::mutex> hold(gLinkLock);
+            gLink = -1;
+            close(fd);
+        }
+        setPanelPower(true);  // never left dark with nobody to say otherwise
+        usleep(500000);
+    }
+}
+
+// ---- input ----
+
+constexpr int kSlots = 10;
+struct Finger {
+    bool down = false, changed = false;
+    int x = 0, y = 0;
+    uint32_t sent = 0;  // the connection its touch-down went to
+    float px = 0, py = 0;
+};
+struct Device {
+    int fd = -1;
+    bool touch = false, slots = false;
+    input_absinfo x{}, y{};
+    int slot = 0;
+    Finger fingers[kSlots];
+};
+struct Button {
+    int code;
+    uint32_t usage;  // HID consumer page
+    uint32_t held;   // bit per device: some phones report a key on two
+};
+Button gButtons[] = {{KEY_POWER, 0x30, 0}, {KEY_VOLUMEUP, 0xE9, 0}, {KEY_VOLUMEDOWN, 0xEA, 0}};
+
+bool bit(const uint8_t* bits, int n) {
+    return bits[n / 8] & (1 << (n % 8));
+}
+
+std::vector<Device> openInput() {
+    std::vector<Device> devices;
+    DIR* dir = opendir("/dev/input");
+    if (!dir) return devices;
+    for (dirent* e; (e = readdir(dir)) && devices.size() < 32;) {
+        if (strncmp(e->d_name, "event", 5) != 0) continue;
+        char path[280];
+        snprintf(path, sizeof path, "/dev/input/%s", e->d_name);
+        Device d;
+        d.fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (d.fd < 0) continue;
+        const int clock = CLOCK_MONOTONIC;  // the clock 'IDTM' is in
+        ioctl(d.fd, EVIOCSCLOCKID, &clock);
+        uint8_t abs[(ABS_MAX + 8) / 8] = {}, props[(INPUT_PROP_MAX + 8) / 8] = {};
+        ioctl(d.fd, EVIOCGBIT(EV_ABS, sizeof abs), abs);
+        ioctl(d.fd, EVIOCGPROP(sizeof props), props);
+        if (bit(props, INPUT_PROP_DIRECT) && bit(abs, ABS_MT_POSITION_X) &&
+            ioctl(d.fd, EVIOCGABS(ABS_MT_POSITION_X), &d.x) == 0 &&
+            ioctl(d.fd, EVIOCGABS(ABS_MT_POSITION_Y), &d.y) == 0 && d.x.maximum > d.x.minimum &&
+            d.y.maximum > d.y.minimum) {
+            d.touch = true;
+            d.slots = bit(abs, ABS_MT_SLOT);
+        }
+        devices.push_back(d);
+    }
+    closedir(dir);
+    return devices;
+}
+
+// The fingers that changed in the report just ended, as touch records after their time.
+void sendTouches(Device& d, uint64_t nanos) {
+    const uint64_t size = gPictureSize;
+    if (!size) return;
+    ARect r;
+    idroid_fit(size >> 32, uint32_t(size), gWidth, gHeight, &r);
+    for (int i = 0; i < kSlots; i++) {
+        Finger& f = d.fingers[i];
+        if (!f.changed) continue;
+        f.changed = false;
+        if (!f.down && !f.sent) continue;
+        const float sx = float(f.x - d.x.minimum) * gWidth / (d.x.maximum - d.x.minimum + 1);
+        const float sy = float(f.y - d.y.minimum) * gHeight / (d.y.maximum - d.y.minimum + 1);
+        const float x = std::clamp((sx - r.left) / (r.right - r.left), 0.f, 1.f);
+        const float y = std::clamp((sy - r.top) / (r.bottom - r.top), 0.f, 1.f);
+        const uint32_t phase = !f.down ? 2 : f.sent ? 1 : 0;  // up, move, down
+        Record out[2] = {{kTime, uint32_t(nanos), uint32_t(nanos >> 32), 0, 0},
+                         {kTouch, uint32_t(i), phase, 0, 0}};
+        memcpy(&out[1].c, &x, 4);
+        memcpy(&out[1].d, &y, 4);
+        const uint32_t to = sendRecords(out, 2, f.sent);
+        f.sent = f.down ? to : 0;
+    }
+}
+
+void inputEvent(Device& d, int index, const input_event& e) {
+    if (e.type == EV_KEY) {
+        for (Button& b : gButtons) {
+            if (e.code != b.code || e.value > 1) continue;  // 2: auto-repeat
+            const uint32_t before = b.held;
+            if (e.value) b.held |= 1u << index;
+            else b.held &= ~(1u << index);
+            if (!before != !b.held) {
+                const Record key{kKey, 0x0C, b.usage, b.held != 0, 0};
+                sendRecords(&key, 1);
+            }
+        }
+        // A screen without slots says when its one finger is down with BTN_TOUCH.
+        if (d.touch && !d.slots && e.code == BTN_TOUCH) {
+            d.fingers[0].down = e.value != 0;
+            d.fingers[0].changed = true;
+        }
+        return;
+    }
+    if (!d.touch) return;
+    if (e.type == EV_ABS) {
+        if (e.code == ABS_MT_SLOT) {
+            d.slot = e.value;
+            return;
+        }
+        if (d.slot < 0 || d.slot >= kSlots) return;
+        Finger& f = d.fingers[d.slot];
+        if (e.code == ABS_MT_TRACKING_ID && d.slots) {
+            f.down = e.value >= 0;
+        } else if (e.code == ABS_MT_POSITION_X) {
+            f.x = e.value;
+        } else if (e.code == ABS_MT_POSITION_Y) {
+            f.y = e.value;
+        } else {
+            return;
+        }
+        f.changed = true;
+    } else if (e.type == EV_SYN && e.code == SYN_REPORT) {
+        sendTouches(d, uint64_t(e.input_event_sec) * 1000000000ull + e.input_event_usec * 1000ull);
+    } else if (e.type == EV_SYN && e.code == SYN_DROPPED) {
+        for (Finger& f : d.fingers) {  // lifts may be lost: end them all
+            if (f.down) f.down = false, f.changed = true;
+        }
+    }
+}
+
+void inputLoop() {
+    std::vector<Device> devices = openInput();
+    std::vector<pollfd> fds;
+    for (const Device& d : devices) fds.push_back({d.fd, POLLIN, 0});
+    for (;;) {
+        if (poll(fds.data(), fds.size(), -1) < 0) continue;
+        for (size_t i = 0; i < fds.size(); i++) {
+            if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                fds[i].fd = -1;  // the device went
+                continue;
+            }
+            if (!(fds[i].revents & POLLIN)) continue;
+            input_event events[64];
+            ssize_t n;
+            while ((n = read(fds[i].fd, events, sizeof events)) > 0) {
+                for (size_t k = 0; k < n / sizeof events[0]; k++) {
+                    inputEvent(devices[i], i, events[k]);
+                }
+            }
+        }
+    }
+}
+
+// The mode iOS is to draw on this screen: the iPhone 14's width, and the screen's shape. The
+// heights ikernel takes for that width are multiples of 6 (even points at 3x) from 2532 to
+// 2928 (identity.cpp, configure_display). Prints nothing where there is no screen.
+int printMode() {
+    ProcessState::self()->startThreadPool();
+    const auto ids = SurfaceComposerClient::getPhysicalDisplayIds();
+    ui::DisplayMode mode;
+    if (ids.empty() ||
+        SurfaceComposerClient::getActiveDisplayMode(
+                SurfaceComposerClient::getPhysicalDisplayToken(ids.front()), &mode) != NO_ERROR) {
+        return 1;
+    }
+    const int w = mode.resolution.getWidth(), h = mode.resolution.getHeight();
+    printf("1170x%d\n", std::clamp(int(lround(195.0 * h / w)) * 6, 2532, 2928));
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "--print-mode")) return printMode();
+    int port = kDefaultPort;
+    int32_t z = kLayerZ;
+    for (int i = 1; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--port")) port = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--z")) z = strtol(argv[i + 1], nullptr, 0);
+    }
+    // Blocked before any thread starts: one thread takes them, and leaves the panel on.
+    sigset_t ends;
+    sigemptyset(&ends);
+    sigaddset(&ends, SIGTERM);
+    sigaddset(&ends, SIGINT);
+    pthread_sigmask(SIG_BLOCK, &ends, nullptr);
+    if (!openScreen(z)) {
+        ALOGE("cannot set up the screen");
+        return 1;
+    }
+    std::thread([ends] {
+        int sig;
+        sigwait(&ends, &sig);
+        setPanelPower(true);
+        _exit(0);
+    }).detach();
+    std::thread(panelLink, port).detach();
+    inputLoop();
+}

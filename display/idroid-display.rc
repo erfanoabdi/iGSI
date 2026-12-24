@@ -1,0 +1,10 @@
+# The screen's host: started with iOS, once iDroid Recovery has had the screen. Not oneshot:
+# init starts it again if it ends.
+service idroid-display /system_ext/bin/idroid-display
+    user root
+    group root graphics input inet
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.idroid-recovery=stopped
+    start idroid-display

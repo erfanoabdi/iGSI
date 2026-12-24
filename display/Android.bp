@@ -1,0 +1,37 @@
+// idroid-display: iOS on the device's screen, and its touches and buttons, without the
+// framework. link.c is derived from iDroid's app/jni/display.c; idroid/ holds unmodified
+// iDroid sources (GPL-3.0, https://github.com/tiann/idroid).
+cc_binary {
+    name: "idroid-display",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: [
+        "host.cpp",
+        "link.c",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    shared_libs: [
+        "libandroid",
+        "libbinder",
+        "libgui",
+        "liblog",
+        "libnativewindow",
+        "libui",
+        "libutils",
+    ],
+    init_rc: ["idroid-display.rc"],
+    required: ["idroid-display-relay"],
+}
+
+// The GPU host reaches idroid-display through this (gpuhost --display), as it does the app.
+cc_binary {
+    name: "idroid-display-relay",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["idroid/tools/display-relay.c"],
+}
