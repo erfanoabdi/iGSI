@@ -82,6 +82,8 @@ prepare() {
             done
             echo '</dict></dict></plist>'
         } >$jobs/dev.igsi.commcenter.plist
+        # The SIM cards in the status bar, where turned on (cellular/).
+        /system_ext/bin/igsi-cellular-prepare $H/root
         # -lockscreen yes: the power key locks iOS only with its lock screen on.
         $B/fwprep job -root $H/root -island-fill no -lockscreen yes -packages
         ;;

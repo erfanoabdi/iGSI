@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// igsi-cellular: the SIM cards' status for iOS, and mobile data, from the radio HAL.
+// prebuilt/idroid-cellular is iDroid's daemon in iOS, unmodified from the release APK
+// (assets/cellular; GPL-3.0, source guest/cellular of the commit in ../README.md).
+cc_binary {
+    name: "igsi-cellular",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    defaults: ["netd_aidl_interface_lateststable_cpp_static"],
+    srcs: [
+        "main.cpp",
+        "net.cpp",
+        "radio_aidl.cpp",
+        "radio_hidl.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    // Frozen version 4: what stubs_aidl.h was made from (gen_stubs.py).
+    static_libs: [
+        "android.hardware.radio-V4-ndk",
+        "android.hardware.radio.config-V4-ndk",
+        "android.hardware.radio.data-V4-ndk",
+        "android.hardware.radio.modem-V4-ndk",
+        "android.hardware.radio.network-V4-ndk",
+        "android.hardware.radio.sim-V4-ndk",
+        "dnsresolver_aidl_interface-V17-cpp",
+    ],
+    shared_libs: [
+        "android.hardware.radio@1.0",
+        "libbase",
+        "libbinder",
+        "libbinder_ndk",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+    init_rc: ["igsi-cellular.rc"],
+    required: [
+        "igsi-cellular-prepare",
+        "idroid-cellular",
+    ],
+}
+
+sh_binary {
+    name: "igsi-cellular-prepare",
+    src: "prepare.sh",
+    filename: "igsi-cellular-prepare",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "idroid-cellular",
+    src: "prebuilt/idroid-cellular",
+    sub_dir: "igsi",
+    system_ext_specific: true,
+}
+
+cc_test_host {
+    name: "igsi_cellular_test",
+    gtest: false,
+    srcs: ["pure_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

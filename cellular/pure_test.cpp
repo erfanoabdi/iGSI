@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <assert.h>
+#include <stdio.h>
+
+#include "pure.h"
+
+using namespace igsi::cellular;
+
+int main() {
+    assert(networkType(14) == 6 && networkType(19) == 9 && networkType(20) == 10);
+    assert(networkType(3) == 4 && networkType(16) == 2 && networkType(18) == 0 &&
+           networkType(0) == 0);
+
+    Signal s;
+    assert(bars(14, s) == 0);
+    s.lte = 90;
+    assert(bars(14, s) == 4);
+    s.lte = 120;
+    assert(bars(14, s) == 1);
+    s.lte = 140;
+    assert(bars(14, s) == 0);
+    s = {};
+    s.nr = 85;
+    assert(bars(20, s) == 2);
+    s = {};
+    s.gsm = 31;
+    s.lte = 130;  // a stale LTE reading does not count on GSM
+    assert(bars(16, s) == 4);
+    s = {};
+    s.wcdma = 30;  // -90 dBm
+    assert(bars(3, s) == 3);
+
+    char name[61];
+    putCarrier(std::string(59, 'a') + "\xc3\xa9", name);
+    assert(strlen(name) == 59);
+    putCarrier("Example", name);
+    assert(std::string(name) == "Example");
+
+    const auto apns = parseApns(R"(<apns version="8">
+        <apn mcc="001" mnc="01" apn="ims" type="ims" />
+        <apn mcc="001" mnc="01" apn="virtual" type="default" mvno_type="spn" />
+        <apn mcc="001" mnc="01" apn="six" type="default" protocol="IPV6" />
+        <apn
+            mcc="001" mnc="01" carrier="A &amp; B" apn="web" user="u" password="p>q"
+            type="default,supl" protocol="IPV4V6" />
+        <apn mcc="001" mnc="010" apn="three" type="default" />
+    </apns>)");
+    assert(apns.size() == 5);
+    assert(apns[3].at("carrier") == "A & B");
+    Apn a;
+    assert(selectApn(apns, "001019", &a));
+    assert(a.apn == "web" && a.password == "p>q" && a.auth == 3 && a.ipv6);
+    assert(selectApn(apns, "001010", &a) && a.apn == "three" && !a.ipv6 && a.auth == 0);
+    assert(!selectApn(apns, "99999", &a));
+    puts("OK");
+    return 0;
+}

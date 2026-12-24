@@ -31,6 +31,9 @@ PRODUCT_PACKAGES += igsi-battery
 # Wi-Fi's state and nearby networks for iOS (wifilink/).
 PRODUCT_PACKAGES += igsi-wifilink
 
+# The SIM cards in iOS's status bar, and mobile data; off unless turned on (cellular/).
+PRODUCT_PACKAGES += igsi-cellular
+
 # Sound without the framework (audio/): what audioserver waits for, and iOS's speaker,
 # volume and microphone over AAudio.
 PRODUCT_PACKAGES += \
