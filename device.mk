@@ -46,6 +46,11 @@ PRODUCT_PACKAGES += \
     sensorservice \
     igsi-sensorservice.rc
 
+# The phone's cameras for iOS, over AOSP's camera service (camera/).
+PRODUCT_PACKAGES += \
+    igsi-camera \
+    igsi-isp.mediacapture
+
 # The power HAL's hints while the screen is touched (perf/).
 PRODUCT_PACKAGES += igsi-power
 

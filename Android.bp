@@ -97,6 +97,15 @@ prebuilt_etc {
     system_ext_specific: true,
 }
 
+// iDroid's camera provider for iOS, which "fwprep camera" puts into the root (camera/).
+prebuilt_etc {
+    name: "igsi-isp.mediacapture",
+    src: "prebuilt/ISP.mediacapture",
+    filename: "ISP.mediacapture",
+    sub_dir: "igsi",
+    system_ext_specific: true,
+}
+
 prebuilt_etc {
     name: "igsi-notices.txt",
     src: "prebuilt/NOTICES.iDroid.txt",
