@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// igsi-haptics: iOS's haptics on the vibrator HAL. detector.h is derived from iDroid
+// (GPL-3.0, https://github.com/tiann/idroid).
+cc_binary {
+    name: "igsi-haptics",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["hapticd.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    static_libs: ["android.hardware.vibrator-V4-ndk"],
+    shared_libs: [
+        "libbinder_ndk",
+        "liblog",
+    ],
+    init_rc: ["igsi-haptics.rc"],
+}
+
+cc_test_host {
+    name: "igsi_haptics_test",
+    gtest: false,
+    srcs: ["detector_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

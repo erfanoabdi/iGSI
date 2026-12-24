@@ -30,6 +30,8 @@ while [ ! -e $D/root/sbin/launchd ]; do sleep 5; done
 # iOS's side, their launch daemons, the IOKit registry and the time zone.
 prepare() {
     toybox tar -xf /system_ext/etc/igsi/guest.tar -C $D/root
+    # The last boot's: iOS writes it anew once its Home Screen is up (igsi-haptics).
+    rm -f $D/root/private/var/idroid/home-ready
     # CommCenter has to run: without it SpringBoard reconnects every second, and each try
     # restarts the idle timer, so the screen never dims or locks. fwprep disables the
     # firmware's job, so it goes in as a package's job (-packages), under our own label.

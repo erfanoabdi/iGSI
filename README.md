@@ -72,6 +72,7 @@ switch in Android's Settings, which this image does not have.
 | `recovery/` | setup and recovery screens, Wi-Fi, firmware download ([README](recovery/README.md)) |
 | `display/` | puts iOS's picture on the screen; touch, keys, brightness |
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
+| `haptics/` | iOS's haptics on the vibrator HAL |
 | `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |

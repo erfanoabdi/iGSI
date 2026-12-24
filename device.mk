@@ -35,6 +35,9 @@ PRODUCT_PACKAGES += \
     igsi-audio-services \
     igsi-audio
 
+# iOS's haptics on the vibrator HAL (haptics/).
+PRODUCT_PACKAGES += igsi-haptics
+
 # The power HAL's hints while the screen is touched (perf/).
 PRODUCT_PACKAGES += igsi-power
 
