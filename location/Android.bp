@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// igsi-location: the phone's GNSS receiver for iOS, without the framework. idroid/ holds
+// unmodified iDroid sources (GPL-3.0, https://github.com/tiann/idroid).
+cc_binary {
+    name: "igsi-location",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: [
+        "hal.cpp",
+        "locationd.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    static_libs: ["android.hardware.gnss-V7-ndk"],
+    shared_libs: [
+        "android.hardware.gnss@1.0",
+        "android.hardware.gnss@1.1",
+        "android.hardware.gnss@2.0",
+        "android.hardware.gnss@2.1",
+        "libbinder_ndk",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+    init_rc: ["igsi-location.rc"],
+}
+
+cc_test_host {
+    name: "igsi_location_test",
+    gtest: false,
+    srcs: ["logic_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

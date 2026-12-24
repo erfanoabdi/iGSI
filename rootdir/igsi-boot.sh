@@ -191,6 +191,11 @@ kernel)
         args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 iGSI"
         ;;
     esac
+    # igsi-location learns whether iOS wants fixes, from an ikernel with that patch.
+    case $S in
+    "" | pad) grep -q -e --location-wanted-socket $B/ikernel &&
+        args="$args --location-wanted-socket $LOG/location.sock" ;;
+    esac
     $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
         --battery-socket $LOG/battery.sock \
         --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args \

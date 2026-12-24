@@ -124,6 +124,7 @@ void setPanelPower(bool on) {
     if (on == powered) return;
     powered = on;
     igsi_link_set_powered(on);
+    __system_property_set("igsi.screen", on ? "1" : "0");  // igsi-location
     SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
     ALOGI("panel %s", on ? "on" : "off");
 }

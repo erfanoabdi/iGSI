@@ -40,6 +40,9 @@ PRODUCT_PACKAGES += \
 # iOS's haptics on the vibrator HAL (haptics/).
 PRODUCT_PACKAGES += igsi-haptics
 
+# The phone's GNSS receiver for iOS (location/).
+PRODUCT_PACKAGES += igsi-location
+
 # The sensors' service, in system_server's place; igsi-display takes iOS what it asks for
 # (sensors/).
 PRODUCT_PACKAGES += \
