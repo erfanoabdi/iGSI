@@ -25,7 +25,10 @@ cc_binary {
         "libui",
         "libutils",
     ],
-    static_libs: ["libigsi_sensors"],
+    static_libs: [
+        "libigsi_input",
+        "libigsi_sensors",
+    ],
     init_rc: ["igsi-display.rc"],
     required: ["igsi-display-relay"],
 }

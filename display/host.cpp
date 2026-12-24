@@ -7,7 +7,8 @@
 // (persist.igsi.system, recovery/ui/systems.h) says what they mean: a TV takes remote keys,
 // a watch's crown is turned by the volume keys.
 //
-// The sensors iOS asks for go the same way (sensors/).
+// The sensors iOS asks for go the same way (sensors/), as do external keyboards, mice,
+// trackpads, pens and controllers, and a Mac's cursor comes back (input/).
 //
 //   igsi-display [--socket PATH] [--z N]
 //   igsi-display --print-mode      the iOS display mode for this screen
@@ -51,6 +52,8 @@
 #include <utils/String16.h>
 #include <utils/String8.h>
 
+#include "cursor.h"
+#include "external.h"
 #include "link.h"
 #include "sensors.h"
 
@@ -69,7 +72,9 @@ constexpr uint32_t magic(const char (&s)[5]) {
 }
 constexpr uint32_t kFrame = magic("IDFB"), kPower = magic("IDPW"), kTouch = magic("IDTC"),
                    kTime = magic("IDTM"), kKey = magic("IDKY"), kNoPictures = magic("IDNP"),
-                   kSensorRate = magic("IDSR"), kWheel = magic("IDCR"), kKeyboardKey = magic("IDKK");
+                   kSensorRate = magic("IDSR"), kWheel = magic("IDCR"), kKeyboardKey = magic("IDKK"),
+                   kCursorOptIn = magic("IDCU"), kCursorImage = magic("IDCB"),
+                   kCursorPos = magic("IDCP"), kLeds = magic("IDKL"), kMotors = magic("IDGV");
 // A client record: 20 bytes, all but the time's of five words.
 struct Record {
     uint32_t magic, a, b, c, d;
@@ -254,8 +259,8 @@ uint32_t sendRecords(const Record* r, size_t count, uint32_t only = 0) {
     return gConnection;
 }
 
-// The sensors' records (sensors/), lengths of their own.
-void sendSensors(const void* records, size_t size) {
+// The sensors' and the external devices' records (sensors/, input/), lengths of their own.
+void sendVariable(const void* records, size_t size) {
     std::lock_guard<std::mutex> hold(gLinkLock);
     if (gLink >= 0 && send(gLink, records, size, MSG_NOSIGNAL) != ssize_t(size)) {
         shutdown(gLink, SHUT_RDWR);
@@ -296,6 +301,8 @@ int connectLink(const char* path) {
 
 void panelLink(const char* path) {
     std::vector<uint8_t> pixels;
+    igsi::input::Cursor cursor;
+    cursor.start(gClient, gRoot, gWidth, gHeight);
     for (;;) {
         // The guest serves it once its display is up.
         const int fd = connectLink(path);
@@ -314,6 +321,11 @@ void panelLink(const char* path) {
         // The GPU's host shows its own pictures (display link): do not copy them here too.
         const Record none{kNoPictures, 1, 0, 0, 0};
         sendRecords(&none, 1);
+        if (is("mac")) {
+            const Record cursors{kCursorOptIn, 1, 0, 0, 0};
+            sendRecords(&cursors, 1);
+        }
+        igsi::input::connected();
         uint32_t h[4];
         while (receive(fd, h, sizeof h)) {
             if (h[0] == kPower) {
@@ -327,9 +339,18 @@ void panelLink(const char* path) {
                 showPicture(pixels.data(), h[1], h[2]);
             } else if (h[0] == kSensorRate) {
                 igsi::sensors::rate(h[1], h[2]);
+            } else if (h[0] == kCursorImage) {
+                if (!h[1] || !h[2] || h[1] > 1024 || h[2] > 1024) break;
+                pixels.resize(size_t(h[1]) * h[2] * 4);
+                if (!receive(fd, pixels.data(), pixels.size())) break;
+                cursor.image(pixels.data(), h[1], h[2]);
+            } else if (h[0] == kCursorPos) {
+                cursor.position(h[1], h[2], h[3]);
+            } else if (h[0] == kLeds || h[0] == kMotors) {
+                igsi::input::feedback(h);
             }
-            // Anything else is a header for a peripheral this does not have. Cursors and
-            // colour matrices have payloads or more words, but are only sent on request.
+            // Anything else is a header for a peripheral this does not have. Colour
+            // matrices have payloads, but are only sent on request.
         }
         ALOGI("panel link closed");
         {
@@ -339,6 +360,8 @@ void panelLink(const char* path) {
         }
         setPanelPower(true);  // never left dark with nobody to say otherwise
         igsi::sensors::closed();
+        igsi::input::closed();
+        cursor.hide();
         usleep(500000);
     }
 }
@@ -385,6 +408,10 @@ std::vector<Device> openInput() {
         Device d;
         d.fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (d.fd < 0) continue;
+        if (igsi::input::claims(d.fd, gSystem)) {  // input/'s, with hotplug
+            close(d.fd);
+            continue;
+        }
         const int clock = CLOCK_MONOTONIC;  // the clock 'IDTM' is in
         ioctl(d.fd, EVIOCSCLOCKID, &clock);
         uint8_t abs[(ABS_MAX + 8) / 8] = {}, props[(INPUT_PROP_MAX + 8) / 8] = {};
@@ -668,7 +695,9 @@ int main(int argc, char** argv) {
         setPanelPower(true);
         _exit(0);
     }).detach();
-    igsi::sensors::start(gWidth, gHeight, sendSensors);
+    igsi::sensors::start(gWidth, gHeight, sendVariable);
+    igsi::input::start(gSystem, gWidth, gHeight, sendVariable,
+                       [] { return gPictureSize.load(); });
     std::thread(panelLink, path).detach();
     inputLoop();
 }
