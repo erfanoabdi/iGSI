@@ -7,7 +7,8 @@
 // (persist.igsi.system, recovery/ui/systems.h) says what they mean: a TV takes remote keys,
 // a watch's crown is turned by the volume keys.
 //
-// The sensors iOS asks for go the same way (sensors/).
+// The sensors iOS asks for go the same way (sensors/). An external screen mirrors the
+// phone's (extdisplay/).
 //
 //   igsi-display [--socket PATH] [--z N]
 //   igsi-display --print-mode      the iOS display mode for this screen
@@ -51,6 +52,8 @@
 #include <utils/String16.h>
 #include <utils/String8.h>
 
+#include "extdisplay.h"
+#include "layout.h"
 #include "link.h"
 #include "sensors.h"
 
@@ -96,6 +99,10 @@ std::atomic<bool> gShown{false};
 
 void onPicture(uint32_t width, uint32_t height) {
     gPictureSize = uint64_t(width) << 32 | height;
+    ARect r;
+    igsi_fit(width, height, gWidth, gHeight, &r);
+    igsi::extdisplay::picture(Rect(r.left, r.top, r.right, r.bottom),
+                              igsi_rotated(width, height, gWidth, gHeight));
     if (gShown.exchange(true)) return;
     Transaction().show(gRoot).apply();
     // Something else draws now: ends the running boot animation, for this boot only.
@@ -124,6 +131,7 @@ void setPanelPower(bool on) {
     if (on == powered) return;
     powered = on;
     igsi_link_set_powered(on);
+    igsi::extdisplay::screen(on);
     SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
     ALOGI("panel %s", on ? "on" : "off");
 }
@@ -617,6 +625,13 @@ int printMacPanel() {
     int h = std::min(mode.resolution.getWidth(), mode.resolution.getHeight());
     if (w < 1280 || h < 720) w = 1920, h = 1080;
     if (w > 2560) h = int(lround(h * (2560.0 / w))), w = 2560;
+    // A screen plugged in by now: the Mac gets its shape, as in iDroid (pickBootDisplay).
+    int externalWidth, externalHeight;
+    if (igsi::extdisplay::size(&externalWidth, &externalHeight)) {
+        const auto panel = igsi::extdisplay::macPanel(externalWidth, externalHeight);
+        printf("%dx%d@%d\n", panel.width, panel.height, panel.ppi);
+        return 0;
+    }
     char density[PROP_VALUE_MAX] = "";
     __system_property_get("ro.sf.lcd_density", density);
     int ppi = atoi(density);
@@ -669,6 +684,7 @@ int main(int argc, char** argv) {
         _exit(0);
     }).detach();
     igsi::sensors::start(gWidth, gHeight, sendSensors);
+    igsi::extdisplay::start(gClient, gRoot);
     std::thread(panelLink, path).detach();
     inputLoop();
 }
