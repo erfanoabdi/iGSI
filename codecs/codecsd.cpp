@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// igsi-codecs DIR: the phone's hardware video codecs for iOS, in place of the iDroid app.
-// Listens on DIR/avc.sock (decoding) and DIR/encoder.sock (encoding; ikernel connects there
-// with patches/idroid/codecs.patch), for ikernel's own user only.
+// igsi-codecs DIR: the phone's hardware video decoders for iOS, in place of the iDroid app.
+// Listens on DIR/avc.sock, for ikernel's own user only. Encoding is on camera.sock, not here.
 
 #include <android/binder_process.h>
 #include <hidl/HidlTransportSupport.h>
@@ -48,20 +47,6 @@ int acceptOwn(int listener) {
     return fd;
 }
 
-void encoders(int listener) {
-    for (;;) {
-        int fd = acceptOwn(listener);
-        if (fd < 0) continue;
-        std::thread([fd] {
-            // ikernel names the encoder first: 8 AVC, 9 HEVC.
-            uint8_t mode;
-            timeouts(fd, 5, 5);
-            if (readAll(fd, &mode, 1) && (mode == 8 || mode == 9)) serveEncoder(fd, mode == 9);
-            close(fd);
-        }).detach();
-    }
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -75,9 +60,7 @@ int main(int argc, char** argv) {
 
     std::string dir = argv[1];
     int decode = listenOn(dir + "/avc.sock");
-    int encode = listenOn(dir + "/encoder.sock");
-    if (decode < 0 || encode < 0) return 1;
-    std::thread(encoders, encode).detach();
+    if (decode < 0) return 1;
 
     // One decoder session at a time, as upstream: a second is turned away, and iOS keeps its
     // own decoder for it.

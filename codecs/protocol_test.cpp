@@ -7,8 +7,6 @@
 using namespace igsi::codecs;
 
 int main() {
-    assert(clampBitrate(5, 10, 20) == 10 && clampBitrate(30, 10, 20) == 20);
-    assert(clampBitrate(30, 0, 0) == 30);
     assert(validSize(1920, 1080) && !validSize(1919, 1080) && !validSize(4096, 4096));
 
     // An IDR slice with a trailing SEI, which goes; an SEI before the slice stays.
@@ -44,13 +42,6 @@ int main() {
     uint8_t full10[] = {0xc0, 0xff, 0xc0, 0xff};  // 1023 twice
     toVideoRange(full10, 2, 4, true);
     assert((full10[0] | full10[1] << 8) == 940 << 6 && (full10[2] | full10[3] << 8) == 960 << 6);
-
-    Bytes avc = {0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2};
-    auto sets = parameterSets(avc, false);
-    assert(sets.size() == 2 && sets[0] == (Bytes{0x67, 1}) && sets[1] == (Bytes{0x68, 2}));
-    Bytes hevc = {0, 0, 0, 1, 0x40, 1, 0, 0, 0, 1, 0x42, 1, 0, 0, 0, 1, 0x44, 1};
-    assert(parameterSets(hevc, true).size() == 3);
-    assert(parameterSets(avc, true).empty());
 
     puts("ok");
 }

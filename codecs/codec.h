@@ -35,14 +35,12 @@ inline Format videoFormat(const char* mime, int width, int height) {
     return format;
 }
 
-// The hardware codecs that take the format, in the platform's order; call(info) until true.
+// The hardware decoders that take the format, in the platform's order; call(info) until true.
 template <typename Call>
-bool forHardware(bool encoder, const AMediaFormat* format, Call call) {
+bool forHardware(const AMediaFormat* format, Call call) {
     const AMediaCodecInfo* info = nullptr;
     for (;;) {
-        media_status_t status = encoder
-                ? AMediaCodecStore_findNextEncoderForFormat(format, &info)
-                : AMediaCodecStore_findNextDecoderForFormat(format, &info);
+        media_status_t status = AMediaCodecStore_findNextDecoderForFormat(format, &info);
         if (status != AMEDIA_OK || !info) return false;
         if (AMediaCodecInfo_getMediaCodecInfoType(info) != AMediaCodecType_HARDWARE_ACCELERATED ||
             AMediaCodecInfo_isFeatureRequired(info, "secure-playback") > 0 ||

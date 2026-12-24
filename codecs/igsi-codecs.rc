@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The hardware video codecs for iOS, as ikernel's user, which both ends of the links demand.
+# The hardware video decoders for iOS, as ikernel's user, which both ends of the link demand.
 # Not oneshot: init starts it again if it ends.
 service igsi-codecs /system_ext/bin/igsi-codecs /data/igsi
     user 2900

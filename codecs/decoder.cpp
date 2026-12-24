@@ -35,7 +35,7 @@ Format outputFormat(const char* mime, int width, int height, bool tenBit, int32_
 
 bool supports(const char* mime, bool tenBit) {
     Format format = outputFormat(mime, 0, 0, tenBit, tenBit ? kColorP010 : kColorFlexible);
-    return forHardware(false, format.get(), [](const AMediaCodecInfo*) { return true; });
+    return forHardware(format.get(), [](const AMediaCodecInfo*) { return true; });
 }
 
 // Once: the list does not change while the phone runs. HEVC only with both Main and Main 10,
@@ -120,7 +120,7 @@ bool Session::start() {
             Format format = outputFormat(mime, width_, height, tenBit_, color);
             AMediaFormat_setBuffer(format.get(), "csd-0", csd0_.data(), csd0_.size());
             if (!hevc_) AMediaFormat_setBuffer(format.get(), "csd-1", csd1_.data(), csd1_.size());
-            bool ok = forHardware(false, format.get(), [&](const AMediaCodecInfo* info) {
+            bool ok = forHardware(format.get(), [&](const AMediaCodecInfo* info) {
                 Codec codec(AMediaCodec_createCodecByName(AMediaCodecInfo_getCanonicalName(info)));
                 if (!codec) return false;
                 if (AMediaCodecInfo_isFeatureSupported(info, "low-latency") > 0)

@@ -67,8 +67,7 @@ inline int64_t nowMs() {
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-// The sessions of the two links, on a connected socket that the caller closes.
+// A session, on a connected socket that the caller closes.
 void serveDecoder(int fd);
-void serveEncoder(int fd, bool screen);
 
 }  // namespace igsi::codecs

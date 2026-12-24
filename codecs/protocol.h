@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The bytes of iDroid's video links, apart from the codec (tested by protocol_test.cpp).
-// Ported from iDroid's AvcProtocol.java and VideoEncoderLink.java (GPL-3.0,
-// https://github.com/tiann/idroid). All integers are big-endian.
+// The bytes of iDroid's video decoder link, apart from the codec (tested by protocol_test.cpp).
+// Ported from iDroid's AvcProtocol.java (GPL-3.0, https://github.com/tiann/idroid). All integers are big-endian.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <string>
 #include <vector>
 
 namespace igsi::codecs {
@@ -18,11 +16,6 @@ using Bytes = std::vector<uint8_t>;
 constexpr uint8_t kAdmitted = 0x80, kAvc = 1, kHevc = 2;
 constexpr uint32_t kMagicAvc = 0x49415631, kMagicHevc = 0x49485631;  // "IAV1", "IHV1"
 constexpr size_t kMaxSample = 4 * 1024 * 1024;
-
-inline int clampBitrate(int requested, int min, int max) {
-    if (max <= 0 || min > max) return requested;
-    return requested < min ? min : requested > max ? max : requested;
-}
 
 inline bool validSize(int width, int height) {
     return width > 0 && height > 0 && ((width | height) & 1) == 0 && width <= 4096 &&
@@ -192,40 +185,6 @@ inline bool packPicture(const uint8_t* src, size_t size, const Plane (&planes)[3
         }
     }
     return true;
-}
-
-// The NAL units of an Annex B buffer (an encoder's csd), without their start codes.
-inline std::vector<Bytes> nalUnits(const uint8_t* data, size_t size) {
-    auto next = [&](size_t from) {
-        for (size_t i = from; i + 3 <= size; i++)
-            if (!data[i] && !data[i + 1] && data[i + 2] == 1) return i;
-        return size;
-    };
-    std::vector<Bytes> units;
-    for (size_t at = next(0); at < size;) {
-        size_t begin = at + 3, end = next(begin);
-        at = end;
-        while (end > begin && !data[end - 1]) end--;  // a four-byte start code's first zero
-        if (end > begin) units.emplace_back(data + begin, data + end);
-    }
-    return units;
-}
-
-// The encoder's parameter sets as the guest takes them: VPS, SPS, PPS for HEVC, one SPS and
-// one PPS for AVC. Empty: not all there, or more than that for AVC.
-inline std::vector<Bytes> parameterSets(const Bytes& csd, bool hevc) {
-    std::vector<Bytes> units = nalUnits(csd.data(), csd.size()), sets(hevc ? 3 : 2);
-    for (Bytes& unit : units) {
-        int type = hevc ? unit[0] >> 1 & 63 : unit[0] & 31;
-        int slot = hevc ? type - 32 : type - 7;
-        if (slot >= 0 && slot < static_cast<int>(sets.size()) && sets[slot].empty())
-            sets[slot] = std::move(unit);
-        else if (!hevc)
-            return {};
-    }
-    for (const Bytes& set : sets)
-        if (set.empty()) return {};
-    return sets;
 }
 
 }  // namespace igsi::codecs
