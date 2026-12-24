@@ -102,7 +102,7 @@ void wifiForget(const std::string& ssid) {
     ask("FORGET\t" + toHex(ssid));
 }
 
-void Setup::start(const std::string& dir, const std::string& bin) {
+void Setup::start(const std::string& dir, const std::string& bin, const std::string& target) {
     stop();
     const std::string program = bin + "/igsi-setup";
     done = installing = false;
@@ -126,7 +126,8 @@ void Setup::start(const std::string& dir, const std::string& bin) {
             _exit(126);
         }
         prctl(PR_SET_PDEATHSIG, SIGTERM);  // after setuid, which clears it
-        std::vector<const char*> args = {program.c_str(), "-dir", dir.c_str(), "-bin", bin.c_str()};
+        std::vector<const char*> args = {program.c_str(), "-dir", dir.c_str(), "-bin", bin.c_str(),
+                                         "-target", target.c_str()};
         if (!url.empty()) args.insert(args.end(), {"-url", url.c_str()});
         args.push_back(nullptr);
         execv(program.c_str(), const_cast<char* const*>(args.data()));

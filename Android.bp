@@ -82,6 +82,22 @@ prebuilt_etc {
 }
 
 prebuilt_etc {
+    name: "igsi-guest-mac.tar",
+    src: "prebuilt/guest-mac.tar",
+    filename: "guest-mac.tar",
+    sub_dir: "igsi",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "igsi-guest-watch.tar",
+    src: "prebuilt/guest-watch.tar",
+    filename: "guest-watch.tar",
+    sub_dir: "igsi",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
     name: "igsi-notices.txt",
     src: "prebuilt/NOTICES.iDroid.txt",
     filename: "NOTICES.txt",

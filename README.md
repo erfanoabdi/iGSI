@@ -5,7 +5,7 @@ It keeps only enough of Android to run the device's own vendor HALs.
 
 **iGSI is based on [iDroid](https://github.com/tiann/idroid).** It is a changed version and is
 not made or endorsed by the iDroid project. The programs `ikernel`, `gpuhost`, `libreims_vgpu`,
-`libreims_vgpu_compile`, `fwprep` and the files in `guest.tar` are iDroid's binaries, unmodified.
+`libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, unmodified.
 
 The image holds no Apple software. iGSI Recovery downloads the iOS firmware from Apple on the
 phone itself. Apple's license limits iOS to Apple devices: using it here is your own risk.
@@ -13,7 +13,8 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth, SIM.
+it has not been tried on real hardware. Known: iOS does not dim and lock by itself when idle,
+and the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth, SIM.
 
 ## Required patch
 
@@ -54,7 +55,9 @@ Verified boot has to be off for `system`; flash your device's `vbmeta` from the 
     fastboot flash system system.img
     fastboot reboot
 
-The first boot opens iGSI Recovery: join Wi-Fi and install iOS. Later boots go straight to iOS.
+The first boot opens iGSI Recovery: join Wi-Fi and install iOS, or another of iDroid's systems
+(iPadOS, macOS, watchOS, tvOS, HomeView Software; [which and how](recovery/README.md#systems);
+only iOS has been run on a device). Later boots go straight to the system in use.
 Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
 ## ADB

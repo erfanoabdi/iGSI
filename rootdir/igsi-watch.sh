@@ -37,7 +37,7 @@ ended() {
 
     # iOS's own Shut Down and Restart (kernel/bsd_misc.cpp): 'H', 'R' and a marker.
     if [ $what = kernel ]; then
-        marker=/data/igsi/ikernel.reboot
+        marker=/data/igsi/$(getprop persist.igsi.system)/ikernel.reboot
         how=$(head -c 7 $marker 2>/dev/null)
         rm -f $marker
         case "$status $how" in

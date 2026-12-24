@@ -3,11 +3,14 @@
 // igsi-display: iOS on the device's own screen, with no Android framework. It does what
 // iDroid's app does for the panel: the GPU's frames come over the display link (link.c), the
 // rest of the pictures and the panel's power over the panel link (kernel/hostlink.h), and
-// touches and the phone's buttons, read from evdev, go back over it.
+// touches and the phone's buttons, read from evdev, go back over it. The system that runs
+// (persist.igsi.system, recovery/ui/systems.h) says what they mean: a TV takes remote keys,
+// a watch's crown is turned by the volume keys.
 //
 //   igsi-display [--socket PATH] [--z N]
 //   igsi-display --print-mode      the iOS display mode for this screen
 //   igsi-display --print-refresh   the panel's refresh rate
+//   igsi-display --print-mac-panel a Mac's panel for this screen, WIDTHxHEIGHT@PPI
 
 #define LOG_TAG "igsi-display"
 
@@ -62,12 +65,20 @@ constexpr uint32_t magic(const char (&s)[5]) {
     return uint32_t(s[0]) | uint32_t(s[1]) << 8 | uint32_t(s[2]) << 16 | uint32_t(s[3]) << 24;
 }
 constexpr uint32_t kFrame = magic("IDFB"), kPower = magic("IDPW"), kTouch = magic("IDTC"),
-                   kTime = magic("IDTM"), kKey = magic("IDKY"), kNoPictures = magic("IDNP");
+                   kTime = magic("IDTM"), kKey = magic("IDKY"), kNoPictures = magic("IDNP"),
+                   kWheel = magic("IDCR"), kKeyboardKey = magic("IDKK");
 // A client record: 20 bytes, all but the time's of five words.
 struct Record {
     uint32_t magic, a, b, c, d;
 };
 static_assert(sizeof(Record) == 20);
+
+// The system that runs; "" is the iPhone's iOS. Read once: igsi-display starts after Recovery,
+// where it is chosen.
+char gSystem[PROP_VALUE_MAX];
+bool is(const char* system) {
+    return !strcmp(gSystem, system);
+}
 
 // ---- the screen ----
 
@@ -171,6 +182,20 @@ bool openScreen(int32_t z) {
 
 // A picture of the panel link's: RGBA, on a layer of its own size scaled to the screen.
 void showPicture(const uint8_t* pixels, uint32_t width, uint32_t height) {
+    const uint32_t pictureWidth = width, pictureHeight = height;
+    if (igsi_rotated(width, height, gWidth, gHeight)) {
+        // Turned here, by the CPU: these are few (the boot's, and what draws with no GPU).
+        static std::vector<uint32_t> turned;
+        turned.resize(size_t(width) * height);
+        const uint32_t* from = reinterpret_cast<const uint32_t*>(pixels);
+        for (uint32_t y = 0; y < height; y++) {
+            for (uint32_t x = 0; x < width; x++) {
+                turned[size_t(x) * height + (height - 1 - y)] = from[size_t(y) * width + x];
+            }
+        }
+        pixels = reinterpret_cast<const uint8_t*>(turned.data());
+        std::swap(width, height);
+    }
     static uint32_t layerWidth, layerHeight;
     if (width != layerWidth || height != layerHeight) {
         if (gPanel != nullptr) Transaction().reparent(gPanel, nullptr).apply();
@@ -184,7 +209,7 @@ void showPicture(const uint8_t* pixels, uint32_t width, uint32_t height) {
             return;
         }
         ARect r;
-        igsi_fit(width, height, gWidth, gHeight, &r);
+        igsi_fit(pictureWidth, pictureHeight, gWidth, gHeight, &r);
         Transaction()
                 .setLayer(gPanel, 0)
                 .setPosition(gPanel, r.left, r.top)
@@ -205,7 +230,7 @@ void showPicture(const uint8_t* pixels, uint32_t width, uint32_t height) {
                pixels + size_t(y) * width * 4, row);
     }
     ANativeWindow_unlockAndPost(gPanelSurface.get());
-    onPicture(width, height);
+    onPicture(pictureWidth, pictureHeight);
 }
 
 // ---- the panel link ----
@@ -311,6 +336,10 @@ struct Finger {
     int x = 0, y = 0;
     uint32_t sent = 0;  // the connection its touch-down went to
     float px = 0, py = 0;
+    // For a TV's remote and a watch's crown: where and when it went down, on the screen.
+    bool held = false;
+    float sx = 0, sy = 0;
+    uint64_t since = 0;
 };
 struct Device {
     int fd = -1;
@@ -359,6 +388,58 @@ std::vector<Device> openInput() {
     return devices;
 }
 
+// ---- keys made of touches and buttons ----
+
+// A key's press and release: a HID usage page and usage.
+void tapKey(uint32_t page, uint32_t usage) {
+    const Record r[2] = {{kKey, page, usage, 1, 0}, {kKey, page, usage, 0, 0}};
+    sendRecords(r, 2);
+}
+
+// iDroid's TvRemote: a TV has no digitizer, its focus moves by keys. A swipe is an arrow, a
+// tap selects, a finger held is the TV button.
+void tvTouch(Finger& f, float sx, float sy, uint64_t nanos) {
+    if (f.down) {
+        if (!f.held) f.held = true, f.sx = sx, f.sy = sy, f.since = nanos;
+        f.px = sx, f.py = sy;
+        return;
+    }
+    if (!f.held) return;
+    f.held = false;
+    const float dx = f.px - f.sx, dy = f.py - f.sy;
+    if (std::max(fabsf(dx), fabsf(dy)) <= gWidth / 30) {
+        if (nanos - f.since >= 500000000) tapKey(0x0C, 0x60);  // TV (Home)
+        else tapKey(0x07, 0x28);                               // Select
+    } else if (fabsf(dx) > fabsf(dy)) {
+        tapKey(0x07, dx > 0 ? 0x4F : 0x50);
+    } else {
+        tapKey(0x07, dy > 0 ? 0x51 : 0x52);
+    }
+}
+
+// A Mac's login window wants a password typed, and there is no keyboard: Volume Up held for
+// two seconds types the one iDroid's install sets ("darwin", tools/fwprep/macos.go), and Return.
+// Needs ikernel's --keyboard 0 (igsi-boot).
+void typePassword() {
+    // HID keyboard usages of d, a, r, w, i, n, Return.
+    for (uint32_t usage : {0x07, 0x04, 0x15, 0x1A, 0x0C, 0x11, 0x28}) {
+        const Record r[2] = {{kKeyboardKey, 0, 0x07, usage, 1}, {kKeyboardKey, 0, 0x07, usage, 0}};
+        sendRecords(r, 2);
+        usleep(30000);
+    }
+}
+
+std::atomic<uint32_t> gVolumeUp{0};  // counts its changes; odd while down
+
+void macVolumeUp(bool down) {
+    const uint32_t now = ++gVolumeUp;
+    if (!down) return;
+    std::thread([now] {
+        sleep(2);
+        if (gVolumeUp == now) typePassword();
+    }).detach();
+}
+
 // The fingers that changed in the report just ended, as touch records after their time.
 void sendTouches(Device& d, uint64_t nanos) {
     const uint64_t size = gPictureSize;
@@ -369,11 +450,28 @@ void sendTouches(Device& d, uint64_t nanos) {
         Finger& f = d.fingers[i];
         if (!f.changed) continue;
         f.changed = false;
-        if (!f.down && !f.sent) continue;
+        if (!f.down && !f.sent && !f.held) continue;
         const float sx = float(f.x - d.x.minimum) * gWidth / (d.x.maximum - d.x.minimum + 1);
         const float sy = float(f.y - d.y.minimum) * gHeight / (d.y.maximum - d.y.minimum + 1);
-        const float x = std::clamp((sx - r.left) / (r.right - r.left), 0.f, 1.f);
-        const float y = std::clamp((sy - r.top) / (r.bottom - r.top), 0.f, 1.f);
+        if (is("tv")) {
+            tvTouch(f, sx, sy, nanos);
+            continue;
+        }
+        // A finger that went down below a watch's picture presses the Digital Crown.
+        if (is("watch")) {
+            if (f.down && !f.held && !f.sent) f.held = sy >= r.bottom;
+            if (f.held) {
+                if (!f.down) f.held = false, tapKey(0x0C, 0x40);
+                continue;
+            }
+        }
+        float x = std::clamp((sx - r.left) / (r.right - r.left), 0.f, 1.f);
+        float y = std::clamp((sy - r.top) / (r.bottom - r.top), 0.f, 1.f);
+        if (igsi_rotated(size >> 32, uint32_t(size), gWidth, gHeight)) {
+            const float across = x;
+            x = y;
+            y = 1 - across;
+        }
         const uint32_t phase = !f.down ? 2 : f.sent ? 1 : 0;  // up, move, down
         Record out[2] = {{kTime, uint32_t(nanos), uint32_t(nanos >> 32), 0, 0},
                          {kTouch, uint32_t(i), phase, 0, 0}};
@@ -386,6 +484,25 @@ void sendTouches(Device& d, uint64_t nanos) {
 
 void inputEvent(Device& d, int index, const input_event& e) {
     if (e.type == EV_KEY) {
+        // A watch has no volume keys: these turn its crown (WatchActivity).
+        if (is("watch") && (e.code == KEY_VOLUMEUP || e.code == KEY_VOLUMEDOWN)) {
+            if (e.value) {
+                Record r{kWheel, 0, 0, 0, 0};
+                const float turn = e.code == KEY_VOLUMEUP ? -30.f : 30.f;
+                memcpy(&r.a, &turn, 4);
+                sendRecords(&r, 1);
+            }
+            return;
+        }
+        // Nor has an Apple TV sound: Volume Down is Back, Volume Up is Play/Pause.
+        if (is("tv") && (e.code == KEY_VOLUMEUP || e.code == KEY_VOLUMEDOWN)) {
+            if (e.value == 1) {
+                if (e.code == KEY_VOLUMEDOWN) tapKey(0x07, 0x29);
+                else tapKey(0x0C, 0xCD);
+            }
+            return;
+        }
+        if (is("mac") && e.code == KEY_VOLUMEUP && e.value < 2) macVolumeUp(e.value != 0);
         for (Button& b : gButtons) {
             if (e.code != b.code || e.value > 1) continue;  // 2: auto-repeat
             const uint32_t before = b.held;
@@ -470,6 +587,29 @@ int printMode() {
     return 0;
 }
 
+// A Mac's panel, as iDroid's app makes it of the screen (MacDesktop.resolveLocalGeometry):
+// the screen lying down, at most 2560 wide.
+int printMacPanel() {
+    ProcessState::self()->startThreadPool();
+    const auto ids = SurfaceComposerClient::getPhysicalDisplayIds();
+    ui::DisplayMode mode;
+    if (ids.empty() ||
+        SurfaceComposerClient::getActiveDisplayMode(
+                SurfaceComposerClient::getPhysicalDisplayToken(ids.front()), &mode) != NO_ERROR) {
+        return 1;
+    }
+    int w = std::max(mode.resolution.getWidth(), mode.resolution.getHeight());
+    int h = std::min(mode.resolution.getWidth(), mode.resolution.getHeight());
+    if (w < 1280 || h < 720) w = 1920, h = 1080;
+    if (w > 2560) h = int(lround(h * (2560.0 / w))), w = 2560;
+    char density[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.sf.lcd_density", density);
+    int ppi = atoi(density);
+    if (ppi < 120 || ppi > 1000) ppi = 416;
+    printf("%dx%d@%d\n", w & ~1, h & ~1, ppi);
+    return 0;
+}
+
 int printRefresh() {
     ProcessState::self()->startThreadPool();
     const auto ids = SurfaceComposerClient::getPhysicalDisplayIds();
@@ -489,6 +629,8 @@ int printRefresh() {
 int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--print-mode")) return printMode();
     if (argc == 2 && !strcmp(argv[1], "--print-refresh")) return printRefresh();
+    if (argc == 2 && !strcmp(argv[1], "--print-mac-panel")) return printMacPanel();
+    __system_property_get("persist.igsi.system", gSystem);
     const char* path = kSocket;
     int32_t z = kLayerZ;
     for (int i = 1; i + 1 < argc; i += 2) {
