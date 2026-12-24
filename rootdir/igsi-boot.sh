@@ -5,7 +5,14 @@
 D=/data/igsi
 B=/system_ext/bin/igsi
 LOG=$D/tmp
-export HOME=$D/gpu XDG_CACHE_HOME=$D/gpu/.cache TMPDIR=$D/tmp
+# The system to run (iGSI Recovery, recovery/ui/systems.h): the iPhone's iOS lies in $D
+# itself, another in a directory of its own in it, as in the app's files.
+S=$(getprop persist.igsi.system)
+case $S in
+pad | mac | watch | tv | homeview) H=$D/$S ;;
+*) S= H=$D ;;
+esac
+export HOME=$H/gpu XDG_CACHE_HOME=$H/gpu/.cache TMPDIR=$D/tmp
 export LD_LIBRARY_PATH=/system_ext/lib64
 # 1170 wide is the iPhone 14's panel; the height follows the screen's aspect.
 mode=$(getprop persist.igsi.mode)
@@ -24,41 +31,91 @@ fi
 hz=$(/system_ext/bin/igsi-display --print-refresh)
 
 # The guest's root is prepared firmware; nothing in the image creates it yet.
-while [ ! -e $D/root/sbin/launchd ]; do sleep 5; done
+while [ ! -e $H/root/sbin/launchd ]; do sleep 5; done
+
+# The other systems' pictures (Gpu.java): a Mac's panel takes the screen's shape lying down,
+# a watch's frames are left to gpuhost, the rest have the panel their firmware was
+# installed with.
+identity() { sed -n "s/^$1=//p" $H/root/System/Library/Caches/idroid/identity; }
+case $S in
+"") gpu_mode="--mode $mode" ;;
+mac)
+    panel=$(/system_ext/bin/igsi-display --print-mac-panel)
+    panel=${panel:-1920x1080@160}
+    gpu_mode="--mode ${panel%@*}"
+    ;;
+watch) gpu_mode= ;;
+*)
+    w=$(identity panel_width)
+    h=$(identity panel_height)
+    gpu_mode=${w:+${h:+--mode ${w}x$h}}
+    ;;
+esac
 
 # What the app does to the root before every boot (GuestFiles.java): iDroid's own files of
 # iOS's side, their launch daemons, the IOKit registry and the time zone.
 prepare() {
-    toybox tar -xf /system_ext/etc/igsi/guest.tar -C $D/root
-    # The last boot's: iOS writes it anew once its Home Screen is up (igsi-haptics).
-    rm -f $D/root/private/var/idroid/home-ready
-    # CommCenter has to run: without it SpringBoard reconnects every second, and each try
-    # restarts the idle timer, so the screen never dims or locks. fwprep disables the
-    # firmware's job, so it goes in as a package's job (-packages), under our own label.
-    jobs=$D/root/private/var/jb/Library/LaunchDaemons
-    mkdir -p $jobs
-    {
-        echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
-        echo '<key>Label</key><string>dev.igsi.commcenter</string>'
-        echo '<key>UserName</key><string>_wireless</string>'
-        echo '<key>POSIXSpawnType</key><string>Interactive</string>'
-        echo '<key>EnablePressuredExit</key><false/><key>EnableTransactions</key><true/>'
-        echo '<key>ProgramArguments</key><array><string>/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter</string></array>'
-        echo '<key>MachServices</key><dict>'
-        for s in com.apple.aps.CommCenter com.apple.basebandd.xpc com.apple.commcenter.ari.rt.xpc \
-            com.apple.commcenter.atcs.xpc com.apple.commcenter.coretelephony.xpc \
-            com.apple.commcenter.cupolicy.xpc com.apple.commcenter.mobile-helper-cbupdateservice \
-            com.apple.commcenter.oswatchdog com.apple.commcenter.tmk.xpc com.apple.commcenter.xpc; do
-            echo "<key>$s</key><true/>"
-        done
-        echo '</dict></dict></plist>'
-    } >$jobs/dev.igsi.commcenter.plist
-    # -lockscreen yes: the power key locks iOS only with its lock screen on.
-    $B/fwprep job -root $D/root -island-fill no -lockscreen yes -packages
-    $B/fwprep registry -root $D/root
+    etc=/system_ext/etc/igsi
+    case $S in
+    "")
+        toybox tar -xf $etc/guest.tar -C $H/root
+        # The last boot's: iOS writes it anew once its Home Screen is up (igsi-haptics).
+        rm -f $H/root/private/var/idroid/home-ready
+        # CommCenter has to run: without it SpringBoard reconnects every second, and each try
+        # restarts the idle timer, so the screen never dims or locks. fwprep disables the
+        # firmware's job, so it goes in as a package's job (-packages), under our own label.
+        jobs=$H/root/private/var/jb/Library/LaunchDaemons
+        mkdir -p $jobs
+        {
+            echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+            echo '<key>Label</key><string>dev.igsi.commcenter</string>'
+            echo '<key>UserName</key><string>_wireless</string>'
+            echo '<key>POSIXSpawnType</key><string>Interactive</string>'
+            echo '<key>EnablePressuredExit</key><false/><key>EnableTransactions</key><true/>'
+            echo '<key>ProgramArguments</key><array><string>/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter</string></array>'
+            echo '<key>MachServices</key><dict>'
+            for s in com.apple.aps.CommCenter com.apple.basebandd.xpc com.apple.commcenter.ari.rt.xpc \
+                com.apple.commcenter.atcs.xpc com.apple.commcenter.coretelephony.xpc \
+                com.apple.commcenter.cupolicy.xpc com.apple.commcenter.mobile-helper-cbupdateservice \
+                com.apple.commcenter.oswatchdog com.apple.commcenter.tmk.xpc com.apple.commcenter.xpc; do
+                echo "<key>$s</key><true/>"
+            done
+            echo '</dict></dict></plist>'
+        } >$jobs/dev.igsi.commcenter.plist
+        # -lockscreen yes: the power key locks iOS only with its lock screen on.
+        $B/fwprep job -root $H/root -island-fill no -lockscreen yes -packages
+        ;;
+    pad)
+        # The video encoders' cache patch is the phone's alone (GuestFiles.java).
+        toybox tar -xf $etc/guest.tar --exclude '*.videoencoder' -C $H/root
+        $B/fwprep job -root $H/root
+        ;;
+    mac)
+        toybox tar -xf $etc/guest-mac.tar -C $H/root
+        echo $panel >$H/mac-panel  # fwprep job writes macOS's display override from it
+        $B/fwprep job -root $H/root
+        ;;
+    watch)
+        toybox tar -xf $etc/guest-watch.tar -C $H/root
+        $B/fwprep job -root $H/root
+        ;;
+    tv | homeview)
+        # Or an interrupted boot's count sends it into hardware recovery.
+        rm -f $H/root/private/var/mobile/Library/Caches/com.apple.PreBoard/BootCount
+        # tvOS's Metal client is made of the watch's (Gpu.java, installTvBundle).
+        mkdir -p $H/gpu/watch
+        toybox tar -xf $etc/guest-watch.tar -C $H/gpu/watch
+        bundle=System/Library/Extensions/reims-graphics.bundle
+        $B/fwprep tv-graphics $H/gpu/watch/$bundle $H/root/$bundle
+        $B/fwprep job -root $H/root
+        ;;
+    esac
+    $B/fwprep registry -root $H/root
     zone=$(getprop persist.sys.timezone)
-    if [ -n "$zone" ] && [ -f $D/root/usr/share/zoneinfo.default/$zone ]; then
-        ln -sfn /var/db/timezone/zoneinfo/$zone $D/root/private/var/db/timezone/localtime
+    if [ -n "$zone" ] && [ -f $H/root/usr/share/zoneinfo.default/$zone ]; then
+        ln -sfn /var/db/timezone/zoneinfo/$zone $H/root/private/var/db/timezone/localtime
+        # macOS's menu bar reads a second link.
+        [ "$S" != mac ] || ln -sfn /var/db/timezone/zoneinfo/$zone $H/root/private/etc/localtime
     fi
 }
 
@@ -82,25 +139,37 @@ ended() {
 
 case $1 in
 gpu)
-    cd $D/gpu
+    mkdir -p $H/gpu
+    cd $H/gpu
     # --display: frames go to igsi-display as the GPU drew them, with no copy.
     # --no-frame-hint: Android's performance hints are system_server's, which does not run
     # here, and gpuhost would wait for them forever in its first swap.
     keep $LOG/gpu.log
-    $B/gpuhost --no-frame-hint --mode $mode --display /system_ext/bin/igsi-display-relay \
+    $B/gpuhost --no-frame-hint $gpu_mode --display /system_ext/bin/igsi-display-relay \
         @igsi.gpu >$LOG/gpu.log 2>&1
     ended gpu $?
     ;;
 kernel)
     keep $LOG/prepare.log
     keep $LOG/ikernel.log
-    rm -f $D/ikernel.reboot  # an end that was never read (igsi-watch)
+    rm -f $H/ikernel.reboot  # an end that was never read (igsi-watch)
     prepare >$LOG/prepare.log 2>&1
+    # What the network's and the volume's ends put in $D is looked for beside the root.
+    if [ -n "$S" ]; then
+        for f in network-v4 network-dns network-dns.lock; do ln -sfn ../$f $H/$f; done
+        ln -sfn $S/volume.sock $D/volume.sock
+    elif [ -L $D/volume.sock ]; then
+        rm -f $D/volume.sock  # ikernel replaces a stale socket, not a link
+    fi
     # The app's flags for an iPhone on the phone's own Vulkan driver (Gpu.java,
     # addRenderingEnvironment). A driver below metal2vulkan's floor is not handled.
     env_args=
-    for e in CA_DISABLE_PRECOMPILED_PIPELINES=1 CA_DISABLE_COMPRESSED_CG_IMAGES=1 \
-        CA_VIBRANT_CLAMP_LIMIT=1 RB_DISABLE_GPU=0 CA_DISABLE_COMPUTE_BLUR=1 \
+    case $S in
+    "" | pad) first="CA_DISABLE_PRECOMPILED_PIPELINES=1 CA_DISABLE_COMPRESSED_CG_IMAGES=1 CA_VIBRANT_CLAMP_LIMIT=1" ;;
+    mac) first= ;;
+    *) first="CA_DISABLE_PRECOMPILED_PIPELINES=1 CA_DISABLE_COMPRESSED_CG_IMAGES=1" ;;
+    esac
+    for e in $first RB_DISABLE_GPU=0 CA_DISABLE_COMPUTE_BLUR=1 \
         CA_DISABLE_BACKDROP_COMPUTE=1 CA_DISABLE_COMPUTE_COPY_BASE_MIP=1 \
         CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1; do
         env_args="$env_args --system-env $e"
@@ -111,10 +180,20 @@ kernel)
     # the speaker on 27043) to any program on the phone: for tools/panel.py, development only.
     port=0
     [ "$(getprop persist.igsi.panel_tcp)" = 1 ] && port=27042
-    $B/ikernel --root $D/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
+    # Kernel.java: only the iPhone is told a display; a Mac gets its panel, the Wi-Fi state
+    # goes to iOS and macOS. The Mac's keyboard is igsi-display's (display/host.cpp).
+    args=
+    case $S in
+    "") args="--wifi-socket $LOG/wifi.sock --phone-display $mode@3" ;;
+    pad) args="--wifi-socket $LOG/wifi.sock" ;;
+    mac)
+        args="--wifi-socket $LOG/wifi.sock --panel $panel --touch-rotate 0"
+        args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 iGSI"
+        ;;
+    esac
+    $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
         --battery-socket $LOG/battery.sock \
-        --wifi-socket $LOG/wifi.sock \
-        --gpu @igsi.gpu $env_args --refresh ${hz:-60} --phone-display $mode@3 \
+        --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args \
         /sbin/launchd >$LOG/ikernel.log 2>&1
     ended kernel $?
     ;;

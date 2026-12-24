@@ -7,6 +7,10 @@
 extern "C" {
 #endif
 
+// Whether a picture is turned a quarter, clockwise, on the screen: a landscape system's (a
+// Mac's, a TV's) on a screen held upright.
+int igsi_rotated(uint32_t width, uint32_t height, int screen_width, int screen_height);
+
 // Where a picture goes on the screen.
 void igsi_fit(uint32_t width, uint32_t height, int screen_width, int screen_height, ARect* out);
 
