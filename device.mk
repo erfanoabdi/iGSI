@@ -49,6 +49,9 @@ PRODUCT_PACKAGES += \
 # The power HAL's hints while the screen is touched (perf/).
 PRODUCT_PACKAGES += igsi-power
 
+# CPU suspend while iOS's screen is off (sleep/).
+PRODUCT_PACKAGES += igsi-sleep
+
 # The Android apps nothing can run without zygote (remove_packages/Android.mk).
 PRODUCT_PACKAGES += IdroidRemovePackages
 
