@@ -2,12 +2,9 @@
 # iGSI: a generic arm64 GSI that boots into iOS (based on
 # iDroid) with no zygote. Runs on the device's own vendor.
 # The name must match lineage_gsi_% for LineageOS to treat it as a GSI.
-# userdebug: Lineage would ask for adb authorisation, and nothing here can answer the prompt.
-# A release (IDROID_RELEASE=true) does ask: Recovery answers (device.mk).
+# userdebug: Lineage would ask for adb authorisation (device.mk: adb is off, and open once on).
 ifeq ($(TARGET_BUILD_VARIANT),userdebug)
-ifneq ($(IDROID_RELEASE),true)
 WITH_ADB_INSECURE := true
-endif
 endif
 $(call inherit-product, vendor/lineage/build/target/product/lineage_gsi_arm64.mk)
 $(call inherit-product, device/idroid/device.mk)

@@ -74,8 +74,7 @@ on property:init.svc.idroid-recovery=stopped
     setprop dev.bootcomplete 1
 
 # ADB, which Recovery's Developer screen switches (recovery/ui/adb.cpp). persist.idroid.adb is the
-# user's choice; without one, the build's (device.mk): on in development builds, so that adb is
-# never lost there, off in a release.
+# user's choice; without one, the build's (device.mk): off.
 on boot
     setprop idroid.adb ${persist.idroid.adb:-unset}
 
@@ -83,7 +82,7 @@ on nonencrypted
     setprop idroid.adb ${persist.idroid.adb:-unset}
 
 on property:idroid.adb=unset
-    setprop idroid.adb ${ro.idroid.adb.default:-1}
+    setprop idroid.adb ${ro.idroid.adb.default:-0}
 
 on property:persist.idroid.adb=*
     setprop idroid.adb ${persist.idroid.adb}

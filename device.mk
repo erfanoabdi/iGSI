@@ -52,18 +52,10 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += debug.sf.nobootanimation=1
 # while iOS draws, pushing everything else out of logcat. Nothing on other GPUs uses the tag.
 PRODUCT_SYSTEM_EXT_PROPERTIES += log.tag.mali_platform_hal=W
 
-# ADB (rootdir/init.idroid.rc, Recovery's Developer screen).
-ifneq ($(IDROID_RELEASE),true)
-# Development: on. No framework means no "allow USB debugging" prompt: ship the developer's key.
-PRODUCT_ADB_KEYS := device/idroid/adbkey.pub
-PRODUCT_PRODUCT_PROPERTIES += persist.sys.usb.config=adb
-PRODUCT_SYSTEM_EXT_PROPERTIES += ro.idroid.adb.default=1
-# Not on user builds, which keep adb's authorisation (WITH_ADB_INSECURE=true lifts it).
+# ADB (rootdir/init.idroid.rc): off until turned on in Recovery's Developer Options. Once on,
+# every computer is trusted: no framework means no "allow USB debugging" prompt, and the image
+# holds no keys. Not on user builds, which keep adb's authorisation.
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.idroid.adb.default=0
 ifneq ($(TARGET_BUILD_VARIANT),user)
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.adb.secure=0
-endif
-else
-# Release (IDROID_RELEASE=true): off until turned on in Recovery, no key in the image, and every
-# computer has to be trusted there.
-PRODUCT_SYSTEM_EXT_PROPERTIES += ro.adb.secure=1 ro.idroid.adb.default=0
 endif

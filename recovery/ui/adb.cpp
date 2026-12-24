@@ -70,7 +70,7 @@ bool remember(const std::string& key) {
 
 bool enabled() {
     const std::string set = GetProperty("persist.idroid.adb", "");
-    return (set.empty() ? GetProperty("ro.idroid.adb.default", "1") : set) == "1";
+    return (set.empty() ? GetProperty("ro.idroid.adb.default", "0") : set) == "1";
 }
 
 bool wifi() {

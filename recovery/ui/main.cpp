@@ -687,7 +687,7 @@ void developerScreen() {
                         [] { adb::forgetComputers(); });
         }, ui::kRed);
     } else {
-        ui::paragraph(p.body, "Development build: every computer is trusted.",
+        ui::paragraph(p.body, "While ADB is on, any computer you plug in has full access.",
                       ui::fonts().footnote, ui::kRed);
     }
 
