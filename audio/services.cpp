@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// idroid-audio-services: what audioserver needs from system_server, which this image does not
+// igsi-audio-services: what audioserver needs from system_server, which this image does not
 // have. audioserver registers media.audio_flinger only once "activity" and "sensor_privacy"
 // answer, and lets an app open a stream only once system_server has told it that app's
 // package and permissions. This stands in for both: nothing is restricted, and only iDroid's
 // user (2900) is made known. Runs as system, which audioserver demands for that push.
 
-#define LOG_TAG "idroid-audio-services"
+#define LOG_TAG "igsi-audio-services"
 
 #include <android/media/IAudioPolicyService.h>
 #include <binder/IPCThreadState.h>
@@ -30,7 +30,7 @@ using com::android::media::permission::UidPackageState;
 
 namespace {
 
-constexpr int kAppUid = 2900;  // iDroid's user (rootdir/init.idroid.rc)
+constexpr int kAppUid = 2900;  // iDroid's user (rootdir/init.igsi.rc)
 
 // Answers every call with "no exception" and zeros: success, no, none, allowed, granted
 // (PERMISSION_GRANTED and MODE_ALLOWED are both 0). `yes` is the one call that must say 1.
@@ -114,7 +114,7 @@ class PackageNative : public Stub {
         }
         reply->writeInt32(0);
         reply->writeInt32(1);  // one name
-        reply->writeString16(String16("idroid"));
+        reply->writeString16(String16("igsi"));
         return OK;
     }
 };
@@ -154,7 +154,7 @@ bool populate(const sp<IBinder>& binder) {
     }
 
     UidPackageState::PackageState package;
-    package.packageName = "dev.idroid.audio";
+    package.packageName = "dev.igsi.audio";
     package.targetSdk = __ANDROID_API_FUTURE__;
     package.isPlaybackCaptureAllowed = false;
     package.pccId = -1;
@@ -175,7 +175,7 @@ bool populate(const sp<IBinder>& binder) {
     }
 
     // AudioService would set the stream volumes. Full level here: iOS's volume is applied to
-    // the samples by idroid-audio.
+    // the samples by igsi-audio.
     constexpr int kMax = 15;
     AudioDeviceDescription device;
     device.type = AudioDeviceType::OUT_DEFAULT;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// LVGL's settings for idroid-recovery; everything not here is LVGL's default.
+// LVGL's settings for igsi-recovery; everything not here is LVGL's default.
 #ifndef LV_CONF_H
 #define LV_CONF_H
 

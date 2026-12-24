@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// idroid-display: iOS on the device's own screen, with no Android framework. It does what
+// igsi-display: iOS on the device's own screen, with no Android framework. It does what
 // iDroid's app does for the panel: the GPU's frames come over the display link (link.c), the
 // rest of the pictures and the panel's power over the panel link (kernel/hostlink.h), and
 // touches and the phone's buttons, read from evdev, go back over it.
 //
-//   idroid-display [--socket PATH] [--z N]
-//   idroid-display --print-mode      the iOS display mode for this screen
-//   idroid-display --print-refresh   the panel's refresh rate
+//   igsi-display [--socket PATH] [--z N]
+//   igsi-display --print-mode      the iOS display mode for this screen
+//   igsi-display --print-refresh   the panel's refresh rate
 
-#define LOG_TAG "idroid-display"
+#define LOG_TAG "igsi-display"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -55,8 +55,8 @@ namespace {
 
 // Below iDroid Recovery's layer (0x40000001), above the boot animation's.
 constexpr int32_t kLayerZ = 0x40000000;
-constexpr char kSocket[] = "/data/idroid/tmp/panel.sock";  // ikernel --panel-socket
-constexpr uid_t kKernelUid = 2900;                          // ikernel's user (init.idroid.rc)
+constexpr char kSocket[] = "/data/igsi/tmp/panel.sock";  // ikernel --panel-socket
+constexpr uid_t kKernelUid = 2900;                          // ikernel's user (init.igsi.rc)
 
 constexpr uint32_t magic(const char (&s)[5]) {
     return uint32_t(s[0]) | uint32_t(s[1]) << 8 | uint32_t(s[2]) << 16 | uint32_t(s[3]) << 24;
@@ -86,7 +86,7 @@ void onPicture(uint32_t width, uint32_t height) {
     Transaction().show(gRoot).apply();
     // Something else draws now: ends the running boot animation, for this boot only.
     __system_property_set("service.bootanim.exit", "1");
-    __system_property_set("idroid.boot.ok", "ios");  // init may count the boot (idroid-watch)
+    __system_property_set("igsi.boot.ok", "ios");  // init may count the boot (igsi-watch)
     ALOGI("iOS is on the screen, %ux%u", width, height);
 }
 
@@ -109,7 +109,7 @@ void setPanelPower(bool on) {
     std::lock_guard<std::mutex> hold(lock);
     if (on == powered) return;
     powered = on;
-    idroid_link_set_powered(on);
+    igsi_link_set_powered(on);
     SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
     ALOGI("panel %s", on ? "on" : "off");
 }
@@ -166,7 +166,7 @@ bool openScreen(int32_t z) {
     const float rate = mode.peakRefreshRate;
     const int64_t period = rate > 0 ? static_cast<int64_t>(1e9 / rate) : 0;
     ALOGI("screen %dx%d at %.1f Hz", gWidth, gHeight, rate);
-    return idroid_link_start(parent, gWidth, gHeight, period, onPicture) == 0;
+    return igsi_link_start(parent, gWidth, gHeight, period, onPicture) == 0;
 }
 
 // A picture of the panel link's: RGBA, on a layer of its own size scaled to the screen.
@@ -184,7 +184,7 @@ void showPicture(const uint8_t* pixels, uint32_t width, uint32_t height) {
             return;
         }
         ARect r;
-        idroid_fit(width, height, gWidth, gHeight, &r);
+        igsi_fit(width, height, gWidth, gHeight, &r);
         Transaction()
                 .setLayer(gPanel, 0)
                 .setPosition(gPanel, r.left, r.top)
@@ -364,7 +364,7 @@ void sendTouches(Device& d, uint64_t nanos) {
     const uint64_t size = gPictureSize;
     if (!size) return;
     ARect r;
-    idroid_fit(size >> 32, uint32_t(size), gWidth, gHeight, &r);
+    igsi_fit(size >> 32, uint32_t(size), gWidth, gHeight, &r);
     for (int i = 0; i < kSlots; i++) {
         Finger& f = d.fingers[i];
         if (!f.changed) continue;

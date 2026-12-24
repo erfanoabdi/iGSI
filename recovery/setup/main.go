@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 
-// idroid-setup downloads iOS from Apple's servers and prepares it, for idroid-recovery, which
+// igsi-setup downloads iOS from Apple's servers and prepares it, for igsi-recovery, which
 // reads what it prints:
 //
 //	need BYTES            free storage the installation needs, then
@@ -65,8 +65,8 @@ func say(format string, args ...any) {
 }
 
 func main() {
-	dir := flag.String("dir", "/data/idroid", "where the firmware and the root go")
-	bin := flag.String("bin", "/system_ext/bin/idroid", "where fwprep and ikernel are")
+	dir := flag.String("dir", "/data/igsi", "where the firmware and the root go")
+	bin := flag.String("bin", "/system_ext/bin/igsi", "where fwprep and ikernel are")
 	downloadOnly := flag.Bool("download-only", false, "do not install")
 	// For testing: another place to get the same archive from. Its size is checked, and each
 	// member against the archive's own CRC, so the server is trusted: never set in a build.

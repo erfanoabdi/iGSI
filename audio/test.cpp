@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// idroid-audio-test: checks by hand, not part of the image.
+// igsi-audio-test: checks by hand, not part of the image.
 //   loopback [amp] [file]  plays 1 kHz and records at once; prints the microphone's level at
 //                          1 kHz before and during the tone
 //   ikernel DIR [volume]   stands in for ikernel: serves DIR/tmp/audio.sock and
 //                          DIR/volume.sock, sends a tone, then asks for the microphone
 //   as UID CMD...          runs CMD as UID (from adb root): this image has no su
 
-#define LOG_TAG "idroid-audio-test"
+#define LOG_TAG "igsi-audio-test"
 
 #include <aaudio/AAudio.h>
 #include <fcntl.h>
@@ -24,7 +24,7 @@
 
 #include "common.h"
 
-using namespace idroid;
+using namespace igsi;
 
 namespace {
 

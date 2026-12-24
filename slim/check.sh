@@ -1,11 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Run on the build server, in the Android tree, after a build without IDROID_SLIM:
-#   device/idroid/slim/check.sh            (SHOW="framework" lists that group's files)
+# Run on the build server, in the Android tree, after a build without IGSI_SLIM:
+#   device/igsi/slim/check.sh            (SHOW="framework" lists that group's files)
 # An argument is a slimmed build's file_list.txt to check (check.py).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
-export TARGET_PRODUCT=lineage_gsi_idroid_arm64 TARGET_BUILD_VARIANT=eng
+export TARGET_PRODUCT=lineage_gsi_igsi_arm64 TARGET_BUILD_VARIANT=eng
 source vendor/lineage/vars/aosp_target_release
 export TARGET_RELEASE=$aosp_target_release
 vars=$(mktemp)

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ADB from Recovery: the settings init applies (rootdir/init.idroid.rc), and the approval of
+// ADB from Recovery: the settings init applies (rootdir/init.igsi.rc), and the approval of
 // computers, which is system_server's part where there is a framework.
 #pragma once
 
 #include <string>
 
-namespace idroid::adb {
+namespace igsi::adb {
 
 bool enabled();
 bool wifi();
@@ -32,4 +32,4 @@ private:
     std::string mKey;
 };
 
-}  // namespace idroid::adb
+}  // namespace igsi::adb

@@ -7,9 +7,9 @@ ifeq ($(TARGET_BUILD_VARIANT),userdebug)
 WITH_ADB_INSECURE := true
 endif
 $(call inherit-product, vendor/lineage/build/target/product/lineage_gsi_arm64.mk)
-$(call inherit-product, device/idroid/device.mk)
+$(call inherit-product, device/igsi/device.mk)
 
-PRODUCT_NAME := lineage_gsi_idroid_arm64
+PRODUCT_NAME := lineage_gsi_igsi_arm64
 
 # What the system calls itself. The product name above is internal (the lunch target).
 PRODUCT_BRAND := iGSI

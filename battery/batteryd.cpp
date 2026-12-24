@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// idroid-battery: the client end of ikernel's battery link (iDroid's kernel/hostlink.h) without
+// igsi-battery: the client end of ikernel's battery link (iDroid's kernel/hostlink.h) without
 // the framework. What iDroid's BatteryLink.java takes from Android's BatteryManager comes here
 // from where BatteryService takes it: the health HAL (AIDL, else HIDL 2.x through AOSP's shim),
 // else AOSP's BatteryMonitor on /sys/class/power_supply.
 //
-//   idroid-battery [--source aidl|hidl|sysfs] SOCKET
-//   idroid-battery [--source aidl|hidl|sysfs] --protect
+//   igsi-battery [--source aidl|hidl|sysfs] SOCKET
+//   igsi-battery [--source aidl|hidl|sysfs] --protect
 //
 // SOCKET "-" prints the readings instead of sending them. --protect sends nothing: it powers
 // the phone off when the battery is empty or too hot (protect.h), which system_server would.
 //
 // To test that without draining or heating anything (not on user builds):
-//   setprop debug.idroid.battery "LEVEL STATUS PLUGGED TENTHS_C MILLIVOLTS"
+//   setprop debug.igsi.battery "LEVEL STATUS PLUGGED TENTHS_C MILLIVOLTS"
 // replaces the reading, e.g. "0 3 0 300 3400" or "50 2 1 700 4000", and only logs what it
 // would do; with a sixth word, "poweroff", it does it.
 
-#define LOG_TAG "idroid-battery"
+#define LOG_TAG "igsi-battery"
 
 #include <aidl/android/hardware/health/BnHealthInfoCallback.h>
 #include <aidl/android/hardware/health/IHealth.h>
@@ -169,7 +169,7 @@ int connectLink(const char* path) {
     return -1;
 }
 
-namespace protect = idroid::protect;
+namespace protect = igsi::protect;
 
 // The reading to judge. False if there is none.
 bool readProtect(protect::Reading* out) {
@@ -203,7 +203,7 @@ bool readProtect(protect::Reading* out) {
 // The test's reading in place of the real one (see the top). True if there is one.
 bool fakeReading(protect::Reading* r, bool* poweroff) {
     if (!android::base::GetBoolProperty("ro.debuggable", false)) return false;
-    const std::string s = android::base::GetProperty("debug.idroid.battery", "");
+    const std::string s = android::base::GetProperty("debug.igsi.battery", "");
     int level, status, plugged, temperature, millivolts;
     char word[16] = "";
     if (sscanf(s.c_str(), "%d %d %d %d %d %15s", &level, &status, &plugged, &temperature,
@@ -260,7 +260,7 @@ int main(int argc, char** argv) {
         else path = argv[i];
     }
     if (!path && !guard) {
-        fprintf(stderr, "usage: idroid-battery [--source aidl|hidl|sysfs] SOCKET|-|--protect\n");
+        fprintf(stderr, "usage: igsi-battery [--source aidl|hidl|sysfs] SOCKET|-|--protect\n");
         return 2;
     }
     const bool print = path && !strcmp(path, "-");

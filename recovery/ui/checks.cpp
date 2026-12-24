@@ -2,7 +2,7 @@
 // Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 // The rules are iDroid v0.12.0's: Setup.java (CPU, kernel), SetupActivity.java (memory) and
 // Gpu.java (the probe).
-#define LOG_TAG "idroid-recovery"
+#define LOG_TAG "igsi-recovery"
 
 #include "checks.h"
 
@@ -23,12 +23,12 @@
 #include <android-base/strings.h>
 #include <log/log.h>
 
-namespace idroid {
+namespace igsi {
 namespace {
 
 constexpr uid_t kIdroidUid = 2900;
 constexpr gid_t kInetGid = 3003;
-constexpr long long kStorageNeeded = 50'000'000'000;  // as idroid-setup has it
+constexpr long long kStorageNeeded = 50'000'000'000;  // as igsi-setup has it
 
 std::string read(const std::string& path) {
     std::string s;
@@ -141,7 +141,7 @@ std::vector<Check> phoneChecks(const std::string& dir) {
         char text[64];
         snprintf(text, sizeof(text), "%.0f GB free", space.available / 1e9);
         const bool installed = access((dir + "/root/sbin/launchd").c_str(), F_OK) == 0;
-        // An unfinished install takes room that idroid-setup frees, and it checks again:
+        // An unfinished install takes room that igsi-setup frees, and it checks again:
         // adding up its files here would take too long.
         const bool leftover = access((dir + "/root.new").c_str(), F_OK) == 0 ||
                               access((dir + "/root.old").c_str(), F_OK) == 0;
@@ -159,7 +159,7 @@ std::vector<Check> phoneChecks(const std::string& dir) {
 Check gpuCheck(const std::string& dir, const std::string& bin) {
     const std::string program = bin + "/gpuhost", work = dir + "/tmp",
                       log = work + "/gpu-probe.log",
-                      socket = "@idroid.gpu-probe." + std::to_string(getpid());
+                      socket = "@igsi.gpu-probe." + std::to_string(getpid());
     mkdir(work.c_str(), 0770);
     lchown(work.c_str(), kIdroidUid, kIdroidUid);  // we are root: a link is not followed
     unlink(log.c_str());
@@ -201,4 +201,4 @@ Check gpuCheck(const std::string& dir, const std::string& bin) {
     return {"Graphics", "The GPU's host did not start", Level::kFail};
 }
 
-}  // namespace idroid
+}  // namespace igsi

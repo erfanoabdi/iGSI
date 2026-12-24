@@ -14,22 +14,22 @@ service zygote_secondary /system/bin/true
 
 on post-fs-data
     # Device-encrypted: readable at boot, with nobody there to unlock user storage.
-    mkdir /data/idroid 0771 2900 2900 encryption=Require
-    mkdir /data/idroid/root 0770 2900 2900
-    mkdir /data/idroid/gpu 0770 2900 2900
-    mkdir /data/idroid/tmp 0770 2900 2900
-    start idroid-recovery
+    mkdir /data/igsi 0771 2900 2900 encryption=Require
+    mkdir /data/igsi/root 0770 2900 2900
+    mkdir /data/igsi/gpu 0770 2900 2900
+    mkdir /data/igsi/tmp 0770 2900 2900
+    start igsi-recovery
 
 # Both run as an unprivileged user (2900, plus inet for the guest's sockets). The su
 # domain is permissive and exists only on userdebug and eng: bring-up only.
-service idroid-gpu /system_ext/bin/idroid-boot gpu
+service igsi-gpu /system_ext/bin/igsi-boot gpu
     user 2900
     group 2900 inet
     seclabel u:r:su:s0
     disabled
     oneshot
 
-service idroid-kernel /system_ext/bin/idroid-boot kernel
+service igsi-kernel /system_ext/bin/igsi-boot kernel
     user 2900
     group 2900 inet
     seclabel u:r:su:s0
@@ -37,7 +37,7 @@ service idroid-kernel /system_ext/bin/idroid-boot kernel
     oneshot
 
 # Wi-Fi without the framework: joins the saved network, for the setup and then for iOS.
-service idroid-wifi /system_ext/bin/idroid-wifi
+service igsi-wifi /system_ext/bin/igsi-wifi
     user root
     group root inet net_admin net_raw wifi
     seclabel u:r:su:s0
@@ -45,7 +45,7 @@ service idroid-wifi /system_ext/bin/idroid-wifi
 
 # First-run setup and recovery, at every boot: ends at once, after a moment for Volume Down,
 # when there is nothing to do. iOS starts once it has ended, however it ended.
-service idroid-recovery /system_ext/bin/idroid-recovery
+service igsi-recovery /system_ext/bin/igsi-recovery
     user root
     group root input graphics inet
     seclabel u:r:su:s0
@@ -53,81 +53,81 @@ service idroid-recovery /system_ext/bin/idroid-recovery
     oneshot
 
 # The name stays on screen from the splash until iOS draws, so that nothing goes black.
-service idroid-logo /system_ext/bin/idroid-recovery --logo
+service igsi-logo /system_ext/bin/igsi-recovery --logo
     user root
     group root graphics
     seclabel u:r:su:s0
     disabled
     oneshot
 
-on property:init.svc.idroid-recovery=running
-    start idroid-logo
+on property:init.svc.igsi-recovery=running
+    start igsi-logo
 
-on property:init.svc.idroid-recovery=stopped
-    start idroid-gpu
-    start idroid-kernel
+on property:init.svc.igsi-recovery=stopped
+    start igsi-gpu
+    start igsi-kernel
 
 # Say the boot is over, as system_server would. Vendors hold some things back until then:
 # the test phone's caps every CPU at 1.5 GHz from zygote-start, and sets up no zram.
-on property:init.svc.idroid-recovery=stopped
+on property:init.svc.igsi-recovery=stopped
     setprop sys.boot_completed 1
     setprop dev.bootcomplete 1
 
-# ADB, which Recovery's Developer screen switches (recovery/ui/adb.cpp). persist.idroid.adb is the
+# ADB, which Recovery's Developer screen switches (recovery/ui/adb.cpp). persist.igsi.adb is the
 # user's choice; without one, the build's (device.mk): off.
 on boot
-    setprop idroid.adb ${persist.idroid.adb:-unset}
+    setprop igsi.adb ${persist.igsi.adb:-unset}
 
 on nonencrypted
-    setprop idroid.adb ${persist.idroid.adb:-unset}
+    setprop igsi.adb ${persist.igsi.adb:-unset}
 
-on property:idroid.adb=unset
-    setprop idroid.adb ${ro.idroid.adb.default:-0}
+on property:igsi.adb=unset
+    setprop igsi.adb ${ro.igsi.adb.default:-0}
 
-on property:persist.idroid.adb=*
-    setprop idroid.adb ${persist.idroid.adb}
+on property:persist.igsi.adb=*
+    setprop igsi.adb ${persist.igsi.adb}
 
-on property:idroid.adb=1
+on property:igsi.adb=1
     setprop sys.usb.config adb
     start adbd
 
-on property:idroid.adb=0
+on property:igsi.adb=0
     stop adbd
     setprop sys.usb.config none
 
 # Whatever else turns it on (init.usb.rc, from persist.sys.usb.config) is undone.
-on property:sys.usb.config=adb && property:idroid.adb=0
+on property:sys.usb.config=adb && property:igsi.adb=0
     setprop sys.usb.config none
 
-on property:init.svc.adbd=running && property:idroid.adb=0
+on property:init.svc.adbd=running && property:igsi.adb=0
     stop adbd
 
 # Only where chosen: otherwise the build's own (root on eng), or what "adb root" set.
-on property:persist.idroid.adb.root=1
+on property:persist.igsi.adb.root=1
     setprop service.adb.root 1
 
-on property:persist.idroid.adb.root=0
+on property:persist.igsi.adb.root=0
     setprop service.adb.root 0
 
-on property:persist.idroid.adb.wifi=1
+on property:persist.igsi.adb.wifi=1
     setprop service.adb.tcp.port 5555
 
-on property:persist.idroid.adb.wifi=0
+on property:persist.igsi.adb.wifi=0
     setprop service.adb.tcp.port 0
 
 on nonencrypted
-    write /sys/power/wake_lock idroid
+    write /sys/power/wake_lock igsi
     # Keep the kernel's chatter off the serial console: printing it is done in the caller, and a
     # Wi-Fi driver that warns about every few packets (the test phone's, 500 lines a second)
     # then loses seven eighths of its speed. dmesg still has everything.
     write /proc/sys/kernel/printk 4
-    start idroid-wifi
+    start igsi-wifi
 
 # No system_server to do it: keep the bootloader from falling back to the other slot, once
-# iOS's picture or iGSI Recovery's screens have been up for a minute (idroid-watch).
-on property:idroid.boot.ok=*
-    exec_background u:r:su:s0 root root -- /system_ext/bin/idroid-watch healthy
+# iOS's picture or iGSI Recovery's screens have been up for a minute (igsi-watch).
+on property:igsi.boot.ok=*
+    exec_background u:r:su:s0 root root -- /system_ext/bin/igsi-watch healthy
 
-# idroid-gpu or idroid-kernel ended by itself (idroid-boot): restart both, with a limit.
-on property:idroid.ended=*
-    exec_background u:r:su:s0 root root -- /system_ext/bin/idroid-watch ended ${idroid.ended}
+# igsi-gpu or igsi-kernel ended by itself (igsi-boot): restart both, with a limit.
+on property:igsi.ended=*
+    exec_background u:r:su:s0 root root -- /system_ext/bin/igsi-watch ended ${igsi.ended}

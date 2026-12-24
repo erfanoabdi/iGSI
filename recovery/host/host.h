@@ -8,7 +8,7 @@
 
 struct ANativeWindow;
 
-namespace idroid_host {
+namespace igsi_host {
 
 class Display {
 public:
@@ -69,4 +69,4 @@ private:
     uint8_t mPressed[96] = {};
 };
 
-}  // namespace idroid_host
+}  // namespace igsi_host

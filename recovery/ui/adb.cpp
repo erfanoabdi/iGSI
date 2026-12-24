@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#define LOG_TAG "idroid-recovery"
+#define LOG_TAG "igsi-recovery"
 
 #include "adb.h"
 
@@ -24,7 +24,7 @@
 using android::base::GetProperty;
 using android::base::SetProperty;
 
-namespace idroid::adb {
+namespace igsi::adb {
 namespace {
 
 // Where adbd looks for approved keys, besides the image's /adb_keys.
@@ -69,16 +69,16 @@ bool remember(const std::string& key) {
 }  // namespace
 
 bool enabled() {
-    const std::string set = GetProperty("persist.idroid.adb", "");
-    return (set.empty() ? GetProperty("ro.idroid.adb.default", "0") : set) == "1";
+    const std::string set = GetProperty("persist.igsi.adb", "");
+    return (set.empty() ? GetProperty("ro.igsi.adb.default", "0") : set) == "1";
 }
 
 bool wifi() {
-    return GetProperty("persist.idroid.adb.wifi", "") == "1";
+    return GetProperty("persist.igsi.adb.wifi", "") == "1";
 }
 
 bool root() {
-    const std::string set = GetProperty("persist.idroid.adb.root", "");
+    const std::string set = GetProperty("persist.igsi.adb.root", "");
     return set.empty() ? GetProperty("ro.secure", "1") == "0" : set == "1";
 }
 
@@ -87,19 +87,19 @@ bool authRequired() {
 }
 
 void setEnabled(bool on) {
-    SetProperty("persist.idroid.adb", on ? "1" : "0");
+    SetProperty("persist.igsi.adb", on ? "1" : "0");
 }
 
 // Each is set for init to apply at boot, and applied here: init's trigger could come after
 // the restart.
 void setWifi(bool on) {
-    SetProperty("persist.idroid.adb.wifi", on ? "1" : "0");
+    SetProperty("persist.igsi.adb.wifi", on ? "1" : "0");
     SetProperty("service.adb.tcp.port", on ? "5555" : "0");
     restart();
 }
 
 void setRoot(bool on) {
-    SetProperty("persist.idroid.adb.root", on ? "1" : "0");
+    SetProperty("persist.igsi.adb.root", on ? "1" : "0");
     SetProperty("service.adb.root", on ? "1" : "0");
     restart();
 }
@@ -153,4 +153,4 @@ void Approver::answer(bool allow) {
     mKey.clear();
 }
 
-}  // namespace idroid::adb
+}  // namespace igsi::adb

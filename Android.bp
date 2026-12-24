@@ -2,28 +2,28 @@
 // iDroid's binaries are the unmodified ones of the v0.12.0 release APK (GPL-3.0,
 // https://github.com/tiann/idroid). They sit together so $ORIGIN finds gpuhost's library.
 prebuilt_etc {
-    name: "init.idroid.rc",
-    src: "rootdir/init.idroid.rc",
+    name: "init.igsi.rc",
+    src: "rootdir/init.igsi.rc",
     sub_dir: "init",
     system_ext_specific: true,
 }
 
 sh_binary {
-    name: "idroid-watch",
-    src: "rootdir/idroid-watch.sh",
-    filename: "idroid-watch",
+    name: "igsi-watch",
+    src: "rootdir/igsi-watch.sh",
+    filename: "igsi-watch",
     system_ext_specific: true,
 }
 
 sh_binary {
-    name: "idroid-boot",
-    src: "rootdir/idroid-boot.sh",
-    filename: "idroid-boot",
+    name: "igsi-boot",
+    src: "rootdir/igsi-boot.sh",
+    filename: "igsi-boot",
     system_ext_specific: true,
 }
 
 cc_defaults {
-    name: "idroid_prebuilt",
+    name: "igsi_prebuilt",
     compile_multilib: "64",
     system_ext_specific: true,
     check_elf_files: false,
@@ -32,27 +32,27 @@ cc_defaults {
 
 cc_prebuilt_binary {
     name: "ikernel",
-    defaults: ["idroid_prebuilt"],
+    defaults: ["igsi_prebuilt"],
     srcs: ["prebuilt/libikernel.so"],
-    relative_install_path: "idroid",
+    relative_install_path: "igsi",
 }
 
 cc_prebuilt_binary {
     name: "gpuhost",
-    defaults: ["idroid_prebuilt"],
+    defaults: ["igsi_prebuilt"],
     srcs: ["prebuilt/libgpuhost.so"],
-    relative_install_path: "idroid",
+    relative_install_path: "igsi",
 }
 
 cc_prebuilt_library_shared {
     name: "libreims_vgpu",
-    defaults: ["idroid_prebuilt"],
+    defaults: ["igsi_prebuilt"],
     srcs: ["prebuilt/libreims_vgpu.so"],
 }
 
 cc_prebuilt_library_shared {
     name: "libreims_vgpu_compile",
-    defaults: ["idroid_prebuilt"],
+    defaults: ["igsi_prebuilt"],
     srcs: ["prebuilt/libreims_vgpu_compile.so"],
 }
 
@@ -60,31 +60,31 @@ cc_prebuilt_library_shared {
 // release APK as the binaries above (recovery/guest-files.sh).
 cc_prebuilt_binary {
     name: "fwprep",
-    defaults: ["idroid_prebuilt"],
+    defaults: ["igsi_prebuilt"],
     srcs: ["prebuilt/libfwprep.so"],
-    relative_install_path: "idroid",
+    relative_install_path: "igsi",
 }
 
 // Built from recovery/setup (recovery/setup/build.sh): the firmware's download and install.
 cc_prebuilt_binary {
-    name: "idroid-setup",
-    defaults: ["idroid_prebuilt"],
-    srcs: ["prebuilt/idroid-setup"],
-    relative_install_path: "idroid",
+    name: "igsi-setup",
+    defaults: ["igsi_prebuilt"],
+    srcs: ["prebuilt/igsi-setup"],
+    relative_install_path: "igsi",
 }
 
 prebuilt_etc {
-    name: "idroid-guest.tar",
+    name: "igsi-guest.tar",
     src: "prebuilt/guest.tar",
     filename: "guest.tar",
-    sub_dir: "idroid",
+    sub_dir: "igsi",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "idroid-notices.txt",
+    name: "igsi-notices.txt",
     src: "prebuilt/NOTICES.iDroid.txt",
     filename: "NOTICES.txt",
-    sub_dir: "idroid",
+    sub_dir: "igsi",
     system_ext_specific: true,
 }

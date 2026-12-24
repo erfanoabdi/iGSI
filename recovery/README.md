@@ -4,12 +4,12 @@ First-run setup and recovery for iGSI (based on iDroid), with no Android framewo
 
 | Part | What it is | Built from |
 |---|---|---|
-| `idroid-recovery` | the UI (LVGL) on its own SurfaceFlinger layer | `ui/`, `host/`, `third_party/lvgl` |
-| `idroid-wifi` | Wi-Fi HAL, wpa_supplicant, DHCP, netd, DNS, clock; runs at every boot | `wifi/` |
-| `idroid-setup` | downloads the firmware from Apple and runs `fwprep` | `setup/` (Go, `setup/build.sh`) |
+| `igsi-recovery` | the UI (LVGL) on its own SurfaceFlinger layer | `ui/`, `host/`, `third_party/lvgl` |
+| `igsi-wifi` | Wi-Fi HAL, wpa_supplicant, DHCP, netd, DNS, clock; runs at every boot | `wifi/` |
+| `igsi-setup` | downloads the firmware from Apple and runs `fwprep` | `setup/` (Go, `setup/build.sh`) |
 | `fwprep`, `guest.tar` | iDroid's own, out of the release APK | `guest-files.sh` |
 
-`init.idroid.rc` starts `idroid-recovery` at every boot and iOS once it has ended. With iOS
+`init.igsi.rc` starts `igsi-recovery` at every boot and iOS once it has ended. With iOS
 installed it shows "Press Volume Down for Recovery" for four seconds and ends. A phone that fails
 the checks (no LSE atomics, a kernel that is too old or cannot turn off PAC keys, too little room
 for an install) is told so and iOS is not offered.
@@ -17,23 +17,22 @@ for an install) is told so and iOS is not offered.
 The menu: Wi-Fi; software update (the firmware this build pins, `kBuild` in `ui/main.cpp` and
 `setup/main.go`) and reinstall; storage (delete downloads, clear caches, erase iOS); the phone's
 checks (`ui/checks.cpp`, iDroid's rules); power (restart, power off, bootloader, Android
-recovery). Nothing is removed from `/data/idroid` while iOS is running.
+recovery). Nothing is removed from `/data/igsi` while iOS is running.
 
-**Developer Options** switches ADB, which `rootdir/init.idroid.rc` applies from
-`persist.idroid.adb` (unset: `ro.idroid.adb.default`, 1 in development builds and 0 with
-`IDROID_RELEASE=true`), `.wifi` (port 5555) and `.root`. Where `ro.adb.secure=1`, **Trust a
+**Developer Options** switches ADB, which `rootdir/init.igsi.rc` applies from
+`persist.igsi.adb` (unset: `ro.igsi.adb.default`, off), `.wifi` (port 5555) and `.root`. Where `ro.adb.secure=1`, **Trust a
 Computer** does system_server's part on adbd's socket and keeps the key in
 `/data/misc/adb/adb_keys`; a computer is only asked about while that screen is open.
 
 ## Testing from adb
 
-    adb -s SERIAL shell setprop idroid.recovery.show 1     # show the menu at the next start
-    adb -s SERIAL shell /system_ext/bin/idroid-recovery --dir /data/idroid-test --show
-    adb -s SERIAL logcat -s idroid-recovery idroid-wifi
+    adb -s SERIAL shell setprop igsi.recovery.show 1     # show the menu at the next start
+    adb -s SERIAL shell /system_ext/bin/igsi-recovery --dir /data/igsi-test --show
+    adb -s SERIAL logcat -s igsi-recovery igsi-wifi
 
-`--dir` must exist and belong to uid 2900; no iOS is then installed under `/data/idroid`
-(`idroid-wifi` still writes its `network-*` files there). `--bin` and `--fonts` take
-`idroid-setup`, `fwprep`, `ikernel` and the fonts from elsewhere, to try builds that are not
+`--dir` must exist and belong to uid 2900; no iOS is then installed under `/data/igsi`
+(`igsi-wifi` still writes its `network-*` files there). `--bin` and `--fonts` take
+`igsi-setup`, `fwprep`, `ikernel` and the fonts from elsewhere, to try builds that are not
 flashed.
 
 ### Without downloading from Apple
@@ -41,10 +40,10 @@ flashed.
 Serve the same archive from a machine nearby, with a server that answers `Range` requests, and,
 on a debuggable build only:
 
-    adb -s SERIAL shell setprop persist.idroid.ipsw_url http://HOST:8000/iPhone14,7_27.2.1_24B156_Restore.ipsw
-    adb -s SERIAL shell setprop persist.idroid.ipsw_url "''"    # back to Apple
+    adb -s SERIAL shell setprop persist.igsi.ipsw_url http://HOST:8000/iPhone14,7_27.2.1_24B156_Restore.ipsw
+    adb -s SERIAL shell setprop persist.igsi.ipsw_url "''"    # back to Apple
 
-(`idroid-setup -url` does the same by hand.) The archive's size and each file's CRC are checked,
+(`igsi-setup -url` does the same by hand.) The archive's size and each file's CRC are checked,
 the CRC against the archive itself, so the server is trusted. Never set it in a build.
 
 ## Third-party code

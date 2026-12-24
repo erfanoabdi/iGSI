@@ -8,15 +8,15 @@ extern "C" {
 #endif
 
 // Where a picture goes on the screen.
-void idroid_fit(uint32_t width, uint32_t height, int screen_width, int screen_height, ARect* out);
+void igsi_fit(uint32_t width, uint32_t height, int screen_width, int screen_height, ARect* out);
 
 // Listens for the GPU host and shows its frames on a child layer (z 1) of `parent`.
 // `on_frame` is told, on the link's thread, of the first frame and of each change of size.
-int idroid_link_start(ASurfaceControl* parent, int screen_width, int screen_height, int64_t period_ns,
+int igsi_link_start(ASurfaceControl* parent, int screen_width, int screen_height, int64_t period_ns,
                       void (*on_frame)(uint32_t width, uint32_t height));
 
 // Whether the panel is on: the GPU host is told.
-void idroid_link_set_powered(int on);
+void igsi_link_set_powered(int on);
 
 #ifdef __cplusplus
 }

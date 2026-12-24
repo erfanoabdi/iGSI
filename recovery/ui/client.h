@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace idroid {
+namespace igsi {
 
 struct Network {
     std::string ssid, security;
@@ -25,7 +25,7 @@ WifiStatus wifiStatus();
 bool wifiConnect(const std::string& ssid, const std::string& security, const std::string& pass);
 void wifiForget(const std::string& ssid);
 
-// idroid-setup, run as iDroid's user, and what it has said so far.
+// igsi-setup, run as iDroid's user, and what it has said so far.
 class Setup {
 public:
     ~Setup() { stop(); }
@@ -50,4 +50,4 @@ private:
     double mSampleTime = 0;
 };
 
-}  // namespace idroid
+}  // namespace igsi

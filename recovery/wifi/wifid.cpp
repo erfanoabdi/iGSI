@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// idroid-wifi: Wi-Fi with no Android framework. It does what WifiService, IpClient and
+// igsi-wifi: Wi-Fi with no Android framework. It does what WifiService, IpClient and
 // ConnectivityService would: powers the radio through the vendor's Wi-Fi HAL, drives the
 // vendor's wpa_supplicant by its control socket, gets an address with libnetutils' DHCP
 // client, and makes the network netd's default one so that every program can use it.
 // Saved networks are wpa_supplicant's own configuration file.
 
-#define LOG_TAG "idroid-wifi"
+#define LOG_TAG "igsi-wifi"
 
 #include <dirent.h>
 #include <arpa/inet.h>
@@ -65,7 +65,7 @@ namespace {
 
 constexpr char kDir[] = "/data/vendor/wifi/wpa";
 constexpr char kCtrlDir[] = "/data/vendor/wifi/wpa/sockets";
-constexpr char kConf[] = "/data/vendor/wifi/wpa/idroid.conf";
+constexpr char kConf[] = "/data/vendor/wifi/wpa/igsi.conf";
 constexpr char kOverlay[] = "/vendor/etc/wifi/wpa_supplicant_overlay.conf";
 constexpr int kNetId = 100;
 constexpr uid_t kWifiUid = 1010;
@@ -95,7 +95,7 @@ public:
         close();
         static std::atomic<int> next{0};
         mFd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-        mLocal = kCtrlDir + "/idroid_"s + std::to_string(getpid()) + "_" + std::to_string(next++);
+        mLocal = kCtrlDir + "/igsi_"s + std::to_string(getpid()) + "_" + std::to_string(next++);
         sockaddr_un local{AF_UNIX, {}}, remote{AF_UNIX, {}};
         strlcpy(local.sun_path, mLocal.c_str(), sizeof(local.sun_path));
         strlcpy(remote.sun_path, path.c_str(), sizeof(remote.sun_path));
@@ -161,7 +161,7 @@ std::string decode(const std::string& s) {
         }
         char c = s[++i];
         if (c == 'x' && i + 2 < s.size()) {
-            out += idroid::fromHex(s.substr(i + 1, 2));
+            out += igsi::fromHex(s.substr(i + 1, 2));
             i += 2;
         } else {
             out += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == 'e' ? '\x1b' : c;
@@ -228,7 +228,7 @@ void removeOldSockets() {
     DIR* dir = opendir(kCtrlDir);
     if (!dir) return;
     while (dirent* e = readdir(dir)) {
-        if (StartsWith(e->d_name, "idroid_")) unlinkat(dirfd(dir), e->d_name, 0);
+        if (StartsWith(e->d_name, "igsi_")) unlinkat(dirfd(dir), e->d_name, 0);
     }
     closedir(dir);
 }
@@ -265,7 +265,7 @@ bool startSupplicant() {
 // a framework: network-v4, one 16-byte record per address (address, mask, gateway, flags; all
 // network order), and network-dns, one server a line. It trusts them while their writer holds
 // a write lock on network-dns.lock. An empty pair says there is no network.
-constexpr char kGuestDir[] = "/data/idroid";
+constexpr char kGuestDir[] = "/data/igsi";
 constexpr uint32_t kDefaultRoute = 1, kWifi = 2, kTransportKnown = 4, kCostKnown = 32;
 constexpr uid_t kIdroidUid = 2900;
 
@@ -575,7 +575,7 @@ std::string list() {
     std::string out;
     for (const auto& [ssid, n] : best) {
         out += "NET\t" + std::to_string(n.first) + "\t" + n.second + "\t" +
-               (known.count(ssid) ? "1" : "0") + "\t" + idroid::toHex(ssid) + "\n";
+               (known.count(ssid) ? "1" : "0") + "\t" + igsi::toHex(ssid) + "\n";
     }
     return out + "END\n";
 }
@@ -600,7 +600,7 @@ std::string accessPoints() {
     for (const auto& line : Split(command("SCAN_RESULTS"), "\n")) {
         auto f = Split(line, "\t");
         if (f.size() < 5 || f[0].find(':') == std::string::npos) continue;
-        out += "AP\t" + f[0] + "\t" + f[1] + "\t" + f[2] + "\t" + idroid::toHex(decode(f[4])) + "\n";
+        out += "AP\t" + f[0] + "\t" + f[1] + "\t" + f[2] + "\t" + igsi::toHex(decode(f[4])) + "\n";
     }
     return out + "END\n";
 }
@@ -618,7 +618,7 @@ bool connectTo(const std::string& ssid, const std::string& sec, const std::strin
         auto set = [&](const std::string& k, const std::string& v) {
             return ok("SET_NETWORK " + id + " " + k + " " + v);
         };
-        bool good = set("ssid", idroid::toHex(ssid)) && set("scan_ssid", "1");
+        bool good = set("ssid", igsi::toHex(ssid)) && set("scan_ssid", "1");
         if (sec == "open") {
             good = good && set("key_mgmt", "NONE");
         } else if (sec == "owe") {
@@ -664,16 +664,16 @@ std::string handle(const std::string& request) {
     if (f[0] == "APS") return accessPoints();
     if (f[0] == "STATUS") {
         std::lock_guard<std::mutex> l(gLock);
-        return "STATE\t" + gState + "\t" + (gSsid.empty() ? "-" : idroid::toHex(gSsid)) + "\t" +
+        return "STATE\t" + gState + "\t" + (gSsid.empty() ? "-" : igsi::toHex(gSsid)) + "\t" +
                (gAddress.empty() ? "-" : gAddress) + "\n";
     }
     if (f[0] == "CONNECT" && f.size() == 4) {
-        const std::string pass = f[3] == "-" ? "" : idroid::fromHex(f[3]);
-        return connectTo(idroid::fromHex(f[1]), f[2], pass) ? "OK\n" : "FAIL\n";
+        const std::string pass = f[3] == "-" ? "" : igsi::fromHex(f[3]);
+        return connectTo(igsi::fromHex(f[1]), f[2], pass) ? "OK\n" : "FAIL\n";
     }
     if (f[0] == "FORGET" && f.size() == 2) {
         const auto known = saved();
-        auto it = known.find(idroid::fromHex(f[1]));
+        auto it = known.find(igsi::fromHex(f[1]));
         if (it == known.end()) return "FAIL\n";
         ok("REMOVE_NETWORK " + it->second);
         ok("SAVE_CONFIG");
@@ -685,8 +685,8 @@ std::string handle(const std::string& request) {
 int listenSocket() {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un a{AF_UNIX, {}};
-    memcpy(a.sun_path + 1, idroid::kSocket, strlen(idroid::kSocket));
-    const socklen_t len = offsetof(sockaddr_un, sun_path) + 1 + strlen(idroid::kSocket);
+    memcpy(a.sun_path + 1, igsi::kSocket, strlen(igsi::kSocket));
+    const socklen_t len = offsetof(sockaddr_un, sun_path) + 1 + strlen(igsi::kSocket);
     if (bind(fd, reinterpret_cast<sockaddr*>(&a), len) != 0 || listen(fd, 8) != 0) {
         ALOGE("socket: %s", strerror(errno));
         exit(1);

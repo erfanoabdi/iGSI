@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Android's fonts, for the fonts group (groups.mk): the font modules of this product.
-IDROID_SLIM_fonts := \
+IGSI_SLIM_fonts := \
     AndroidClock.ttf \
     CarroisGothicSC-Regular.ttf \
     ComingSoon.ttf \

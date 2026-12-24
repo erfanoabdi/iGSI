@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// idroid-wifilink: Wi-Fi's state and nearby networks for iOS, from idroid-wifi.
+// igsi-wifilink: Wi-Fi's state and nearby networks for iOS, from igsi-wifi.
 cc_binary {
-    name: "idroid-wifilink",
+    name: "igsi-wifilink",
     system_ext_specific: true,
     compile_multilib: "64",
     srcs: ["wifilinkd.cpp"],
@@ -14,5 +14,5 @@ cc_binary {
         "libbase",
         "liblog",
     ],
-    init_rc: ["idroid-wifilink.rc"],
+    init_rc: ["igsi-wifilink.rc"],
 }

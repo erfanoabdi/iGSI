@@ -4,16 +4,16 @@
 # belong here: their libraries drop out by themselves, and a library that something kept
 # still needs must stay. Check a change with check.sh.
 
-IDROID_SLIM_GROUPS := virt mainline media radios art framework fonts tools
+IGSI_SLIM_GROUPS := virt mainline media radios art framework fonts tools
 
 # Virtual machines (pKVM). libavf.so, one of the libraries open to vendors, goes with them.
-IDROID_SLIM_virt := \
+IGSI_SLIM_virt := \
     com.android.virt \
     com.android.compos \
     com.android.hardware.biometrics.fingerprint.virtual \
 
 # Mainline APEXes that hold Java services and apps.
-IDROID_SLIM_mainline := \
+IGSI_SLIM_mainline := \
     com.android.adservices \
     com.android.apex.cts.shim.v1_prebuilt \
     com.android.appsearch \
@@ -38,18 +38,18 @@ IDROID_SLIM_mainline := \
 
 # Software codecs, extractors and transcoding. Sound is PCM and does not use them; a camera
 # or video feature would.
-IDROID_SLIM_media := \
+IGSI_SLIM_media := \
     com.android.media \
     com.android.media.swcodec \
 
 # The Bluetooth stack and Wi-Fi's framework half. Bluetooth is planned and needs the first.
 # Our Wi-Fi uses the vendor's supplicant, neither of these.
-IDROID_SLIM_radios := \
+IGSI_SLIM_radios := \
     com.android.bt \
     com.android.wifi \
 
 # The Java runtime.
-IDROID_SLIM_art := \
+IGSI_SLIM_art := \
     com.android.art \
     com.android.art.debug \
     app_process \
@@ -57,7 +57,7 @@ IDROID_SLIM_art := \
 
 # The Java framework, its resources, the shell commands written in Java, the JNI libraries
 # only it loads and the last apps.
-IDROID_SLIM_framework := \
+IGSI_SLIM_framework := \
     framework-minus-apex \
     framework-minus-apex-install-dependencies \
     framework-res \
@@ -129,10 +129,10 @@ IDROID_SLIM_framework := \
     UsbDisableDebugger \
 
 # Android's fonts (fonts.mk). iOS has its own, and Recovery carries Inter.
-include device/idroid/slim/fonts.mk
+include device/igsi/slim/fonts.mk
 
 # Comforts LineageOS adds for a shell. Not Android overhead; keep them while debugging.
-IDROID_SLIM_tools := \
+IGSI_SLIM_tools := \
     bash \
     htop \
     nano \

@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Tries a daemon group on a running phone, without building or flashing. A reboot undoes it.
 #   live.sh SERIAL stop|start GROUP      live.sh SERIAL status
-# Groups and services are init.idroid-slim.rc's. Needs adb as root (eng).
-rc=$(dirname "$0")/init.idroid-slim.rc
+# Groups and services are init.igsi-slim.rc's. Needs adb as root (eng).
+rc=$(dirname "$0")/init.igsi-slim.rc
 serial=$1
 cmd=$2
 services() { # group, or every group if empty
-    awk -v g="$1" '/^on /{on = $0 ~ "^on property:persist\\.idroid\\.slim\\." (g == "" ? "[a-z]+" : g) "=1$"}
+    awk -v g="$1" '/^on /{on = $0 ~ "^on property:persist\\.igsi\\.slim\\." (g == "" ? "[a-z]+" : g) "=1$"}
         on && $1 == "stop" {print $2}' "$rc"
 }
 case $cmd in

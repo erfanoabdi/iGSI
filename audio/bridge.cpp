@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 //
-// idroid-audio: the phone side of ikernel's audio links, over AAudio. The speaker from
+// igsi-audio: the phone side of ikernel's audio links, over AAudio. The speaker from
 // audio.sock, iOS's volume from volume.sock, and the microphone into the two FIFOs beside the
 // root. After iDroid's app (https://github.com/tiann/idroid, AudioLink.java, VolumeLink.java
 // and MicLink.java, GPL-3.0), without what needs the Android framework.
 
-#define LOG_TAG "idroid-audio"
+#define LOG_TAG "igsi-audio"
 
 #include <aaudio/AAudio.h>
 #include <fcntl.h>
@@ -25,7 +25,7 @@
 
 #include "common.h"
 
-using namespace idroid;
+using namespace igsi;
 
 namespace {
 
@@ -392,9 +392,9 @@ void micLink(const std::string& dir) {
 
 }  // namespace
 
-// idroid-audio [DIR]: DIR holds iDroid's root/ and tmp/ (default /data/idroid).
+// igsi-audio [DIR]: DIR holds iDroid's root/ and tmp/ (default /data/igsi).
 int main(int argc, char** argv) {
-    const std::string dir = argc > 1 ? argv[1] : "/data/idroid";
+    const std::string dir = argc > 1 ? argv[1] : "/data/igsi";
     signal(SIGPIPE, SIG_IGN);
     umask(077);
     std::thread volume(volumeLink, dir + "/volume.sock");

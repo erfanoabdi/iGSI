@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // iGSI Recovery: first-run setup (Wi-Fi, iOS firmware) and recovery, with no framework.
 cc_defaults {
-    name: "idroid_recovery_defaults",
+    name: "igsi_recovery_defaults",
     system_ext_specific: true,
     compile_multilib: "64",
     cflags: [
@@ -14,8 +14,8 @@ cc_defaults {
 
 // Screen and input without the framework; also for whatever else is to draw here.
 cc_library_static {
-    name: "libidroid_host",
-    defaults: ["idroid_recovery_defaults"],
+    name: "libigsi_host",
+    defaults: ["igsi_recovery_defaults"],
     srcs: [
         "host/display.cpp",
         "host/input.cpp",
@@ -32,9 +32,9 @@ cc_library_static {
 }
 
 cc_binary {
-    name: "idroid-wifi",
+    name: "igsi-wifi",
     defaults: [
-        "idroid_recovery_defaults",
+        "igsi_recovery_defaults",
         "netd_aidl_interface_lateststable_cpp_static",
     ],
     srcs: ["wifi/wifid.cpp"],
@@ -55,8 +55,8 @@ cc_binary {
 }
 
 cc_library_static {
-    name: "libidroid_lvgl",
-    defaults: ["idroid_recovery_defaults"],
+    name: "libigsi_lvgl",
+    defaults: ["igsi_recovery_defaults"],
     srcs: ["third_party/lvgl/src/**/*.c"],
     cflags: [
         "-DLV_CONF_PATH=\"lv_conf.h\"",
@@ -73,8 +73,8 @@ cc_library_static {
 }
 
 cc_binary {
-    name: "idroid-recovery",
-    defaults: ["idroid_recovery_defaults"],
+    name: "igsi-recovery",
+    defaults: ["igsi_recovery_defaults"],
     srcs: [
         "ui/adb.cpp",
         "ui/checks.cpp",
@@ -84,8 +84,8 @@ cc_binary {
     ],
     cflags: ["-DLV_CONF_PATH=\"lv_conf.h\""],
     static_libs: [
-        "libidroid_host",
-        "libidroid_lvgl",
+        "libigsi_host",
+        "libigsi_lvgl",
     ],
     shared_libs: [
         "libbase",
@@ -99,7 +99,7 @@ cc_binary {
         "libutils",
     ],
     required: [
-        "idroid-wifi",
+        "igsi-wifi",
         "Inter-Regular.ttf",
         "Inter-SemiBold.ttf",
         "Inter-Bold.ttf",
@@ -109,20 +109,20 @@ cc_binary {
 prebuilt_etc {
     name: "Inter-Regular.ttf",
     src: "third_party/inter/Inter-Regular.ttf",
-    sub_dir: "idroid/fonts",
+    sub_dir: "igsi/fonts",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
     name: "Inter-SemiBold.ttf",
     src: "third_party/inter/Inter-SemiBold.ttf",
-    sub_dir: "idroid/fonts",
+    sub_dir: "igsi/fonts",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
     name: "Inter-Bold.ttf",
     src: "third_party/inter/Inter-Bold.ttf",
-    sub_dir: "idroid/fonts",
+    sub_dir: "igsi/fonts",
     system_ext_specific: true,
 }

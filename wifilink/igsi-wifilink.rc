@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# iOS's view of Wi-Fi, over ikernel's Wi-Fi link. Root, to ask igsi-wifi; it connects to
+# the link as ikernel's user. Not oneshot: init starts it again if it ends.
+service igsi-wifilink /system_ext/bin/igsi-wifilink /data/igsi/tmp/wifi.sock
+    user root
+    group root inet
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.igsi-kernel=running
+    start igsi-wifilink
+
+on property:init.svc.igsi-kernel=stopped
+    stop igsi-wifilink

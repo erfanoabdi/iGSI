@@ -1,11 +1,11 @@
 // The same measurements on the phone's own screen: touches written into the touchscreen's
-// event node, so that they take the path a finger takes through idroid-display, and frames'
+// event node, so that they take the path a finger takes through igsi-display, and frames'
 // times on the glass from SurfaceFlinger's statistics of iOS's layers.
 //
-//	idroid-bench gtap X Y                 tap; first frame on the glass and settled, ms
-//	idroid-bench gwake                    wake and unlock iOS, to the Home Screen
-//	idroid-bench gswipe X1 Y1 X2 Y2       one swipe (go home, unlock); nothing measured
-//	idroid-bench gscroll X1 Y1 X2 Y2 N    N swipes there and back; frames on the glass
+//	igsi-bench gtap X Y                 tap; first frame on the glass and settled, ms
+//	igsi-bench gwake                    wake and unlock iOS, to the Home Screen
+//	igsi-bench gswipe X1 Y1 X2 Y2       one swipe (go home, unlock); nothing measured
+//	igsi-bench gscroll X1 Y1 X2 Y2 N    N swipes there and back; frames on the glass
 package main
 
 import (

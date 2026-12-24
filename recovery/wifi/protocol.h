@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// How idroid-recovery asks idroid-wifi. One request per connection to the abstract socket
+// How igsi-recovery asks igsi-wifi. One request per connection to the abstract socket
 // kSocket, root only. A request is one line, its fields separated by tabs; SSIDs and
 // passphrases go as hex, so that no byte of theirs can be a separator.
 //
@@ -16,9 +16,9 @@
 
 #include <string>
 
-namespace idroid {
+namespace igsi {
 
-inline constexpr char kSocket[] = "idroid.wifi";
+inline constexpr char kSocket[] = "igsi.wifi";
 
 inline std::string toHex(const std::string& s) {
     static const char digits[] = "0123456789abcdef";
@@ -37,4 +37,4 @@ inline std::string fromHex(const std::string& s) {
     return out;
 }
 
-}  // namespace idroid
+}  // namespace igsi

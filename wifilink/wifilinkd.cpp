@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
-// idroid-wifilink <socket>: tells iOS about Wi-Fi, as the app's WifiLink.java does where there
-// is a framework. It asks idroid-wifi for the state and the nearby networks and speaks ikernel's
+// igsi-wifilink <socket>: tells iOS about Wi-Fi, as the app's WifiLink.java does where there
+// is a framework. It asks igsi-wifi for the state and the nearby networks and speaks ikernel's
 // Wi-Fi link (--wifi-socket; records as in iDroid's kernel/wifi.h).
 //
 // The link only mirrors: iOS can ask for a scan, but has no way to ask for a join.
 //
-// Runs as root, which idroid-wifi demands of its callers, and connects to ikernel as ikernel's
+// Runs as root, which igsi-wifi demands of its callers, and connects to ikernel as ikernel's
 // user, which the link demands: both look at the effective user at the time of connect().
 
-#define LOG_TAG "idroid-wifilink"
+#define LOG_TAG "igsi-wifilink"
 
 #include <errno.h>
 #include <poll.h>
@@ -46,7 +46,7 @@ constexpr uint32_t kScanMagic = 0x53574449;     // 'IDWS'
 constexpr uint32_t kCommandMagic = 0x43574449;  // 'IDWC'
 constexpr uint32_t kCmdScan = 1;
 constexpr size_t kMaxScanResults = 64;
-// idroid-wifi does not tell the frequency, so every network is put on channel 6. It has to be
+// igsi-wifi does not tell the frequency, so every network is put on channel 6. It has to be
 // 2.4 GHz: with all of them on a 5 GHz channel, iOS listed no other network.
 constexpr uint32_t kFrequency = 2437;
 
@@ -104,15 +104,15 @@ unique_fd connectTo(const sockaddr_un& address, socklen_t length) {
     return fd;
 }
 
-// ---- idroid-wifi ----
+// ---- igsi-wifi ----
 
 std::string ask(const std::string& request) {
     sockaddr_un a{AF_UNIX, {}};
-    memcpy(a.sun_path + 1, idroid::kSocket, strlen(idroid::kSocket));
-    unique_fd fd = connectTo(a, offsetof(sockaddr_un, sun_path) + 1 + strlen(idroid::kSocket));
+    memcpy(a.sun_path + 1, igsi::kSocket, strlen(igsi::kSocket));
+    unique_fd fd = connectTo(a, offsetof(sockaddr_un, sun_path) + 1 + strlen(igsi::kSocket));
     std::string reply;
     const std::string line = request + "\n";
-    // Anyone may take the name while idroid-wifi is not up.
+    // Anyone may take the name while igsi-wifi is not up.
     ucred peer{};
     socklen_t size = sizeof(peer);
     if (fd.ok() && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == 0 &&
@@ -137,7 +137,7 @@ bool listNetworks(std::vector<Network>* out) {
     for (const auto& line : Split(reply, "\n")) {
         auto f = Split(line, "\t");
         if (f.size() < 5 || f[0] != "NET") continue;
-        const std::string ssid = idroid::fromHex(f[4]);
+        const std::string ssid = igsi::fromHex(f[4]);
         if (ssid.empty() || ssid.size() > 32) continue;
         out->push_back({ssid, atoi(f[1].c_str()), securityOf(f[2])});
     }
@@ -163,7 +163,7 @@ Report report(const std::vector<Network>& networks) {
     if (f.size() < 4 || f[0] != "STATE") return r;
     r.powered = f[1] != "off";
     if (f[1] != "online" || f[2] == "-") return r;
-    const std::string ssid = idroid::fromHex(f[2]);
+    const std::string ssid = igsi::fromHex(f[2]);
     r.associated = 1;
     r.ssidLength = std::min(ssid.size(), sizeof(r.ssid));
     memcpy(r.ssid, ssid.data(), r.ssidLength);
@@ -176,9 +176,9 @@ Report report(const std::vector<Network>& networks) {
             r.security = n.security;
         }
     }
-    // What idroid-wifi published for ikernel: address, mask, gateway, flags.
+    // What igsi-wifi published for ikernel: address, mask, gateway, flags.
     std::string v4;
-    if (android::base::ReadFileToString("/data/idroid/network-v4", &v4) && v4.size() >= 16) {
+    if (android::base::ReadFileToString("/data/igsi/network-v4", &v4) && v4.size() >= 16) {
         memcpy(&r.address, v4.data(), 4);
         memcpy(&r.mask, v4.data() + 4, 4);
         memcpy(&r.gateway, v4.data() + 8, 4);
@@ -270,7 +270,7 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     sockaddr_un a{AF_UNIX, {}};
     if (argc != 2 || strlen(argv[1]) >= sizeof(a.sun_path)) {
-        ALOGE("usage: idroid-wifilink <ikernel's Wi-Fi socket>");
+        ALOGE("usage: igsi-wifilink <ikernel's Wi-Fi socket>");
         return 2;
     }
     strlcpy(a.sun_path, argv[1], sizeof(a.sun_path));

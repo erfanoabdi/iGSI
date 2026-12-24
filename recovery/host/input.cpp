@@ -11,7 +11,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-namespace idroid_host {
+namespace igsi_host {
 
 static bool bit(const uint8_t* bits, int n) {
     return bits[n / 8] & (1 << (n % 8));
@@ -148,4 +148,4 @@ bool Input::everPressed(int code) const {
     return code < 768 && (mPressed[code / 8] & (1 << (code % 8)));
 }
 
-}  // namespace idroid_host
+}  // namespace igsi_host

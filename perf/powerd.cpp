@@ -1,7 +1,7 @@
-// idroid-power: what system_server tells the power HAL, for a phone that runs iOS without it.
+// igsi-power: what system_server tells the power HAL, for a phone that runs iOS without it.
 // Only android.hardware.power (AIDL) is used; nothing here knows the vendor.
 //
-//   idroid-power [--boost] [--hint] [--load-up] [--mode N]... [--proc NAME]... [--active SECONDS]
+//   igsi-power [--boost] [--hint] [--load-up] [--mode N]... [--proc NAME]... [--active SECONDS]
 //
 // Always sets the INTERACTIVE mode, as PowerManagerService does. The rest applies while the
 // screen is being touched and a second after it:

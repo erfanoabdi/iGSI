@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace idroid {
+namespace igsi {
 
 enum class Level { kOk, kWarn, kFail };
 
@@ -25,4 +25,4 @@ struct Firmware {
 };
 Firmware installedFirmware(const std::string& dir);
 
-}  // namespace idroid
+}  // namespace igsi

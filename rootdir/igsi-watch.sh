@@ -1,22 +1,22 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# What init.idroid.rc runs, as root, to look after iOS:
-#   idroid-watch ended gpu|kernel:STATUS:PID   that process of idroid-boot's ended by itself
-#   idroid-watch healthy                       something is on the screen: is it still there
+# What init.igsi.rc runs, as root, to look after iOS:
+#   igsi-watch ended gpu|kernel:STATUS:PID   that process of igsi-boot's ended by itself
+#   igsi-watch healthy                       something is on the screen: is it still there
 #                                              in a minute? Then this boot slot works.
 # Restart counts are in /dev: root's own, and gone with the boot.
-RUN=/dev/idroid-watch
+RUN=/dev/igsi-watch
 mkdir -p $RUN
-say() { log -t idroid-watch "$*"; }
+say() { log -t igsi-watch "$*"; }
 
 healthy() {
-    pids() { echo "$(getprop init.svc_debug_pid.idroid-gpu):$(getprop init.svc_debug_pid.idroid-kernel)"; }
+    pids() { echo "$(getprop init.svc_debug_pid.igsi-gpu):$(getprop init.svc_debug_pid.igsi-kernel)"; }
     before=$(pids)
     sleep 60
     # Recovery's screens still up (a long setup), or iOS drew and neither process has ended.
-    if [ "$(getprop init.svc.idroid-recovery)" != running ]; then
-        [ "$(getprop init.svc.idroid-gpu)" = running ] &&
-            [ "$(getprop init.svc.idroid-kernel)" = running ] && [ "$(pids)" = "$before" ] || return
+    if [ "$(getprop init.svc.igsi-recovery)" != running ]; then
+        [ "$(getprop init.svc.igsi-gpu)" = running ] &&
+            [ "$(getprop init.svc.igsi-kernel)" = running ] && [ "$(pids)" = "$before" ] || return
     fi
     /system/bin/bootctl mark-boot-successful && say "boot marked successful"
 }
@@ -32,12 +32,12 @@ ended() {
     trap 'rmdir $RUN/lock' EXIT
     say "$what ended, status $status"
     # ikernel keeps its GPU host for the whole boot: the two start again together.
-    stop idroid-kernel
-    stop idroid-gpu
+    stop igsi-kernel
+    stop igsi-gpu
 
     # iOS's own Shut Down and Restart (kernel/bsd_misc.cpp): 'H', 'R' and a marker.
     if [ $what = kernel ]; then
-        marker=/data/idroid/ikernel.reboot
+        marker=/data/igsi/ikernel.reboot
         how=$(head -c 7 $marker 2>/dev/null)
         rm -f $marker
         case "$status $how" in
@@ -57,10 +57,10 @@ ended() {
         [ $((now - t)) -lt 600 ] && recent="$recent $t" && n=$((n + 1))
     done
     if [ $n -gt 3 ]; then
-        say "keeps ending: giving up, logs are in /data/idroid/tmp"
+        say "keeps ending: giving up, logs are in /data/igsi/tmp"
         rm -f $RUN/restarts
-        setprop idroid.recovery.show 1
-        start idroid-recovery
+        setprop igsi.recovery.show 1
+        start igsi-recovery
         return
     fi
     echo $recent $now >$RUN/restarts
@@ -69,10 +69,10 @@ ended() {
     # Unlocked before the start: either may end at once, and is then to be heard.
     rmdir $RUN/lock
     trap - EXIT
-    start idroid-gpu
-    start idroid-kernel
+    start igsi-gpu
+    start igsi-kernel
     # If the first start never got its minute, this one may.
-    [ -n "$(getprop idroid.boot.ok)" ] && healthy
+    [ -n "$(getprop igsi.boot.ok)" ] && healthy
 }
 
 case $1 in

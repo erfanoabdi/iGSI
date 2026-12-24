@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The screen's host: started with iOS, once iGSI Recovery has had the screen. Not oneshot:
 # init starts it again if it ends.
-service idroid-display /system_ext/bin/idroid-display
+service igsi-display /system_ext/bin/igsi-display
     user root
     group root graphics input
     seclabel u:r:su:s0
     disabled
 
-on property:init.svc.idroid-recovery=stopped
-    start idroid-display
+on property:init.svc.igsi-recovery=stopped
+    start igsi-display

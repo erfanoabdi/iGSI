@@ -25,7 +25,7 @@
 
 using android::base::Split;
 
-namespace idroid {
+namespace igsi {
 namespace {
 
 constexpr uid_t kIdroidUid = 2900;
@@ -40,7 +40,7 @@ std::string ask(const std::string& request) {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     std::string reply;
     const std::string line = request + "\n";
-    // The name is anyone's to take while idroid-wifi is not up, and passwords go over it.
+    // The name is anyone's to take while igsi-wifi is not up, and passwords go over it.
     ucred peer{};
     socklen_t size = sizeof(peer);
     if (connect(fd, reinterpret_cast<sockaddr*>(&a), len) == 0 &&
@@ -104,7 +104,7 @@ void wifiForget(const std::string& ssid) {
 
 void Setup::start(const std::string& dir, const std::string& bin) {
     stop();
-    const std::string program = bin + "/idroid-setup";
+    const std::string program = bin + "/igsi-setup";
     done = installing = false;
     error.clear();
     retry.clear();
@@ -114,7 +114,7 @@ void Setup::start(const std::string& dir, const std::string& bin) {
     mBuffer.clear();
     // Testing only, on a debuggable build: the firmware from a server nearby instead of Apple's.
     const std::string url = android::base::GetBoolProperty("ro.debuggable", false)
-                                    ? android::base::GetProperty("persist.idroid.ipsw_url", "")
+                                    ? android::base::GetProperty("persist.igsi.ipsw_url", "")
                                     : "";
     int pipes[2];
     if (pipe2(pipes, O_CLOEXEC) != 0) return;
@@ -208,4 +208,4 @@ void Setup::line(const std::string& l) {
     }
 }
 
-}  // namespace idroid
+}  // namespace igsi

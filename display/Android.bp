@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// idroid-display: iOS on the device's screen, and its touches and buttons, without the
-// framework. link.c is derived from iDroid's app/jni/display.c; idroid/ holds unmodified
+// igsi-display: iOS on the device's screen, and its touches and buttons, without the
+// framework. link.c is derived from iDroid's app/jni/display.c; igsi/ holds unmodified
 // iDroid sources (GPL-3.0, https://github.com/tiann/idroid).
 cc_binary {
-    name: "idroid-display",
+    name: "igsi-display",
     system_ext_specific: true,
     compile_multilib: "64",
     srcs: [
@@ -25,13 +25,13 @@ cc_binary {
         "libui",
         "libutils",
     ],
-    init_rc: ["idroid-display.rc"],
-    required: ["idroid-display-relay"],
+    init_rc: ["igsi-display.rc"],
+    required: ["igsi-display-relay"],
 }
 
-// The GPU host reaches idroid-display through this (gpuhost --display), as it does the app.
+// The GPU host reaches igsi-display through this (gpuhost --display), as it does the app.
 cc_binary {
-    name: "idroid-display-relay",
+    name: "igsi-display-relay",
     system_ext_specific: true,
     compile_multilib: "64",
     srcs: ["idroid/tools/display-relay.c"],

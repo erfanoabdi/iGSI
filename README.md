@@ -1,0 +1,91 @@
+# iGSI
+
+A generic arm64 Android GSI that boots straight into iOS, with no zygote and no Android apps.
+It keeps only enough of Android to run the device's own vendor HALs.
+
+**iGSI is based on [iDroid](https://github.com/tiann/idroid).** It is a changed version and is
+not made or endorsed by the iDroid project. The programs `ikernel`, `gpuhost`, `libreims_vgpu`,
+`libreims_vgpu_compile`, `fwprep` and the files in `guest.tar` are iDroid's binaries, unmodified.
+
+The image holds no Apple software. iGSI Recovery downloads the iOS firmware from Apple on the
+phone itself. Apple's license limits iOS to Apple devices: using it here is your own risk.
+
+## Status
+
+Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
+it has not been tried on real hardware. Known: iOS does not dim and lock by itself when idle,
+and the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth, SIM.
+
+## Required patch
+
+Apply to the LineageOS tree before building, and again after a `repo sync`:
+
+| Patch | Tree | What it does |
+| --- | --- | --- |
+| [`patches/system_core/0001-init-force-permissive.patch`](patches/system_core/0001-init-force-permissive.patch) | `system/core` | init boots SELinux permissive on every build variant |
+
+    cd <tree>/system/core
+    git apply <tree>/device/igsi/patches/system_core/*.patch
+
+    # check that it is applied
+    git apply --check -R <tree>/device/igsi/patches/system_core/*.patch
+
+Without it the product's `libinit.force_permissive` setting does nothing. It was made on
+LineageOS 24.0 (`system/core` 65d661b1a).
+
+## Build
+
+This tree goes in `device/igsi` of a LineageOS 24.0 checkout.
+
+    export WITH_ADB_INSECURE=true
+    source build/envsetup.sh
+    source vendor/lineage/vars/aosp_target_release
+    lunch lineage_gsi_igsi_arm64-$aosp_target_release-userdebug
+    m systemimage
+
+Build `userdebug`; `user` builds are not supported.
+
+## Flash
+
+Needs an unlocked bootloader and a phone that takes a GSI. Keep your stock firmware at hand.
+Verified boot has to be off for `system`; flash your device's `vbmeta` from the bootloader with
+`--disable-verity --disable-verification`. Then:
+
+    adb reboot fastboot
+    fastboot flash system system.img
+    fastboot reboot
+
+The first boot opens iGSI Recovery: join Wi-Fi and install iOS. Later boots go straight to iOS.
+Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
+
+## ADB
+
+**Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
+"allow this computer" question: anyone who can plug into the phone gets a shell.
+
+For root, turn on root access there. A plain `adb root` is refused, because LineageOS asks for a
+switch in Android's Settings, which this image does not have.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `recovery/` | setup and recovery screens, Wi-Fi, firmware download ([README](recovery/README.md)) |
+| `display/` | puts iOS's picture on the screen; touch, keys, brightness |
+| `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
+| `perf/` | power HAL hints |
+| `rootdir/` | init scripts |
+| `prebuilt/` | iDroid's binaries and the download tool |
+| `slim/` | optional removal of unused parts, off by default |
+
+## Source of iDroid's binaries
+
+The binaries in `prebuilt/` are unmodified and were built by the iDroid project from
+[this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
+[`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact
+sources of the graphics libraries. If you update the binaries, update these links with them.
+
+## License
+
+GPL-3.0-or-later, see [`LICENSE`](LICENSE). iDroid is GPL-3.0; its notices are in
+`prebuilt/NOTICES.iDroid.txt`.

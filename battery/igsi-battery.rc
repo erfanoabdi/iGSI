@@ -1,26 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The phone's battery for iOS, over ikernel's battery link: as ikernel's user, which the link
 # demands. Not oneshot: init starts it again if it ends.
-service idroid-battery /system_ext/bin/idroid-battery /data/idroid/tmp/battery.sock
+service igsi-battery /system_ext/bin/igsi-battery /data/igsi/tmp/battery.sock
     user 2900
     group 2900
     seclabel u:r:su:s0
     disabled
 
-on property:init.svc.idroid-kernel=running
-    start idroid-battery
+on property:init.svc.igsi-kernel=running
+    start igsi-battery
 
-on property:init.svc.idroid-kernel=stopped
-    stop idroid-battery
+on property:init.svc.igsi-kernel=stopped
+    stop igsi-battery
 
 # Powers the phone off when the battery is empty or too hot, as system_server would
 # (protect.h). Its own service: it runs in Recovery too, and when iOS does not. Not on the
 # charger's screen, which never gets here.
-service idroid-batteryguard /system_ext/bin/idroid-battery --protect
+service igsi-batteryguard /system_ext/bin/igsi-battery --protect
     user root
     group root
     seclabel u:r:su:s0
     disabled
 
 on nonencrypted
-    start idroid-batteryguard
+    start igsi-batteryguard

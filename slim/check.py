@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What each slimming group takes out of the image, and whether anything kept then misses
-a library. Reads a finished build (without IDROID_SLIM) and changes nothing.
+a library. Reads a finished build (without IGSI_SLIM) and changes nothing.
 
     check.py TOP VARS [LIST]     TOP: the Android tree; VARS: check.sh's dumpvars output
-                                 LIST: the file_list.txt of a build with IDROID_SLIM, to
+                                 LIST: the file_list.txt of a build with IGSI_SLIM, to
                                  check what that build really leaves out
 
 A simulation of the build's module selection, not the build: sizes are of files in the
@@ -19,7 +19,7 @@ import sys
 
 top, varsfile = sys.argv[1], sys.argv[2]
 here = os.path.dirname(os.path.abspath(__file__))
-product = 'lineage_gsi_idroid_arm64'
+product = 'lineage_gsi_igsi_arm64'
 pre = 'out/target/product/generic_arm64/'
 out = os.path.join(top, pre)
 
@@ -71,7 +71,7 @@ def makelists(path):
         m = re.match(r'(\w+)\s*:=(.*)', line)
         if m:
             lists[m.group(1)] = m.group(2).split()
-        m = re.match(r'include device/idroid/slim/(\S+)', line)
+        m = re.match(r'include device/igsi/slim/(\S+)', line)
         if m:
             lists.update(makelists(os.path.join(here, m.group(1))))
     return lists
@@ -237,16 +237,16 @@ def report(name, names, show, gone=None):
 
 
 show = os.environ.get('SHOW', '').split()
-names = groups['IDROID_SLIM_GROUPS']
+names = groups['IGSI_SLIM_GROUPS']
 for g in names:
-    report(g, groups['IDROID_SLIM_' + g], g in show)
+    report(g, groups['IGSI_SLIM_' + g], g in show)
 default = [g for g in names if g not in ('radios', 'tools')]
 acc = []
 for g in default:
-    acc += groups['IDROID_SLIM_' + g]
+    acc += groups['IGSI_SLIM_' + g]
     report('  cumulative +' + g, acc, False)
-report('all + radios + tools', [m for g in names for m in groups['IDROID_SLIM_' + g]], False)
-unknown = [m for g in names for m in groups['IDROID_SLIM_' + g] if m not in pk]
+report('all + radios + tools', [m for g in names for m in groups['IGSI_SLIM_' + g]], False)
+unknown = [m for g in names for m in groups['IGSI_SLIM_' + g] if m not in pk]
 print('listed but not in PRODUCT_PACKAGES:', ' '.join(unknown) or 'none')
 if len(sys.argv) > 3:
     with open(sys.argv[3]) as f:

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// idroid-recovery: iGSI's first-run setup and its recovery menu, drawn with LVGL on a
+// igsi-recovery: iGSI's first-run setup and its recovery menu, drawn with LVGL on a
 // SurfaceFlinger layer of its own, with no Android framework.
 //
-// It runs at every boot, before iOS (init.idroid.rc starts iOS once it ends). With iOS
+// It runs at every boot, before iOS (init.igsi.rc starts iOS once it ends). With iOS
 // installed, the phone passing the checks and Volume Down not pressed, it ends after a moment.
 //
-//   idroid-recovery [--dir DIR] [--show] [--bin DIR] [--fonts DIR]
-//     --dir   instead of /data/idroid, for testing
-//     --bin, --fonts  where idroid-setup, fwprep, ikernel and the fonts are
+//   igsi-recovery [--dir DIR] [--show] [--bin DIR] [--fonts DIR]
+//     --dir   instead of /data/igsi, for testing
+//     --bin, --fonts  where igsi-setup, fwprep, ikernel and the fonts are
 //     --show  as if Volume Down were held
 
-#define LOG_TAG "idroid-recovery"
+#define LOG_TAG "igsi-recovery"
 
 #include <linux/input-event-codes.h>
 #include <signal.h>
@@ -36,18 +36,18 @@
 
 using android::base::GetProperty;
 using android::base::SetProperty;
-using idroid::Network;
-using idroid::WifiStatus;
+using igsi::Network;
+using igsi::WifiStatus;
 
 namespace {
 
 
-idroid_host::Display gDisplay;
-idroid_host::Input gInput;
-idroid::Setup gSetup;
-std::string gDir = "/data/idroid";
-std::string gBin = "/system_ext/bin/idroid";
-std::string gFonts = "/system_ext/etc/idroid/fonts";
+igsi_host::Display gDisplay;
+igsi_host::Input gInput;
+igsi::Setup gSetup;
+std::string gDir = "/data/igsi";
+std::string gBin = "/system_ext/bin/igsi";
+std::string gFonts = "/system_ext/etc/igsi/fonts";
 bool gQuit = false;
 bool gFirstRun = false;  // the guide, not the menu
 std::function<void()> gRefresh;  // what keeps the current screen up to date
@@ -56,7 +56,7 @@ bool installed() {
     return access((gDir + "/root/sbin/launchd").c_str(), F_OK) == 0;
 }
 
-// The firmware idroid-setup installs: the same as setup/main.go has it.
+// The firmware igsi-setup installs: the same as setup/main.go has it.
 constexpr const char* kVersion = "27.2.1";
 constexpr const char* kBuild = "24B156";
 
@@ -124,7 +124,7 @@ void passwordScreen(const Network& n) {
             lv_label_set_text(hint, "A password has at least 8 characters.");
             return;
         }
-        if (idroid::wifiConnect(n.ssid, n.security, pass)) wifiScreen();
+        if (igsi::wifiConnect(n.ssid, n.security, pass)) wifiScreen();
         else lv_label_set_text(hint, "Could not join this network.");
     };
     ui::button(p.body, "Join", [] { auto f = join; f(); });
@@ -158,16 +158,16 @@ void passwordScreen(const Network& n) {
 }
 
 void tapNetwork(const Network& n) {
-    const WifiStatus s = idroid::wifiStatus();
+    const WifiStatus s = igsi::wifiStatus();
     if (s.ssid == n.ssid && s.state == "online") {
         ui::confirm(n.ssid, "Forget this network?", "Forget",
-                    [ssid = n.ssid] { idroid::wifiForget(ssid); });
+                    [ssid = n.ssid] { igsi::wifiForget(ssid); });
     } else if (n.security == "eap") {
         ui::confirm(n.ssid, "Networks with a user name (802.1X) are not supported.", "OK", [] {});
     } else if (n.security == "open" || n.security == "owe") {
-        idroid::wifiConnect(n.ssid, n.security, "");
+        igsi::wifiConnect(n.ssid, n.security, "");
     } else if (n.saved && !(s.ssid == n.ssid && s.state == "wrong-password")) {
-        idroid::wifiConnect(n.ssid, n.security, "");  // the password it was saved with
+        igsi::wifiConnect(n.ssid, n.security, "");  // the password it was saved with
     } else {
         passwordScreen(n);
     }
@@ -179,14 +179,14 @@ void wifiScreen() {
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
-        if (idroid::wifiStatus().state == "online") licenseScreen();
+        if (igsi::wifiStatus().state == "online") licenseScreen();
     });
 
     auto shown = std::make_shared<std::string>("?");
     auto ticks = std::make_shared<int>(0);
     show([status, holder, next, shown, ticks] {
-        if ((*ticks)++ % 20 == 0) idroid::wifiScan();  // every 10 s
-        const WifiStatus s = idroid::wifiStatus();
+        if ((*ticks)++ % 20 == 0) igsi::wifiScan();  // every 10 s
+        const WifiStatus s = igsi::wifiStatus();
         lv_label_set_text(status, wifiText(s).c_str());
         lv_obj_set_style_text_color(
                 status,
@@ -194,7 +194,7 @@ void wifiScreen() {
                                                                                : ui::kSecondary),
                 0);
         if (next) lv_obj_set_style_opa(next, s.state == "online" ? LV_OPA_COVER : LV_OPA_30, 0);
-        const auto list = idroid::wifiList();
+        const auto list = igsi::wifiList();
         std::string key = s.state + s.ssid;
         for (const auto& n : list) key += n.ssid + std::to_string(n.dbm / 15) + n.security + "\n";
         if (key == *shown) return;
@@ -292,9 +292,9 @@ void installScreen() {
         gSetup.poll();
         if (gSetup.done) {
             // The guest's screen: 1170 wide, an iPhone 14's, and as tall as this one's shape.
-            if (GetProperty("persist.idroid.mode", "").empty() && gDir == "/data/idroid") {
+            if (GetProperty("persist.igsi.mode", "").empty() && gDir == "/data/igsi") {
                 const int h = 1170 * gDisplay.height() / gDisplay.width() & ~1;
-                SetProperty("persist.idroid.mode", "1170x" + std::to_string(h));
+                SetProperty("persist.igsi.mode", "1170x" + std::to_string(h));
             }
             doneScreen();
             return;
@@ -371,16 +371,16 @@ void power(const char* what) {
 
 // ---- the phone's checks ----
 
-bool blocked(const std::vector<idroid::Check>& checks) {
+bool blocked(const std::vector<igsi::Check>& checks) {
     for (const auto& c : checks) {
-        if (c.level == idroid::Level::kFail) return true;
+        if (c.level == igsi::Level::kFail) return true;
     }
     return false;
 }
 
 // The GPU's answer, asked once a run, in a thread: it takes some seconds.
 std::atomic<int> gGpu{0};  // 0 not asked, 1 asking, 2 answered
-idroid::Check gGpuCheck;
+igsi::Check gGpuCheck;
 
 void checkScreen() {
     auto p = ui::page("This Phone", gFirstRun ? "Back" : "Recovery", [] { home(); });
@@ -388,15 +388,15 @@ void checkScreen() {
     lv_obj_t* verdict = ui::paragraph(p.body, "", ui::fonts().footnote);
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
-        if (gGpu == 2 && !blocked(idroid::phoneChecks(gDir)) &&
-            gGpuCheck.level != idroid::Level::kFail) {
+        if (gGpu == 2 && !blocked(igsi::phoneChecks(gDir)) &&
+            gGpuCheck.level != igsi::Level::kFail) {
             wifiScreen();
         }
     });
     int none = 0;
     if (gGpu.compare_exchange_strong(none, 1)) {
         std::thread([] {
-            gGpuCheck = idroid::gpuCheck(gDir, gBin);
+            gGpuCheck = igsi::gpuCheck(gDir, gBin);
             gGpu = 2;
         }).detach();
     }
@@ -404,17 +404,17 @@ void checkScreen() {
     show([holder, verdict, next, shown] {
         if (*shown == gGpu) return;
         *shown = gGpu;
-        auto checks = idroid::phoneChecks(gDir);
+        auto checks = igsi::phoneChecks(gDir);
         const bool answered = *shown == 2;
         checks.push_back(answered ? gGpuCheck
-                                  : idroid::Check{"Graphics", "Checking…", idroid::Level::kOk});
+                                  : igsi::Check{"Graphics", "Checking…", igsi::Level::kOk});
         lv_obj_clean(holder);
         bool warned = false;
         for (const auto& c : checks) {
-            const bool fail = c.level == idroid::Level::kFail;
-            warned |= c.level == idroid::Level::kWarn;
+            const bool fail = c.level == igsi::Level::kFail;
+            warned |= c.level == igsi::Level::kWarn;
             ui::row(holder, c.name, fail ? LV_SYMBOL_CLOSE
-                                        : c.level == idroid::Level::kWarn ? LV_SYMBOL_WARNING
+                                        : c.level == igsi::Level::kWarn ? LV_SYMBOL_WARNING
                                                                           : LV_SYMBOL_OK,
                     nullptr, fail ? ui::kRed : ui::kText, c.result);
         }
@@ -431,7 +431,7 @@ void checkScreen() {
 
 // Under iOS's feet nothing is removed. Recovery runs before iOS; this is for --show by hand.
 bool iosInTheWay() {
-    if (gDir != "/data/idroid" || GetProperty("init.svc.idroid-kernel", "") != "running") {
+    if (gDir != "/data/igsi" || GetProperty("init.svc.igsi-kernel", "") != "running") {
         return false;
     }
     ui::confirm("iOS Is Running", "Restart and hold Volume Down, then try again.", "OK", [] {});
@@ -451,7 +451,7 @@ long long bytesUnder(const std::string& path) {
     return total;
 }
 
-// Whether a part of gDir/name is a link: /data/idroid is iDroid's user's to write, and we
+// Whether a part of gDir/name is a link: /data/igsi is iDroid's user's to write, and we
 // are root, so a link there must not lead a removal elsewhere.
 bool throughLink(const std::string& name) {
     for (size_t at = 0; at != std::string::npos;) {
@@ -564,7 +564,7 @@ void reinstall(const std::string& question) {
 
 void updateScreen() {
     auto p = ui::page("Software Update", "Recovery", [] { menuScreen(); });
-    const idroid::Firmware f = idroid::installedFirmware(gDir);
+    const igsi::Firmware f = igsi::installedFirmware(gDir);
     lv_obj_t* c = ui::card(p.body);
     ui::row(c, "Installed", f.version.empty() ? "Unknown" : f.version + " (" + f.build + ")");
     ui::row(c, "Available", std::string(kVersion) + " (" + kBuild + ")");
@@ -605,7 +605,7 @@ void trustScreen() {
     ui::paragraph(p.body, "Connect the computer and run “adb devices” on it. If nothing shows "
                           "up here, unplug the cable and plug it in again.");
     lv_obj_t* who = ui::paragraph(p.body, "Waiting for a computer…", ui::fonts().body, ui::kText);
-    auto approver = std::make_shared<idroid::adb::Approver>();
+    auto approver = std::make_shared<igsi::adb::Approver>();
     auto reply = [approver, who](bool allow) {
         if (approver->poll().empty()) return;
         approver->answer(allow);
@@ -626,7 +626,7 @@ void trustScreen() {
 }
 
 void developerScreen() {
-    namespace adb = idroid::adb;
+    namespace adb = igsi::adb;
     auto p = ui::page("Developer", "Recovery", [] { menuScreen(); });
     const bool on = adb::enabled();
     // Drawn anew after a change, once the tap that made it is over.
@@ -696,9 +696,9 @@ void developerScreen() {
         return;
     }
     show([wifi] {
-        const WifiStatus s = idroid::wifiStatus();
+        const WifiStatus s = igsi::wifiStatus();
         const std::string text = s.state != "online" ? "Wi-Fi is not connected"
-                                 : idroid::adb::wifi() ? "adb connect " + s.address + ":5555"
+                                 : igsi::adb::wifi() ? "adb connect " + s.address + ":5555"
                                                        : "";
         lv_label_set_text(lv_obj_get_child(wifi, -1), text.c_str());
     });
@@ -711,7 +711,7 @@ void menuScreen() {
                              " ");
     lv_obj_t* second = ui::card(p.body);
     if (installed()) {
-        const idroid::Firmware f = idroid::installedFirmware(gDir);
+        const igsi::Firmware f = igsi::installedFirmware(gDir);
         ui::row(second, "Software Update", LV_SYMBOL_RIGHT, [] { updateScreen(); }, ui::kText,
                 f.build == kBuild ? "iOS " + f.version : "iOS " + std::string(kVersion) +
                                                                  " is available");
@@ -727,11 +727,11 @@ void menuScreen() {
     ui::paragraph(p.body,
                   "iGSI is based on iDroid. It is not made or endorsed by the iDroid project.",
                   ui::fonts().footnote);
-    if (installed() && !blocked(idroid::phoneChecks(gDir))) {
+    if (installed() && !blocked(igsi::phoneChecks(gDir))) {
         ui::button(p.footer, "Start iOS", [] { gQuit = true; });
     }
     show([wifi] {
-        const WifiStatus s = idroid::wifiStatus();
+        const WifiStatus s = igsi::wifiStatus();
         lv_obj_t* l = lv_obj_get_child(wifi, -1);  // the detail, made last
         lv_label_set_text(l, s.state == "online" ? (s.ssid + ", " + s.address).c_str()
                                                  : "Not connected");
@@ -740,7 +740,7 @@ void menuScreen() {
 
 // ---- the splash ----
 
-// The name in the middle of a black screen: the splash, and what idroid-logo keeps up.
+// The name in the middle of a black screen: the splash, and what igsi-logo keeps up.
 void drawName() {
     lv_obj_t* s = lv_screen_active();
     lv_obj_set_style_bg_color(s, lv_color_black(), 0);
@@ -803,8 +803,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--logo")) logo = true;
     }
     signal(SIGPIPE, SIG_IGN);
-    // For testing from adb: setprop idroid.recovery.show 1.
-    forced |= GetProperty("idroid.recovery.show", "") == "1";
+    // For testing from adb: setprop igsi.recovery.show 1.
+    forced |= GetProperty("igsi.recovery.show", "") == "1";
     gFirstRun = !installed();
     // Opened first, so that a press while the screen is coming up counts.
     if (!logo) gInput.open(1, 1);
@@ -824,25 +824,25 @@ int main(int argc, char** argv) {
     lv_indev_set_read_cb(touch, readTouch);
     if (!ui::init(gDisplay.width(), gDisplay.height(), gFonts.c_str())) return 1;
     if (logo) {
-        // Until iOS has drawn (idroid-display) or the menu is up; never for good.
+        // Until iOS has drawn (igsi-display) or the menu is up; never for good.
         drawName();
         lv_refr_now(nullptr);
         const uint32_t start = millis();
-        while (GetProperty("idroid.boot.ok", "").empty() && millis() - start < 180000)
+        while (GetProperty("igsi.boot.ok", "").empty() && millis() - start < 180000)
             usleep(50000);
         gDisplay.close();
         return 0;
     }
     // iOS is not started on a phone that would not run it.
-    const bool unfit = !gFirstRun && blocked(idroid::phoneChecks(gDir));
+    const bool unfit = !gFirstRun && blocked(igsi::phoneChecks(gDir));
     if (!gFirstRun && !forced && !unfit && !recoveryAsked()) {
         gDisplay.close();
         return 0;
     }
     // The setup or the menu it is: the boot animation under it is only work now.
     SetProperty("service.bootanim.exit", "1");
-    // Something the user can work with is up: init may count the boot (idroid-watch).
-    if (!unfit) SetProperty("idroid.boot.ok", "recovery");
+    // Something the user can work with is up: init may count the boot (igsi-watch).
+    if (!unfit) SetProperty("igsi.boot.ok", "recovery");
     lv_obj_clean(lv_screen_active());
     gInput.open(gDisplay.width(), gDisplay.height());
     // A finger wobbles more on a dense screen than LVGL's few pixels.

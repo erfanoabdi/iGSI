@@ -11,7 +11,7 @@
 
 #include <string>
 
-namespace idroid {
+namespace igsi {
 
 // ikernel's links (iDroid kernel/hostlink.h).
 constexpr uint32_t kAudioMagic = 0x55414449;         // 'IDAU'
@@ -44,4 +44,4 @@ inline bool readFully(int fd, void* data, size_t size) {
     return true;
 }
 
-}  // namespace idroid
+}  // namespace igsi

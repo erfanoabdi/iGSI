@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stands in for system_server towards audioserver, which waits for it (services.cpp).
-service idroid-audio-services /system_ext/bin/idroid-audio-services
+service igsi-audio-services /system_ext/bin/igsi-audio-services
     user system
     group system audio
     capabilities SYS_NICE
@@ -8,7 +8,7 @@ service idroid-audio-services /system_ext/bin/idroid-audio-services
     disabled
 
 # ikernel's speaker, volume and microphone links, over AAudio (bridge.cpp).
-service idroid-audio /system_ext/bin/idroid-audio
+service igsi-audio /system_ext/bin/igsi-audio
     user 2900
     group 2900 audio
     capabilities SYS_NICE
@@ -17,5 +17,5 @@ service idroid-audio /system_ext/bin/idroid-audio
 
 # Before iOS boots: its audio server looks for the microphone's FIFOs once.
 on nonencrypted
-    start idroid-audio-services
-    start idroid-audio
+    start igsi-audio-services
+    start igsi-audio

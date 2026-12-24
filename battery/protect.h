@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-namespace idroid::protect {
+namespace igsi::protect {
 
 // android.hardware.health's BatteryStatus and BatteryCapacityLevel.
 constexpr int kCharging = 2, kDischarging = 3, kNotCharging = 4;
@@ -67,4 +67,4 @@ class Debounce {
     int mCount = 0;
 };
 
-}  // namespace idroid::protect
+}  // namespace igsi::protect

@@ -29,7 +29,7 @@
 #include "idroid/kernel/display_link.h"
 #include "link.h"
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "idroid-display", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "igsi-display", __VA_ARGS__)
 
 enum { kBuffers = 16, kGuestUid = 2900 };
 struct Buffer {
@@ -384,8 +384,8 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   free(shown);
 }
 
-void idroid_fit(uint32_t width, uint32_t height, int screen_width, int screen_height, ARect* out) {
-  // Always the whole screen, with no bars. idroid-boot gives iOS the screen's own shape, so
+void igsi_fit(uint32_t width, uint32_t height, int screen_width, int screen_height, ARect* out) {
+  // Always the whole screen, with no bars. igsi-boot gives iOS the screen's own shape, so
   // nothing is stretched, save on screens outside the shapes iOS can draw (19.5:9 to 22.5:9).
   *out = (ARect){0, 0, screen_width, screen_height};
 }
@@ -420,7 +420,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
   const int visible = g_on_screen && !g_hidden;
   if (g_on_screen && (g_frame_width != (uint32_t)g_placed_width || g_frame_height != (uint32_t)g_placed_height)) {
     ARect source = {0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height}, dest;
-    idroid_fit(g_frame_width, g_frame_height, g_screen_width, g_screen_height, &dest);
+    igsi_fit(g_frame_width, g_frame_height, g_screen_width, g_screen_height, &dest);
     ASurfaceTransaction_setGeometry(t, g_layer, &source, &dest, 0);
     ASurfaceTransaction_setBufferTransparency(t, g_layer, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     ASurfaceTransaction_setBufferDataSpace(t, g_layer, ADATASPACE_SRGB);
@@ -593,7 +593,7 @@ static void* listen_main(void* arg) {
   return NULL;
 }
 
-int idroid_link_start(ASurfaceControl* parent, int screen_width, int screen_height, int64_t period_ns,
+int igsi_link_start(ASurfaceControl* parent, int screen_width, int screen_height, int64_t period_ns,
                       void (*on_frame)(uint32_t width, uint32_t height)) {
   g_screen_width = screen_width, g_screen_height = screen_height;
   g_period_ns = period_ns;
@@ -619,7 +619,7 @@ int idroid_link_start(ASurfaceControl* parent, int screen_width, int screen_heig
   return 0;
 }
 
-void idroid_link_set_powered(int on) {
+void igsi_link_set_powered(int on) {
   pthread_mutex_lock(&g_lock);
   g_powered = on;
   send_showing();

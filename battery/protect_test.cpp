@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// protect.h's rules: m idroid_battery_protect_test, or with any C++17 compiler on its own.
+// protect.h's rules: m igsi_battery_protect_test, or with any C++17 compiler on its own.
 
 #include <stdio.h>
 #include <initializer_list>
 
 #include "protect.h"
 
-using namespace idroid::protect;
+using namespace igsi::protect;
 
 static int gFailed = 0;
 #define EXPECT(x) \
