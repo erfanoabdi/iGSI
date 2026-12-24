@@ -13,8 +13,7 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Known: iOS does not dim and lock by itself when idle,
-and the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth, SIM.
+it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth, SIM.
 
 ## Required patch
 

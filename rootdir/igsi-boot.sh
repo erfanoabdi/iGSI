@@ -30,8 +30,29 @@ while [ ! -e $D/root/sbin/launchd ]; do sleep 5; done
 # iOS's side, their launch daemons, the IOKit registry and the time zone.
 prepare() {
     toybox tar -xf /system_ext/etc/igsi/guest.tar -C $D/root
+    # CommCenter has to run: without it SpringBoard reconnects every second, and each try
+    # restarts the idle timer, so the screen never dims or locks. fwprep disables the
+    # firmware's job, so it goes in as a package's job (-packages), under our own label.
+    jobs=$D/root/private/var/jb/Library/LaunchDaemons
+    mkdir -p $jobs
+    {
+        echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        echo '<key>Label</key><string>dev.igsi.commcenter</string>'
+        echo '<key>UserName</key><string>_wireless</string>'
+        echo '<key>POSIXSpawnType</key><string>Interactive</string>'
+        echo '<key>EnablePressuredExit</key><false/><key>EnableTransactions</key><true/>'
+        echo '<key>ProgramArguments</key><array><string>/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter</string></array>'
+        echo '<key>MachServices</key><dict>'
+        for s in com.apple.aps.CommCenter com.apple.basebandd.xpc com.apple.commcenter.ari.rt.xpc \
+            com.apple.commcenter.atcs.xpc com.apple.commcenter.coretelephony.xpc \
+            com.apple.commcenter.cupolicy.xpc com.apple.commcenter.mobile-helper-cbupdateservice \
+            com.apple.commcenter.oswatchdog com.apple.commcenter.tmk.xpc com.apple.commcenter.xpc; do
+            echo "<key>$s</key><true/>"
+        done
+        echo '</dict></dict></plist>'
+    } >$jobs/dev.igsi.commcenter.plist
     # -lockscreen yes: the power key locks iOS only with its lock screen on.
-    $B/fwprep job -root $D/root -island-fill no -lockscreen yes
+    $B/fwprep job -root $D/root -island-fill no -lockscreen yes -packages
     $B/fwprep registry -root $D/root
     zone=$(getprop persist.sys.timezone)
     if [ -n "$zone" ] && [ -f $D/root/usr/share/zoneinfo.default/$zone ]; then
