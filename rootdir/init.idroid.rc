@@ -1,10 +1,12 @@
 # Replace zygote with a no-op: init.rc still "starts" it, and nothing comes up.
 service zygote /system/bin/true
+    user root
     override
     oneshot
     disabled
 
 service zygote_secondary /system/bin/true
+    user root
     override
     oneshot
     disabled
@@ -15,6 +17,7 @@ on post-fs-data
     mkdir /data/idroid/root 0770 2900 2900
     mkdir /data/idroid/gpu 0770 2900 2900
     mkdir /data/idroid/tmp 0770 2900 2900
+    start idroid-recovery
 
 # Both run as an unprivileged user (2900, plus inet for the guest's sockets). The su
 # domain is permissive and exists only on userdebug and eng: bring-up only.
@@ -32,6 +35,32 @@ service idroid-kernel /system_ext/bin/idroid-boot kernel
     disabled
     oneshot
 
+# Wi-Fi without the framework: joins the saved network, for the setup and then for iOS.
+service idroid-wifi /system_ext/bin/idroid-wifi
+    user root
+    group root inet net_admin net_raw wifi
+    seclabel u:r:su:s0
+    disabled
+
+# First-run setup and recovery, at every boot: ends at once, after a moment for Volume Down,
+# when there is nothing to do. iOS starts once it has ended, however it ended.
+service idroid-recovery /system_ext/bin/idroid-recovery
+    user root
+    group root input graphics inet
+    seclabel u:r:su:s0
+    disabled
+    oneshot
+
+on property:init.svc.idroid-recovery=stopped
+    start idroid-gpu
+    start idroid-kernel
+
+# Say the boot is over, as system_server would. Vendors hold some things back until then:
+# the test phone's caps every CPU at 1.5 GHz from zygote-start, and sets up no zram.
+on property:init.svc.idroid-recovery=stopped
+    setprop sys.boot_completed 1
+    setprop dev.bootcomplete 1
+
 # Never lose adb: nothing else on this image can show or fix anything yet.
 on boot
     setprop sys.usb.config adb
@@ -42,5 +71,8 @@ on nonencrypted
     write /sys/power/wake_lock idroid
     # No system_server to do it: keep the bootloader from falling back to the other slot.
     exec_background u:r:su:s0 root root -- /system/bin/bootctl mark-boot-successful
-    start idroid-gpu
-    start idroid-kernel
+    # Keep the kernel's chatter off the serial console: printing it is done in the caller, and a
+    # Wi-Fi driver that warns about every few packets (the test phone's, 500 lines a second)
+    # then loses seven eighths of its speed. dmesg still has everything.
+    write /proc/sys/kernel/printk 4
+    start idroid-wifi

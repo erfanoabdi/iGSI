@@ -5,12 +5,32 @@ B=/system_ext/bin/idroid
 LOG=$D/tmp
 export HOME=$D/gpu XDG_CACHE_HOME=$D/gpu/.cache TMPDIR=$D/tmp
 export LD_LIBRARY_PATH=/system_ext/lib64
-# 1170 wide is the iPhone 14's panel; the height should follow the screen's aspect.
+# 1170 wide is the iPhone 14's panel; the height follows the screen's aspect.
 mode=$(getprop persist.idroid.mode)
+mode=${mode:-$(/system_ext/bin/idroid-display --print-mode)}
 mode=${mode:-1170x2532}
+# ikernel takes a height for 1170 only as a multiple of 6 from 2532 to 2928.
+if [ "${mode%x*}" = 1170 ]; then
+    h=$(((${mode#*x} + 3) / 6 * 6))
+    [ $h -lt 2532 ] && h=2532
+    [ $h -gt 2928 ] && h=2928
+    mode=1170x$h
+fi
 
 # The guest's root is prepared firmware; nothing in the image creates it yet.
 while [ ! -e $D/root/sbin/launchd ]; do sleep 5; done
+
+# What the app does to the root before every boot (GuestFiles.java): iDroid's own files of
+# iOS's side, their launch daemons, the IOKit registry and the time zone.
+prepare() {
+    toybox tar -xf /system_ext/etc/idroid/guest.tar -C $D/root
+    $B/fwprep job -root $D/root -island-fill no -lockscreen yes
+    $B/fwprep registry -root $D/root
+    zone=$(getprop persist.sys.timezone)
+    if [ -n "$zone" ] && [ -f $D/root/usr/share/zoneinfo.default/$zone ]; then
+        ln -sfn /var/db/timezone/zoneinfo/$zone $D/root/private/var/db/timezone/localtime
+    fi
+}
 
 case $1 in
 gpu)
@@ -18,8 +38,9 @@ gpu)
     exec $B/gpuhost --mode $mode @idroid.gpu >$LOG/gpu.log 2>&1
     ;;
 kernel)
-    sleep 3
-    # GPU workarounds the app chose for a Mali-G615; other GPUs need their own.
+    prepare >$LOG/prepare.log 2>&1
+    # The app's flags for an iPhone on the phone's own Vulkan driver (Gpu.java,
+    # addRenderingEnvironment). A driver below metal2vulkan's floor is not handled.
     env_args=
     for e in CA_DISABLE_PRECOMPILED_PIPELINES=1 CA_DISABLE_COMPRESSED_CG_IMAGES=1 \
         CA_VIBRANT_CLAMP_LIMIT=1 RB_DISABLE_GPU=0 CA_DISABLE_COMPUTE_BLUR=1 \
@@ -29,6 +50,8 @@ kernel)
     done
     cd $D
     exec $B/ikernel --root $D/root --panel-port 27042 --audio-socket $LOG/audio.sock \
+        --battery-socket $LOG/battery.sock \
+        --wifi-socket $LOG/wifi.sock \
         --gpu @idroid.gpu $env_args --refresh 60 --phone-display $mode@3 \
         /sbin/launchd >$LOG/ikernel.log 2>&1
     ;;

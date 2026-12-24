@@ -1,0 +1,124 @@
+// iDroid Recovery: first-run setup (Wi-Fi, iOS firmware) and recovery, with no framework.
+cc_defaults {
+    name: "idroid_recovery_defaults",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+}
+
+// Screen and input without the framework; also for whatever else is to draw here.
+cc_library_static {
+    name: "libidroid_host",
+    defaults: ["idroid_recovery_defaults"],
+    srcs: [
+        "host/display.cpp",
+        "host/input.cpp",
+    ],
+    shared_libs: [
+        "libbinder",
+        "libgui",
+        "liblog",
+        "libnativewindow",
+        "libui",
+        "libutils",
+    ],
+    export_include_dirs: ["host"],
+}
+
+cc_binary {
+    name: "idroid-wifi",
+    defaults: [
+        "idroid_recovery_defaults",
+        "netd_aidl_interface_lateststable_cpp_static",
+    ],
+    srcs: ["wifi/wifid.cpp"],
+    shared_libs: [
+        "libbase",
+        "libbinder",
+        "libbinder_ndk",
+        "libcutils",
+        "liblog",
+        "libnetutils",
+        "libutils",
+    ],
+    static_libs: [
+        "android.hardware.wifi-V4-ndk",
+        "android.hardware.wifi.common-V2-ndk",
+        "dnsresolver_aidl_interface-V17-cpp",
+    ],
+}
+
+cc_library_static {
+    name: "libidroid_lvgl",
+    defaults: ["idroid_recovery_defaults"],
+    srcs: ["third_party/lvgl/src/**/*.c"],
+    cflags: [
+        "-DLV_CONF_PATH=\"lv_conf.h\"",
+        "-Wno-error",
+        "-Wno-unused-function",
+        "-Wno-sign-compare",
+        "-O2",
+    ],
+    local_include_dirs: ["ui"],
+    export_include_dirs: [
+        "third_party/lvgl",
+        "ui",
+    ],
+}
+
+cc_binary {
+    name: "idroid-recovery",
+    defaults: ["idroid_recovery_defaults"],
+    srcs: [
+        "ui/checks.cpp",
+        "ui/client.cpp",
+        "ui/main.cpp",
+        "ui/ui.cpp",
+    ],
+    cflags: ["-DLV_CONF_PATH=\"lv_conf.h\""],
+    static_libs: [
+        "libidroid_host",
+        "libidroid_lvgl",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder",
+        "libgui",
+        "liblog",
+        "libnativewindow",
+        "libui",
+        "libutils",
+    ],
+    required: [
+        "idroid-wifi",
+        "Inter-Regular.ttf",
+        "Inter-SemiBold.ttf",
+        "Inter-Bold.ttf",
+    ],
+}
+
+prebuilt_etc {
+    name: "Inter-Regular.ttf",
+    src: "third_party/inter/Inter-Regular.ttf",
+    sub_dir: "idroid/fonts",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "Inter-SemiBold.ttf",
+    src: "third_party/inter/Inter-SemiBold.ttf",
+    sub_dir: "idroid/fonts",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "Inter-Bold.ttf",
+    src: "third_party/inter/Inter-Bold.ttf",
+    sub_dir: "idroid/fonts",
+    system_ext_specific: true,
+}

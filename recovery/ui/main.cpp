@@ -1,0 +1,712 @@
+// idroid-recovery: iDroid's first-run setup and its recovery menu, drawn with LVGL on a
+// SurfaceFlinger layer of its own, with no Android framework.
+//
+// It runs at every boot, before iOS (init.idroid.rc starts iOS once it ends). With iOS
+// installed, the phone passing the checks and Volume Down not pressed, it ends after a moment.
+//
+//   idroid-recovery [--dir DIR] [--show] [--bin DIR] [--fonts DIR]
+//     --dir   instead of /data/idroid, for testing
+//     --bin, --fonts  where idroid-setup, fwprep, ikernel and the fonts are
+//     --show  as if Volume Down were held
+
+#define LOG_TAG "idroid-recovery"
+
+#include <linux/input-event-codes.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <filesystem>
+#include <memory>
+#include <thread>
+
+#include <android-base/properties.h>
+#include <log/log.h>
+
+#include "checks.h"
+#include "client.h"
+#include "host.h"
+#include "ui.h"
+
+using android::base::GetProperty;
+using android::base::SetProperty;
+using idroid::Network;
+using idroid::WifiStatus;
+
+namespace {
+
+
+idroid_host::Display gDisplay;
+idroid_host::Input gInput;
+idroid::Setup gSetup;
+std::string gDir = "/data/idroid";
+std::string gBin = "/system_ext/bin/idroid";
+std::string gFonts = "/system_ext/etc/idroid/fonts";
+bool gQuit = false;
+bool gFirstRun = false;  // the guide, not the menu
+std::function<void()> gRefresh;  // what keeps the current screen up to date
+
+bool installed() {
+    return access((gDir + "/root/sbin/launchd").c_str(), F_OK) == 0;
+}
+
+// The firmware idroid-setup installs: the same as setup/main.go has it.
+constexpr const char* kVersion = "27.2.1";
+constexpr const char* kBuild = "24B156";
+
+void wifiScreen();
+void checkScreen();
+void menuScreen();
+void welcomeScreen();
+void licenseScreen();
+void installScreen();
+std::string gigabytes(long long n);
+
+void home() {
+    if (gFirstRun) welcomeScreen();
+    else menuScreen();
+}
+
+void show(std::function<void()> refresh) {
+    gRefresh = refresh;
+    // The argument, not gRefresh: a refresh may show another screen.
+    if (refresh) refresh();
+}
+
+// ---- Wi-Fi ----
+
+std::string wifiText(const WifiStatus& s) {
+    if (s.state == "online") return "Connected to “" + s.ssid + "”";
+    if (s.state == "connecting") return "Joining “" + s.ssid + "”…";
+    if (s.state == "obtaining") return "Getting an address…";
+    if (s.state == "wrong-password") return "The password for “" + s.ssid + "” is incorrect.";
+    if (s.state == "failed") return "Could not join “" + s.ssid + "”.";
+    if (s.state == "off") return "Turning Wi-Fi on…";
+    return "Choose a network.";
+}
+
+void passwordScreen(const Network& n) {
+    auto p = ui::page("Password", "Wi-Fi", [] { wifiScreen(); });
+    ui::paragraph(p.body, "Enter the password for “" + n.ssid + "”.");
+    lv_obj_t* c = ui::card(p.body);
+    lv_obj_set_style_pad_right(c, ui::pt(16), 0);
+    lv_obj_t* text = lv_textarea_create(c);
+    lv_obj_remove_style(text, nullptr, LV_PART_MAIN);
+    lv_textarea_set_one_line(text, true);
+    lv_textarea_set_password_mode(text, true);
+    lv_textarea_set_max_length(text, 64);
+    lv_textarea_set_placeholder_text(text, "Password");
+    lv_obj_set_width(text, LV_PCT(100));
+    lv_obj_set_style_text_font(text, ui::fonts().body, 0);
+    lv_obj_set_style_pad_ver(text, ui::pt(13), 0);
+    lv_obj_add_state(text, LV_STATE_FOCUSED);
+
+    lv_obj_t* toggle = ui::label(p.body, "Show Password", ui::fonts().body, ui::kBlue);
+    lv_obj_set_ext_click_area(toggle, ui::pt(10));
+    ui::onClick(toggle, [text, toggle] {
+        const bool hide = !lv_textarea_get_password_mode(text);
+        lv_textarea_set_password_mode(text, hide);
+        lv_label_set_text(toggle, hide ? "Show Password" : "Hide Password");
+    });
+    lv_obj_t* hint = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
+
+    static std::function<void()> join;
+    join = [n, text, hint] {
+        const std::string pass = lv_textarea_get_text(text);
+        if (n.security == "psk" && pass.size() < 8) {
+            lv_label_set_text(hint, "A password has at least 8 characters.");
+            return;
+        }
+        if (idroid::wifiConnect(n.ssid, n.security, pass)) wifiScreen();
+        else lv_label_set_text(hint, "Could not join this network.");
+    };
+    ui::button(p.body, "Join", [] { auto f = join; f(); });
+
+    // The keyboard takes the place of the footer, at the screen's very bottom.
+    lv_obj_t* k = lv_keyboard_create(p.screen);
+    lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_size(k, lv_display_get_horizontal_resolution(nullptr), ui::pt(290));
+    lv_obj_align(k, LV_ALIGN_BOTTOM_LEFT, -ui::pt(16), 0);
+    lv_keyboard_set_textarea(k, text);
+    lv_keyboard_set_popovers(k, true);
+    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kKeyboard), 0);
+    lv_obj_set_style_border_width(k, 0, 0);
+    lv_obj_set_style_radius(k, 0, 0);
+    lv_obj_set_style_pad_all(k, ui::pt(4), 0);
+    lv_obj_set_style_pad_bottom(k, ui::pt(24), 0);
+    lv_obj_set_style_pad_gap(k, ui::pt(5), 0);
+    // lv_font_montserrat_48 first, for the symbols; it has the letters too.
+    lv_obj_set_style_text_font(k, ui::fonts().key, LV_PART_ITEMS);
+    lv_obj_set_style_radius(k, ui::pt(6), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kCard), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(k, lv_color_black(), LV_PART_ITEMS);
+    lv_obj_set_style_shadow_width(k, 0, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(k, 0, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(k, lv_color_hex(0xACB0B9), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(k, lv_color_black(), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(k, [](lv_event_t*) { auto f = join; f(); }, LV_EVENT_READY, nullptr);
+    lv_obj_add_event_cb(k, [](lv_event_t*) { lv_async_call([](void*) { wifiScreen(); }, nullptr); },
+                        LV_EVENT_CANCEL, nullptr);
+    show(nullptr);
+}
+
+void tapNetwork(const Network& n) {
+    const WifiStatus s = idroid::wifiStatus();
+    if (s.ssid == n.ssid && s.state == "online") {
+        ui::confirm(n.ssid, "Forget this network?", "Forget",
+                    [ssid = n.ssid] { idroid::wifiForget(ssid); });
+    } else if (n.security == "eap") {
+        ui::confirm(n.ssid, "Networks with a user name (802.1X) are not supported.", "OK", [] {});
+    } else if (n.security == "open" || n.security == "owe") {
+        idroid::wifiConnect(n.ssid, n.security, "");
+    } else if (n.saved && !(s.ssid == n.ssid && s.state == "wrong-password")) {
+        idroid::wifiConnect(n.ssid, n.security, "");  // the password it was saved with
+    } else {
+        passwordScreen(n);
+    }
+}
+
+void wifiScreen() {
+    auto p = ui::page("Wi-Fi", gFirstRun ? "Back" : "Recovery", [] { home(); });
+    lv_obj_t* status = ui::paragraph(p.body, "");
+    lv_obj_t* holder = ui::card(p.body);
+    lv_obj_t* next = nullptr;
+    if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
+        if (idroid::wifiStatus().state == "online") licenseScreen();
+    });
+
+    auto shown = std::make_shared<std::string>("?");
+    auto ticks = std::make_shared<int>(0);
+    show([status, holder, next, shown, ticks] {
+        if ((*ticks)++ % 20 == 0) idroid::wifiScan();  // every 10 s
+        const WifiStatus s = idroid::wifiStatus();
+        lv_label_set_text(status, wifiText(s).c_str());
+        lv_obj_set_style_text_color(
+                status,
+                lv_color_hex(s.state == "wrong-password" || s.state == "failed" ? ui::kRed
+                                                                               : ui::kSecondary),
+                0);
+        if (next) lv_obj_set_style_opa(next, s.state == "online" ? LV_OPA_COVER : LV_OPA_30, 0);
+        const auto list = idroid::wifiList();
+        std::string key = s.state + s.ssid;
+        for (const auto& n : list) key += n.ssid + std::to_string(n.dbm / 15) + n.security + "\n";
+        if (key == *shown) return;
+        *shown = key;
+        lv_obj_clean(holder);
+        for (const auto& n : list) {
+            const bool current = n.ssid == s.ssid;
+            std::string right = n.security == "open" ? "Open  " : "";
+            right += n.dbm > -60 ? "●●●" : n.dbm > -72 ? "●●○" : "●○○";
+            std::string detail;
+            if (current && s.state == "online") detail = "Connected";
+            else if (current && (s.state == "connecting" || s.state == "obtaining"))
+                detail = "Joining…";
+            else if (n.saved) detail = "Saved";
+            ui::row(holder, n.ssid, right, [n] { tapNetwork(n); },
+                    current && s.state == "online" ? ui::kBlue : ui::kText, detail);
+        }
+        if (list.empty()) ui::row(holder, "Searching for networks…");
+    });
+}
+
+// ---- the firmware ----
+
+void licenseScreen() {
+    auto p = ui::page("License", "Back", [] {
+        if (gFirstRun) wifiScreen();
+        else menuScreen();
+    });
+    ui::paragraph(p.body,
+                  "The firmware is downloaded from Apple's servers and prepared once, on this "
+                  "device. It is Apple's software: by downloading it you agree to use it under "
+                  "Apple's license.",
+                  ui::fonts().body, ui::kText);
+    ui::paragraph(p.body,
+                  "iOS " + std::string(kVersion) + " for iPhone 14 (" + kBuild +
+                  "). Apple's software license agreements are "
+                  "at apple.com/legal/sla.\n\niDroid contains none of Apple's software and is "
+                  "not affiliated with Apple or Google.");
+    ui::paragraph(p.body,
+                  "About 10.8 GB is downloaded, and 50 GB of free storage is needed. Keep the "
+                  "device connected to power.",
+                  ui::fonts().footnote);
+    ui::button(p.footer, "Agree and Download", [] {
+        gSetup.start(gDir, gBin);
+        installScreen();
+    });
+    show(nullptr);
+}
+
+std::string gigabytes(long long n) {
+    char s[32];
+    snprintf(s, sizeof(s), "%.2f GB", n / 1e9);
+    return s;
+}
+
+void doneScreen() {
+    auto p = ui::page("All Set");
+    ui::paragraph(p.body, "iOS is installed. Its first start takes a few minutes.",
+                  ui::fonts().body, ui::kText);
+    ui::paragraph(p.body,
+                  "To come back to iDroid Recovery, press Volume Down while the device is "
+                  "starting.");
+    ui::button(p.footer, "Start iOS", [] { gQuit = true; });
+    show(nullptr);
+}
+
+void installScreen() {
+    auto p = ui::page("Installing iOS");
+    lv_obj_t* what = ui::paragraph(p.body, "Connecting…", ui::fonts().bold, ui::kText);
+    lv_obj_t* bar = lv_bar_create(p.body);
+    lv_obj_set_size(bar, LV_PCT(100), ui::pt(6));
+    lv_bar_set_range(bar, 0, 1000);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kSeparator), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kBlue), LV_PART_INDICATOR);
+    lv_obj_t* detail = ui::paragraph(p.body, "");
+    lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
+    ui::paragraph(p.body,
+                  "Keep the device connected to power. An interrupted download goes on from "
+                  "where it stopped.",
+                  ui::fonts().footnote);
+    lv_obj_t* action = ui::button(p.footer, "Pause", [] {
+        if (gSetup.running()) {
+            gSetup.stop();
+        } else {
+            gSetup.start(gDir, gBin);
+        }
+    });
+    ui::button(p.footer, "Wi-Fi", [] {
+        gSetup.stop();
+        wifiScreen();
+    }, false);
+
+    show([what, bar, detail, problem, action] {
+        gSetup.poll();
+        if (gSetup.done) {
+            // The guest's screen: 1170 wide, an iPhone 14's, and as tall as this one's shape.
+            if (GetProperty("persist.idroid.mode", "").empty() && gDir == "/data/idroid") {
+                const int h = 1170 * gDisplay.height() / gDisplay.width() & ~1;
+                SetProperty("persist.idroid.mode", "1170x" + std::to_string(h));
+            }
+            doneScreen();
+            return;
+        }
+        std::string title, info;
+        int value = lv_bar_get_value(bar);
+        if (!gSetup.installing) {
+            title = gSetup.step == "verify" ? "Verifying…" : "Downloading iOS…";
+            if (gSetup.total > 0) {
+                value = static_cast<int>(gSetup.have * 1000 / gSetup.total);
+                info = gigabytes(gSetup.have) + " of " + gigabytes(gSetup.total);
+                if (gSetup.speed > 1e4 && gSetup.step != "verify") {
+                    char s[96];
+                    const int left = static_cast<int>((gSetup.total - gSetup.have) / gSetup.speed);
+                    snprintf(s, sizeof(s), "\n%.1f MB/s, about %d min left", gSetup.speed / 1e6,
+                             left / 60 + 1);
+                    info += s;
+                }
+            }
+        } else {
+            title = "Preparing iOS…";
+            // Each step's share of the whole, roughly by how long it takes.
+            static const struct { const char* name; int from, to; } kSteps[] = {
+                    {"system", 0, 620}, {"cryptex", 620, 900}, {"cache", 900, 930},
+                    {"registry", 930, 940}, {"data", 940, 1000}};
+            for (const auto& s : kSteps) {
+                if (gSetup.step != s.name) continue;
+                double part = 0;
+                // The unpacking steps count bytes written; the others "n of t".
+                const double whole = gSetup.step == "system" ? 14.5e9 : 6.4e9;
+                if (gSetup.step == "system" || gSetup.step == "cryptex") {
+                    part = std::min(1.0, gSetup.stepDone / whole);
+                } else if (gSetup.stepTotal > 0) {
+                    part = std::min(1.0, double(gSetup.stepDone) / gSetup.stepTotal);
+                }
+                value = s.from + static_cast<int>(part * (s.to - s.from));
+                info = std::string("Step: ") + s.name;
+            }
+        }
+        std::string trouble;
+        if (!gSetup.running()) {
+            title = gSetup.error.empty() ? "Paused" : "Setup Stopped";
+            trouble = gSetup.error;
+        } else if (!gSetup.retry.empty()) {
+            title = "Waiting for the Network…";
+            trouble = gSetup.retry;
+        }
+        lv_label_set_text(what, title.c_str());
+        lv_bar_set_value(bar, value, LV_ANIM_OFF);
+        lv_label_set_text(detail, info.c_str());
+        lv_label_set_text(problem, trouble.c_str());
+        lv_label_set_text(lv_obj_get_child(action, 0),
+                          gSetup.running() ? "Pause" : gSetup.error.empty() ? "Resume"
+                                                                            : "Try Again");
+    });
+}
+
+// ---- the guide's start, and the menu ----
+
+void welcomeScreen() {
+    auto p = ui::page("Welcome to iDroid");
+    ui::paragraph(p.body, "iOS on this device, on Android's kernel.", ui::fonts().body, ui::kText);
+    ui::paragraph(p.body,
+                  "Setting up takes three steps: joining a Wi-Fi network, downloading iOS from "
+                  "Apple, and preparing it.");
+    ui::button(p.footer, "Get Started", [] { checkScreen(); });
+    show(nullptr);
+}
+
+void power(const char* what) {
+    SetProperty("sys.powerctl", what);
+}
+
+// ---- the phone's checks ----
+
+bool blocked(const std::vector<idroid::Check>& checks) {
+    for (const auto& c : checks) {
+        if (c.level == idroid::Level::kFail) return true;
+    }
+    return false;
+}
+
+// The GPU's answer, asked once a run, in a thread: it takes some seconds.
+std::atomic<int> gGpu{0};  // 0 not asked, 1 asking, 2 answered
+idroid::Check gGpuCheck;
+
+void checkScreen() {
+    auto p = ui::page("This Phone", gFirstRun ? "Back" : "Recovery", [] { home(); });
+    lv_obj_t* holder = ui::card(p.body);
+    lv_obj_t* verdict = ui::paragraph(p.body, "", ui::fonts().footnote);
+    lv_obj_t* next = nullptr;
+    if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
+        if (gGpu == 2 && !blocked(idroid::phoneChecks(gDir)) &&
+            gGpuCheck.level != idroid::Level::kFail) {
+            wifiScreen();
+        }
+    });
+    int none = 0;
+    if (gGpu.compare_exchange_strong(none, 1)) {
+        std::thread([] {
+            gGpuCheck = idroid::gpuCheck(gDir, gBin);
+            gGpu = 2;
+        }).detach();
+    }
+    auto shown = std::make_shared<int>(-1);
+    show([holder, verdict, next, shown] {
+        if (*shown == gGpu) return;
+        *shown = gGpu;
+        auto checks = idroid::phoneChecks(gDir);
+        const bool answered = *shown == 2;
+        checks.push_back(answered ? gGpuCheck
+                                  : idroid::Check{"Graphics", "Checking…", idroid::Level::kOk});
+        lv_obj_clean(holder);
+        bool warned = false;
+        for (const auto& c : checks) {
+            const bool fail = c.level == idroid::Level::kFail;
+            warned |= c.level == idroid::Level::kWarn;
+            ui::row(holder, c.name, fail ? LV_SYMBOL_CLOSE
+                                        : c.level == idroid::Level::kWarn ? LV_SYMBOL_WARNING
+                                                                          : LV_SYMBOL_OK,
+                    nullptr, fail ? ui::kRed : ui::kText, c.result);
+        }
+        const bool stop = blocked(checks);
+        lv_label_set_text(verdict, stop       ? "This phone cannot run iOS."
+                                   : !answered ? ""
+                                   : warned    ? "iOS can run here, with the limits above."
+                                               : "This phone can run iOS.");
+        if (next) lv_obj_set_style_opa(next, answered && !stop ? LV_OPA_COVER : LV_OPA_30, 0);
+    });
+}
+
+// ---- upkeep ----
+
+// Under iOS's feet nothing is removed. Recovery runs before iOS; this is for --show by hand.
+bool iosInTheWay() {
+    if (gDir != "/data/idroid" || GetProperty("init.svc.idroid-kernel", "") != "running") {
+        return false;
+    }
+    ui::confirm("iOS Is Running", "Restart and hold Volume Down, then try again.", "OK", [] {});
+    return true;
+}
+
+long long bytesUnder(const std::string& path) {
+    namespace fs = std::filesystem;
+    long long total = 0;
+    std::error_code e;
+    for (auto i = fs::recursive_directory_iterator(
+                 path, fs::directory_options::skip_permission_denied, e);
+         !e && i != fs::recursive_directory_iterator(); i.increment(e)) {
+        struct stat st;
+        if (lstat(i->path().c_str(), &st) == 0) total += st.st_blocks * 512LL;
+    }
+    return total;
+}
+
+// Empties gDir/name; the directory stays, with its owner. Links are removed, not followed.
+void empty(const std::string& name) {
+    std::error_code e;
+    std::vector<std::filesystem::path> entries;
+    for (const auto& f : std::filesystem::directory_iterator(gDir + "/" + name, e)) {
+        entries.push_back(f.path());
+    }
+    for (const auto& path : entries) {
+        std::filesystem::remove_all(path, e);
+        if (e) ALOGW("%s: %s", path.c_str(), e.message().c_str());
+    }
+}
+
+// Removal of many gigabytes takes a while: in a thread, with the screen saying so.
+void working(const std::string& title, std::vector<std::string> names) {
+    static std::atomic<bool> done;
+    done = false;
+    auto p = ui::page(title);
+    ui::paragraph(p.body, "This can take a few minutes. Keep the device on.");
+    std::thread([names] {
+        // First, what says iOS is installed: one cut short must not look like a working iOS.
+        if (std::find(names.begin(), names.end(), "root") != names.end()) {
+            unlink((gDir + "/root/sbin/launchd").c_str());
+        }
+        for (const auto& name : names) empty(name);
+        sync();
+        done = true;
+    }).detach();
+    show([] {
+        if (!done) return;
+        gFirstRun = !installed();
+        home();
+    });
+}
+
+void storageScreen() {
+    auto p = ui::page("Storage", "Recovery", [] { menuScreen(); });
+    // Adding up iOS's half a million files takes a while: in a thread, filled in as it comes.
+    struct Sizes {
+        std::atomic<long long> downloads{-1}, caches{-1}, ios{-1};
+    };
+    auto sizes = std::make_shared<Sizes>();
+    std::thread([sizes, dir = gDir] {
+        sizes->downloads = bytesUnder(dir + "/firmware") + bytesUnder(dir + "/root.new");
+        sizes->caches = bytesUnder(dir + "/gpu/.cache") + bytesUnder(dir + "/tmp");
+        sizes->ios = bytesUnder(dir + "/root") + bytesUnder(dir + "/disks");
+    }).detach();
+
+    lv_obj_t* first = ui::card(p.body);
+    lv_obj_t* downloads = ui::row(first, "Delete Downloads", "…", [] {
+        ui::confirm("Delete Downloads?",
+                    "Firmware downloaded so far, and an unfinished install, are removed.",
+                    "Delete", [] { working("Deleting…", {"firmware", "root.new"}); });
+    });
+    lv_obj_t* caches = ui::row(first, "Clear Caches", "…", [] {
+        if (iosInTheWay()) return;
+        ui::confirm("Clear Caches?",
+                    "Compiled shaders and logs are removed. The next start of iOS is slower.",
+                    "Clear", [] { working("Clearing…", {"gpu/.cache", "tmp"}); });
+    });
+    lv_obj_t* second = ui::card(p.body);
+    lv_obj_t* ios = ui::row(second, "Erase iOS", "…", [] {
+        if (iosInTheWay()) return;
+        ui::confirm("Erase iOS?",
+                    "iOS and everything in it (apps, photos, accounts, settings) is removed. "
+                    "This cannot be undone.",
+                    "Erase", [] {
+                        ui::confirm("Are You Sure?", "All of iOS's data will be lost.",
+                                    "Erase iOS", [] {
+                                        working("Erasing…", {"root", "disks", "root.new", "tmp",
+                                                             "gpu/.cache"});
+                                    });
+                    });
+    }, ui::kRed);
+    show([sizes, downloads, caches, ios] {
+        auto fill = [](lv_obj_t* row, long long n) {
+            if (n >= 0) lv_label_set_text(lv_obj_get_child(row, 0), gigabytes(n).c_str());
+        };
+        fill(downloads, sizes->downloads);
+        fill(caches, sizes->caches);
+        fill(ios, sizes->ios);
+    });
+}
+
+void reinstall(const std::string& question) {
+    if (iosInTheWay()) return;
+    ui::confirm(question, "This erases all of iOS's apps and data. The firmware is downloaded "
+                          "again.",
+                "Erase and Install", [] { licenseScreen(); });
+}
+
+void updateScreen() {
+    auto p = ui::page("Software Update", "Recovery", [] { menuScreen(); });
+    const idroid::Firmware f = idroid::installedFirmware(gDir);
+    lv_obj_t* c = ui::card(p.body);
+    ui::row(c, "Installed", f.version.empty() ? "Unknown" : f.version + " (" + f.build + ")");
+    ui::row(c, "Available", std::string(kVersion) + " (" + kBuild + ")");
+    if (f.build == kBuild) {
+        ui::paragraph(p.body, "iOS is up to date. Newer versions come with a newer iDroid.");
+    } else {
+        ui::paragraph(p.body,
+                      "Updating installs the new version from scratch: apps and data are not "
+                      "kept.");
+        ui::button(p.footer, "Update", [] { reinstall("Update iOS?"); });
+    }
+    show(nullptr);
+}
+
+void powerScreen() {
+    auto p = ui::page("Power", "Recovery", [] { menuScreen(); });
+    auto ask = [](lv_obj_t* card, const char* name, const char* what, const char* message) {
+        ui::row(card, name, "", [name, what, message] {
+            ui::confirm(std::string(name) + "?", message, name, [what] { power(what); });
+        }, ui::kBlue);
+    };
+    lv_obj_t* first = ui::card(p.body);
+    ask(first, "Restart", "reboot", "The device starts again.");
+    ask(first, "Power Off", "shutdown", "The device turns off.");
+    lv_obj_t* second = ui::card(p.body);
+    ask(second, "Restart to Bootloader", "reboot,bootloader",
+        "The device waits in its bootloader, for a computer.");
+    ask(second, "Restart to Android Recovery", "reboot,recovery",
+        "The device starts the recovery it came with.");
+    show(nullptr);
+}
+
+void menuScreen() {
+    auto p = ui::page("iDroid Recovery");
+    lv_obj_t* first = ui::card(p.body);
+    lv_obj_t* wifi = ui::row(first, "Wi-Fi", LV_SYMBOL_RIGHT, [] { wifiScreen(); }, ui::kText,
+                             " ");
+    lv_obj_t* second = ui::card(p.body);
+    if (installed()) {
+        const idroid::Firmware f = idroid::installedFirmware(gDir);
+        ui::row(second, "Software Update", LV_SYMBOL_RIGHT, [] { updateScreen(); }, ui::kText,
+                f.build == kBuild ? "iOS " + f.version : "iOS " + std::string(kVersion) +
+                                                                 " is available");
+        ui::row(second, "Reinstall iOS", LV_SYMBOL_RIGHT, [] { reinstall("Reinstall iOS?"); });
+    } else {
+        ui::row(second, "Install iOS", LV_SYMBOL_RIGHT, [] { licenseScreen(); });
+    }
+    lv_obj_t* third = ui::card(p.body);
+    ui::row(third, "Storage", LV_SYMBOL_RIGHT, [] { storageScreen(); });
+    ui::row(third, "Check This Phone", LV_SYMBOL_RIGHT, [] { checkScreen(); });
+    ui::row(third, "Power", LV_SYMBOL_RIGHT, [] { powerScreen(); });
+    if (installed() && !blocked(idroid::phoneChecks(gDir))) {
+        ui::button(p.footer, "Start iOS", [] { gQuit = true; });
+    }
+    show([wifi] {
+        const WifiStatus s = idroid::wifiStatus();
+        lv_obj_t* l = lv_obj_get_child(wifi, -1);  // the detail, made last
+        lv_label_set_text(l, s.state == "online" ? (s.ssid + ", " + s.address).c_str()
+                                                 : "Not connected");
+    });
+}
+
+// ---- the splash ----
+
+// What every boot shows, over the boot animation: how to get to the menu, and a moment for it.
+bool recoveryAsked() {
+    lv_obj_t* s = lv_screen_active();
+    lv_obj_set_style_bg_color(s, lv_color_black(), 0);
+    lv_obj_center(ui::label(s, "iDroid", ui::fonts().largeTitle, 0xFFFFFF));
+    lv_obj_align(ui::label(s, "Press Volume Down for Recovery", ui::fonts().footnote,
+                           ui::kSecondary),
+                 LV_ALIGN_BOTTOM_MID, 0, -ui::pt(48));
+    lv_refr_now(nullptr);
+    const uint32_t start = lv_tick_get();
+    while (lv_tick_elaps(start) < 4000) {
+        gInput.poll(50);
+        if (gInput.held(KEY_VOLUMEDOWN) || gInput.everPressed(KEY_VOLUMEDOWN)) return true;
+    }
+    return false;
+}
+
+// ---- LVGL on the host ----
+
+uint32_t millis() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000u + t.tv_nsec / 1000000;
+}
+
+void flush(lv_display_t* d, const lv_area_t*, uint8_t* pixels) {
+    if (lv_display_flush_is_last(d)) {
+        gDisplay.present(reinterpret_cast<const uint32_t*>(pixels), gDisplay.width());
+    }
+    lv_display_flush_ready(d);
+}
+
+void readTouch(lv_indev_t*, lv_indev_data_t* data) {
+    static bool owed = false;  // a tap shorter than a read: pressed now, released next
+    bool down = gInput.touching();
+    if (gInput.takeTap() && !down && !owed) {
+        down = owed = true;
+    } else {
+        owed = false;
+    }
+    data->point.x = gInput.touchX();
+    data->point.y = gInput.touchY();
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    bool forced = false;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--dir") && i + 1 < argc) gDir = argv[++i];
+        else if (!strcmp(argv[i], "--bin") && i + 1 < argc) gBin = argv[++i];
+        else if (!strcmp(argv[i], "--fonts") && i + 1 < argc) gFonts = argv[++i];
+        else if (!strcmp(argv[i], "--show")) forced = true;
+    }
+    signal(SIGPIPE, SIG_IGN);
+    // For testing from adb: setprop idroid.recovery.show 1.
+    forced |= GetProperty("idroid.recovery.show", "") == "1";
+    gFirstRun = !installed();
+    // Opened first, so that a press while the screen is coming up counts.
+    gInput.open(1, 1);
+    if (!gDisplay.open("iDroidRecovery", 0x40000001)) return 1;
+
+    lv_init();
+    lv_tick_set_cb(millis);
+    lv_display_t* d = lv_display_create(gDisplay.width(), gDisplay.height());
+    const size_t size = static_cast<size_t>(gDisplay.width()) * gDisplay.height() * 4;
+    void* pixels = aligned_alloc(64, (size + 63) & ~63);
+    lv_display_set_buffers(d, pixels, nullptr, size, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(d, flush);
+    lv_indev_t* touch = lv_indev_create();
+    lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(touch, readTouch);
+    if (!ui::init(gDisplay.width(), gDisplay.height(), gFonts.c_str())) return 1;
+    // iOS is not started on a phone that would not run it.
+    const bool unfit = !gFirstRun && blocked(idroid::phoneChecks(gDir));
+    if (!gFirstRun && !forced && !unfit && !recoveryAsked()) {
+        gDisplay.close();
+        return 0;
+    }
+    // The setup or the menu it is: the boot animation under it is only work now.
+    SetProperty("service.bootanim.exit", "1");
+    lv_obj_clean(lv_screen_active());
+    gInput.open(gDisplay.width(), gDisplay.height());
+    // A finger wobbles more on a dense screen than LVGL's few pixels.
+    lv_indev_set_scroll_limit(touch, ui::pt(8));
+    if (unfit) checkScreen();
+    else home();
+
+    uint32_t refreshed = millis();
+    while (!gQuit) {
+        const uint32_t wait = lv_timer_handler();
+        gInput.poll(wait > 15 ? 15 : static_cast<int>(wait));
+        gSetup.poll();
+        if (millis() - refreshed >= 500) {
+            refreshed = millis();
+            // A copy: it may show another screen, and so another refresh.
+            auto f = gRefresh;
+            if (f) f();
+        }
+    }
+    gSetup.stop();
+    gDisplay.close();
+    return 0;
+}

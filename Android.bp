@@ -47,3 +47,36 @@ cc_prebuilt_library_shared {
     defaults: ["idroid_prebuilt"],
     srcs: ["prebuilt/libreims_vgpu_compile.so"],
 }
+
+// iDroid's firmware preparation (tools/fwprep) and its files for iOS's side, out of the same
+// release APK as the binaries above (recovery/guest-files.sh).
+cc_prebuilt_binary {
+    name: "fwprep",
+    defaults: ["idroid_prebuilt"],
+    srcs: ["prebuilt/libfwprep.so"],
+    relative_install_path: "idroid",
+}
+
+// Built from recovery/setup (recovery/setup/build.sh): the firmware's download and install.
+cc_prebuilt_binary {
+    name: "idroid-setup",
+    defaults: ["idroid_prebuilt"],
+    srcs: ["prebuilt/idroid-setup"],
+    relative_install_path: "idroid",
+}
+
+prebuilt_etc {
+    name: "idroid-guest.tar",
+    src: "prebuilt/guest.tar",
+    filename: "guest.tar",
+    sub_dir: "idroid",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "idroid-notices.txt",
+    src: "prebuilt/NOTICES.iDroid.txt",
+    filename: "NOTICES.txt",
+    sub_dir: "idroid",
+    system_ext_specific: true,
+}

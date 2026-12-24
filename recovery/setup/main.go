@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// idroid-setup downloads iOS from Apple's servers and prepares it, for idroid-recovery, which
+// reads what it prints:
+//
+//	need BYTES            free storage the installation needs, then
+//	download DONE TOTAL   bytes of the firmware that are here
+//	retry SECONDS REASON  the network failed; trying again after that long
+//	verify NAME
+//	step NAME             fwprep's steps, and its
+//	progress N TOTAL
+//	error MESSAGE         final
+//	done                  the root is in place
+//
+// The download and its files are a port of iDroid's FirmwareDownload.java: of the IPSW (a
+// zip archive) only the members iDroid uses, by byte ranges, in chunks of 32 MiB, going on
+// from where an interrupted run stopped.
+package main
+
+import (
+	"archive/zip"
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// The iPhone 14's firmware, as iDroid v0.12.0 (Device.java) has it. Its fwprep reads these.
+const (
+	ipswURL = "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/" +
+		"iPhone14,7_27.2.1_24B156_Restore.ipsw"
+	ipswSize      = 11435790353
+	model         = "iPhone14,7"
+	storageNeeded = 50_000_000_000
+	connections   = 4
+)
+
+var members = []struct {
+	name string
+	size uint64 // in the archive
+}{
+	// The smallest first: what is wrong with the archive shows in seconds.
+	{"Firmware/all_flash/DeviceTree.d27ap.im4p", 51588},
+	{"141-08824-252.dmg", 8965061},
+	{"141-09773-235.dmg.aea", 2415919104},
+	{"141-10327-223.dmg.aea", 8388608000},
+}
+
+var out = bufio.NewWriter(os.Stdout)
+
+func say(format string, args ...any) {
+	fmt.Fprintf(out, format+"\n", args...)
+	out.Flush()
+}
+
+func main() {
+	dir := flag.String("dir", "/data/idroid", "where the firmware and the root go")
+	bin := flag.String("bin", "/system_ext/bin/idroid", "where fwprep and ikernel are")
+	downloadOnly := flag.Bool("download-only", false, "do not install")
+	// For testing: another place to get the same archive from. Its size is checked, and each
+	// member against the archive's own CRC, so the server is trusted: never set in a build.
+	url := flag.String("url", ipswURL, "where the firmware archive is")
+	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	if err := run(ctx, *url, *dir, *bin, *downloadOnly); err != nil {
+		if ctx.Err() == nil {
+			say("error %v", err)
+		}
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, url, dir, bin string, downloadOnly bool) error {
+	firmware := filepath.Join(dir, "firmware")
+	if err := os.MkdirAll(firmware, 0o700); err != nil {
+		return err
+	}
+	// One at a time: two would write the same files.
+	lock, err := os.OpenFile(filepath.Join(dir, "setup.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("another setup is running")
+	}
+
+	var total, have int64
+	for _, m := range members {
+		total += int64(m.size)
+		have += present(firmware, m.name, int64(m.size))
+	}
+	free, err := freeSpace(dir)
+	if err != nil {
+		return err
+	}
+	// An interrupted install's files are removed before it starts over.
+	if free+have < storageNeeded && !downloadOnly {
+		os.RemoveAll(filepath.Join(dir, "root.new"))
+		if free, err = freeSpace(dir); err != nil {
+			return err
+		}
+		if free+have < storageNeeded {
+			say("need %d", storageNeeded-have-free)
+			return fmt.Errorf("not enough free storage: %.0f GB more are needed",
+				float64(storageNeeded-have-free)/1e9)
+		}
+	}
+
+	d := &downloader{url: url, size: ipswSize, total: total, client: &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DisableCompression:    true,
+			ResponseHeaderTimeout: 30 * time.Second,
+			TLSHandshakeTimeout:   20 * time.Second,
+			MaxIdleConnsPerHost:   connections,
+		},
+	}}
+	if err := d.download(ctx, firmware); err != nil {
+		return err
+	}
+	if downloadOnly {
+		say("done")
+		return nil
+	}
+	return install(ctx, dir, bin, firmware)
+}
+
+func freeSpace(dir string) (int64, error) {
+	var s syscall.Statfs_t
+	if err := syscall.Statfs(dir, &s); err != nil {
+		return 0, err
+	}
+	return int64(s.Bavail) * int64(s.Bsize), nil
+}
+
+// install runs fwprep into root.new, which becomes root once it is all there.
+func install(ctx context.Context, dir, bin, firmware string) error {
+	staging, root := filepath.Join(dir, "root.new"), filepath.Join(dir, "root")
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.MkdirAll(tmp, 0o770); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(bin, "fwprep"), "install", "-firmware", firmware,
+		"-root", staging, "-ikernel", filepath.Join(bin, "ikernel"), "-device", model)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "HOME="+dir, "TMPDIR="+tmp)
+	log, err := os.Create(filepath.Join(tmp, "fwprep.log"))
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	cmd.Stderr = log
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	var failure string
+	finished := false
+	lines := bufio.NewScanner(pipe)
+	for lines.Scan() {
+		line := lines.Text()
+		switch {
+		case line == "step done":
+			finished = true
+		case len(line) > 6 && line[:6] == "error ":
+			failure = line[6:]
+		default:
+			say("%s", line)
+		}
+	}
+	if err := cmd.Wait(); err != nil || !finished {
+		os.RemoveAll(staging)
+		if failure != "" {
+			return fmt.Errorf("%s", failure)
+		}
+		return fmt.Errorf("fwprep failed: %v", err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		return err
+	}
+	if err := os.Rename(staging, root); err != nil {
+		return err
+	}
+	os.RemoveAll(firmware)
+	syscall.Sync()
+	say("done")
+	return nil
+}
+
+func local(dir, member string) string { return filepath.Join(dir, path.Base(member)) }
+
+// present is how many bytes of a member are on the storage.
+func present(dir, member string, size int64) int64 {
+	if _, err := os.Stat(local(dir, member)); err == nil {
+		return size
+	}
+	var n int64
+	for _, got := range readChunks(local(dir, member), size) {
+		n += got
+	}
+	return n
+}
+
+// plan finds the members in the archive by its central directory.
+func (d *downloader) plan(ctx context.Context) (map[string]*zip.File, error) {
+	z, err := zip.NewReader(&rangeReader{ctx: ctx, d: d, cache: map[int64][]byte{}}, d.size)
+	if err != nil {
+		return nil, fmt.Errorf("reading the archive: %w", err)
+	}
+	byName := map[string]*zip.File{}
+	for _, f := range z.File {
+		byName[f.Name] = f
+	}
+	for _, m := range members {
+		f := byName[m.name]
+		if f == nil || f.CompressedSize64 != m.size || (f.Method != zip.Store && f.Method != zip.Deflate) {
+			return nil, permanent("the archive on Apple's server is not the expected one (%s)", m.name)
+		}
+	}
+	return byName, nil
+}
+
+// rangeReader reads the archive for archive/zip, in cached blocks: it asks for little at a
+// time.
+type rangeReader struct {
+	ctx   context.Context
+	d     *downloader
+	cache map[int64][]byte
+}
+
+const block = 256 << 10
+
+func (r *rangeReader) ReadAt(p []byte, off int64) (int, error) {
+	n := 0
+	for n < len(p) && off < r.d.size {
+		at := off / block * block
+		b := r.cache[at]
+		if b == nil {
+			end := min(at+block, r.d.size)
+			body, err := r.d.open(r.ctx, at, end)
+			if err != nil {
+				return n, err
+			}
+			b = make([]byte, end-at)
+			_, err = io.ReadFull(body, b)
+			body.Close()
+			if err != nil {
+				return n, err
+			}
+			r.cache[at] = b
+		}
+		c := copy(p[n:], b[off-at:])
+		n, off = n+c, off+int64(c)
+	}
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}

@@ -1,0 +1,52 @@
+// The UI's two helpers: the Wi-Fi daemon and the firmware setup program.
+#pragma once
+
+#include <sys/types.h>
+
+#include <string>
+#include <vector>
+
+namespace idroid {
+
+struct Network {
+    std::string ssid, security;
+    int dbm = 0;
+    bool saved = false;
+};
+
+struct WifiStatus {
+    std::string state = "off", ssid, address;
+};
+
+void wifiScan();
+std::vector<Network> wifiList();
+WifiStatus wifiStatus();
+bool wifiConnect(const std::string& ssid, const std::string& security, const std::string& pass);
+void wifiForget(const std::string& ssid);
+
+// idroid-setup, run as iDroid's user, and what it has said so far.
+class Setup {
+public:
+    ~Setup() { stop(); }
+    void start(const std::string& dir, const std::string& bin);
+    void stop();  // the download goes on from here next time
+    void poll();
+
+    bool running() const { return mPid > 0; }
+    bool done = false;
+    bool installing = false;
+    std::string error, retry, step;
+    long long have = 0, total = 0;
+    long long stepDone = 0, stepTotal = 0;
+    double speed = 0;  // bytes a second
+
+private:
+    void line(const std::string& l);
+    pid_t mPid = -1;
+    int mFd = -1;
+    std::string mBuffer;
+    long long mSampleBytes = 0;
+    double mSampleTime = 0;
+};
+
+}  // namespace idroid
