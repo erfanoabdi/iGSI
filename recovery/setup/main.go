@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -95,6 +96,11 @@ func run(ctx context.Context, url, dir, bin string, downloadOnly bool) error {
 		return fmt.Errorf("another setup is running")
 	}
 
+	// The root an earlier install replaced, if it was cut short before removing it.
+	if err := os.RemoveAll(filepath.Join(dir, "root.old")); err != nil {
+		return err
+	}
+
 	var total, have int64
 	for _, m := range members {
 		total += int64(m.size)
@@ -148,12 +154,20 @@ func freeSpace(dir string) (int64, error) {
 func install(ctx context.Context, dir, bin, firmware string) error {
 	staging, root := filepath.Join(dir, "root.new"), filepath.Join(dir, "root")
 	tmp := filepath.Join(dir, "tmp")
+	// What a killed run left: fwprep is to start from nothing.
+	if err := os.RemoveAll(staging); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(tmp, 0o770); err != nil {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(bin, "fwprep"), "install", "-firmware", firmware,
 		"-root", staging, "-ikernel", filepath.Join(bin, "ikernel"), "-device", model)
 	cmd.Dir = dir
+	// Not to go on writing with the lock released, should this process be killed. The signal
+	// follows the thread that started it, which is therefore kept.
+	runtime.LockOSThread()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	cmd.Env = append(os.Environ(), "HOME="+dir, "TMPDIR="+tmp)
 	log, err := os.Create(filepath.Join(tmp, "fwprep.log"))
 	if err != nil {
@@ -189,12 +203,18 @@ func install(ctx context.Context, dir, bin, firmware string) error {
 		}
 		return fmt.Errorf("fwprep failed: %v", err)
 	}
-	if err := os.RemoveAll(root); err != nil {
+	// Renames, not a removal first: a removal cut short would leave half an iOS, which looks
+	// installed. The new root is on the storage before it takes the old one's place.
+	syscall.Sync()
+	old := filepath.Join(dir, "root.old")
+	if err := os.Rename(root, old); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err := os.Rename(staging, root); err != nil {
 		return err
 	}
+	syscall.Sync()
+	os.RemoveAll(old)
 	os.RemoveAll(firmware)
 	syscall.Sync()
 	say("done")

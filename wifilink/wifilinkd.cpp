@@ -110,7 +110,11 @@ std::string ask(const std::string& request) {
     unique_fd fd = connectTo(a, offsetof(sockaddr_un, sun_path) + 1 + strlen(idroid::kSocket));
     std::string reply;
     const std::string line = request + "\n";
-    if (fd.ok() && android::base::WriteFully(fd, line.data(), line.size())) {
+    // Anyone may take the name while idroid-wifi is not up.
+    ucred peer{};
+    socklen_t size = sizeof(peer);
+    if (fd.ok() && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == 0 &&
+        android::base::WriteFully(fd, line.data(), line.size())) {
         android::base::ReadFdToString(fd, &reply);
     }
     return reply;

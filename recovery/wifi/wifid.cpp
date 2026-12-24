@@ -75,6 +75,7 @@ std::string gState = "off", gSsid, gAddress;
 std::atomic<int> gAttempt{0};  // a new CONNECT or a lost link ends the DHCP of the last
 std::atomic<bool> gLinked{false};  // the supplicant says so again and again
 std::atomic<bool> gJoinedByRequest{false};
+std::atomic<bool> gReady{false};  // gIface is settled and the supplicant has it
 
 void setState(const std::string& state) {
     std::lock_guard<std::mutex> l(gLock);
@@ -285,7 +286,8 @@ void publish(const std::string& v4, const std::string& dns) {
 void lockPublication() {
     const std::string path = kGuestDir + "/network-dns.lock"s;
     static int fd = -1;  // held for as long as this process lives
-    fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    // Not through a link: the directory is iDroid's user's, and the file is given to it.
+    fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
     struct flock lock {};
     lock.l_type = F_WRLCK;
     lock.l_whence = SEEK_SET;
@@ -425,6 +427,12 @@ bool syncClock() {
     return answered;
 }
 
+// Before the next try for an address, unless another attempt takes over.
+void retryLater(int attempt) {
+    setState("failed");
+    for (int i = 0; i < 15 && attempt == gAttempt; i++) sleep(1);
+}
+
 // Gets an address and keeps its lease, until another attempt takes over.
 void configure(int attempt) {
     static std::mutex one;
@@ -442,14 +450,16 @@ void configure(int attempt) {
         ifc_close();
         if (attempt != gAttempt) return;
         if (r != 0 && got == 0) {
-            setState("failed");
-            return;
+            // Nobody is there to ask again. do_dhcp has taken any old address away.
+            netDown();
+            retryLater(attempt);
+            continue;
         }
         uint32_t address, gateway, prefix, dns1, dns2, server, lease;
         get_dhcp_info(&address, &gateway, &prefix, &dns1, &dns2, &server, &lease);
         if (!netUp(address, gateway, prefix, dns1, dns2)) {
-            setState("failed");
-            return;
+            retryLater(attempt);
+            continue;
         }
         {
             std::lock_guard<std::mutex> g(gLock);
@@ -642,6 +652,8 @@ bool connectTo(const std::string& ssid, const std::string& sec, const std::strin
 
 std::string handle(const std::string& request) {
     auto f = Split(request, "\t");
+    // Until then gIface is being written by the thread that brings the radio up.
+    if (!gReady && f[0] != "STATUS") return "FAIL\n";
     if (f[0] == "SCAN") {
         command("SCAN");
         return "OK\n";
@@ -702,6 +714,7 @@ int main() {
             ALOGE("wpa_supplicant did not take %s", gIface.c_str());
             exit(1);
         }
+        gReady = true;
         monitor();
     }).detach();
 

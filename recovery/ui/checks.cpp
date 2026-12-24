@@ -44,9 +44,10 @@ bool kernelAtLeast(const std::string& release, int major, int minor) {
 long long firmwareBytes(const std::string& dir) {
     long long total = 0;
     std::error_code e;
-    for (const auto& f : std::filesystem::directory_iterator(dir + "/firmware", e)) {
+    for (std::filesystem::directory_iterator i(dir + "/firmware", e), end; !e && i != end;
+         i.increment(e)) {
         struct stat st;
-        if (stat(f.path().c_str(), &st) == 0) total += st.st_blocks * 512LL;
+        if (stat(i->path().c_str(), &st) == 0) total += st.st_blocks * 512LL;
     }
     return total;
 }
@@ -139,9 +140,13 @@ std::vector<Check> phoneChecks(const std::string& dir) {
         char text[64];
         snprintf(text, sizeof(text), "%.0f GB free", space.available / 1e9);
         const bool installed = access((dir + "/root/sbin/launchd").c_str(), F_OK) == 0;
-        const bool enough =
-                installed || static_cast<long long>(space.available) + firmwareBytes(dir) >=
-                                     kStorageNeeded;
+        // An unfinished install takes room that idroid-setup frees, and it checks again:
+        // adding up its files here would take too long.
+        const bool leftover = access((dir + "/root.new").c_str(), F_OK) == 0 ||
+                              access((dir + "/root.old").c_str(), F_OK) == 0;
+        const bool enough = installed || leftover ||
+                            static_cast<long long>(space.available) + firmwareBytes(dir) >=
+                                    kStorageNeeded;
         checks.push_back({"Storage", enough ? text : std::string(text) + ", 50 GB needed",
                           enough ? Level::kOk : Level::kFail});
     }
@@ -155,7 +160,7 @@ Check gpuCheck(const std::string& dir, const std::string& bin) {
                       log = work + "/gpu-probe.log",
                       socket = "@idroid.gpu-probe." + std::to_string(getpid());
     mkdir(work.c_str(), 0770);
-    chown(work.c_str(), kIdroidUid, kIdroidUid);
+    lchown(work.c_str(), kIdroidUid, kIdroidUid);  // we are root: a link is not followed
     unlink(log.c_str());
     const pid_t pid = fork();
     if (pid == 0) {

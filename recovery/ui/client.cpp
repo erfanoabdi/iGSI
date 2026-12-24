@@ -39,7 +39,11 @@ std::string ask(const std::string& request) {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     std::string reply;
     const std::string line = request + "\n";
+    // The name is anyone's to take while idroid-wifi is not up, and passwords go over it.
+    ucred peer{};
+    socklen_t size = sizeof(peer);
     if (connect(fd, reinterpret_cast<sockaddr*>(&a), len) == 0 &&
+        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == 0 &&
         android::base::WriteFully(fd, line.data(), line.size())) {
         android::base::ReadFdToString(fd, &reply);
     }
@@ -159,7 +163,7 @@ void Setup::poll() {
         }
     }
     if (n == 0) {
-        waitpid(mPid, nullptr, 0);
+        if (mPid > 0) waitpid(mPid, nullptr, 0);  // -1, a failed fork, would wait for any child
         mPid = -1;
         close(mFd);
         mFd = -1;

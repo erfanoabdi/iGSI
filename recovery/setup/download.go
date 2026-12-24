@@ -35,6 +35,8 @@ type downloader struct {
 
 	etagLock sync.Mutex
 	etag     string
+
+	mismatches int // members whose checksum came out wrong, this run
 }
 
 // An error that trying again would not mend.
@@ -322,9 +324,17 @@ func (d *downloader) fetch(ctx context.Context, dir string, f *zip.File) error {
 		os.Remove(part)
 		os.Remove(list)
 		os.Remove(part + ".inflated")
+		// Not for ever: each time is gigabytes of somebody's connection.
+		if d.mismatches++; d.mismatches > 2 {
+			return permanent("%s: wrong checksum again, the server or the storage is at fault", f.Name)
+		}
 		return fmt.Errorf("%s: wrong checksum, downloading it again", f.Name)
 	}
 	if inflated != nil {
+		// A file under its own name is never checked again: its bytes go first.
+		if err := inflated.Sync(); err != nil {
+			return err
+		}
 		if err := os.Rename(part+".inflated", whole); err != nil {
 			return err
 		}

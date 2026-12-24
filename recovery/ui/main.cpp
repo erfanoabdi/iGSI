@@ -447,12 +447,29 @@ long long bytesUnder(const std::string& path) {
     return total;
 }
 
+// Whether a part of gDir/name is a link: /data/idroid is iDroid's user's to write, and we
+// are root, so a link there must not lead a removal elsewhere.
+bool throughLink(const std::string& name) {
+    for (size_t at = 0; at != std::string::npos;) {
+        at = name.find('/', at + 1);
+        const std::string part = gDir + "/" + name.substr(0, at);
+        struct stat st;
+        if (lstat(part.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+            ALOGW("%s is a link: left alone", part.c_str());
+            return true;
+        }
+    }
+    return false;
+}
+
 // Empties gDir/name; the directory stays, with its owner. Links are removed, not followed.
 void empty(const std::string& name) {
+    if (throughLink(name)) return;
     std::error_code e;
     std::vector<std::filesystem::path> entries;
-    for (const auto& f : std::filesystem::directory_iterator(gDir + "/" + name, e)) {
-        entries.push_back(f.path());
+    for (std::filesystem::directory_iterator i(gDir + "/" + name, e), end; !e && i != end;
+         i.increment(e)) {
+        entries.push_back(i->path());
     }
     for (const auto& path : entries) {
         std::filesystem::remove_all(path, e);
@@ -468,7 +485,8 @@ void working(const std::string& title, std::vector<std::string> names) {
     ui::paragraph(p.body, "This can take a few minutes. Keep the device on.");
     std::thread([names] {
         // First, what says iOS is installed: one cut short must not look like a working iOS.
-        if (std::find(names.begin(), names.end(), "root") != names.end()) {
+        if (std::find(names.begin(), names.end(), "root") != names.end() &&
+            !throughLink("root/sbin")) {
             unlink((gDir + "/root/sbin/launchd").c_str());
         }
         for (const auto& name : names) empty(name);
@@ -490,7 +508,8 @@ void storageScreen() {
     };
     auto sizes = std::make_shared<Sizes>();
     std::thread([sizes, dir = gDir] {
-        sizes->downloads = bytesUnder(dir + "/firmware") + bytesUnder(dir + "/root.new");
+        sizes->downloads = bytesUnder(dir + "/firmware") + bytesUnder(dir + "/root.new") +
+                           bytesUnder(dir + "/root.old");
         sizes->caches = bytesUnder(dir + "/gpu/.cache") + bytesUnder(dir + "/tmp");
         sizes->ios = bytesUnder(dir + "/root") + bytesUnder(dir + "/disks");
     }).detach();
@@ -499,7 +518,8 @@ void storageScreen() {
     lv_obj_t* downloads = ui::row(first, "Delete Downloads", "…", [] {
         ui::confirm("Delete Downloads?",
                     "Firmware downloaded so far, and an unfinished install, are removed.",
-                    "Delete", [] { working("Deleting…", {"firmware", "root.new"}); });
+                    "Delete",
+                    [] { working("Deleting…", {"firmware", "root.new", "root.old"}); });
     });
     lv_obj_t* caches = ui::row(first, "Clear Caches", "…", [] {
         if (iosInTheWay()) return;
@@ -516,8 +536,8 @@ void storageScreen() {
                     "Erase", [] {
                         ui::confirm("Are You Sure?", "All of iOS's data will be lost.",
                                     "Erase iOS", [] {
-                                        working("Erasing…", {"root", "disks", "root.new", "tmp",
-                                                             "gpu/.cache"});
+                                        working("Erasing…", {"root", "disks", "root.new",
+                                                             "root.old", "tmp", "gpu/.cache"});
                                     });
                     });
     }, ui::kRed);

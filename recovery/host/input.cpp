@@ -116,6 +116,12 @@ void Input::poll(int timeoutMs) {
     for (int i = 0; i < mCount; i++) fds[i] = {mDevices[i].fd, POLLIN, 0};
     if (::poll(fds, mCount, timeoutMs) <= 0) return;
     for (int i = 0; i < mCount; i++) {
+        if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            // The device has gone: left open, poll would return at once for ever.
+            ::close(mDevices[i].fd);
+            mDevices[i].fd = -1;
+            continue;
+        }
         if (!(fds[i].revents & POLLIN)) continue;
         input_event ev[64];
         ssize_t n;
