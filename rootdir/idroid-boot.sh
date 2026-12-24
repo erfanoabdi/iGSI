@@ -24,7 +24,15 @@ while [ ! -e $D/root/sbin/launchd ]; do sleep 5; done
 # iOS's side, their launch daemons, the IOKit registry and the time zone.
 prepare() {
     toybox tar -xf /system_ext/etc/idroid/guest.tar -C $D/root
-    $B/fwprep job -root $D/root -island-fill no -lockscreen yes
+    $B/fwprep job -root $D/root -island-fill no
+    # The power key locks iOS only with its lock screen on. job turns it off (SBDontLockEver)
+    # and the release's has no flag to keep it, so where that is all the file says, say false,
+    # which job leaves as it is.
+    p="$D/root/private/var/Managed Preferences/mobile/com.apple.springboard.plist"
+    if [ "$(toybox stat -c %s "$p")" = 62 ] && grep -q SBDontLockEver "$p"; then
+        printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<plist version="1.0"><dict><key>SBDontLockEver</key><false/></dict></plist>' >"$p"
+    fi
     $B/fwprep registry -root $D/root
     zone=$(getprop persist.sys.timezone)
     if [ -n "$zone" ] && [ -f $D/root/usr/share/zoneinfo.default/$zone ]; then
@@ -35,7 +43,11 @@ prepare() {
 case $1 in
 gpu)
     cd $D/gpu
-    exec $B/gpuhost --mode $mode @idroid.gpu >$LOG/gpu.log 2>&1
+    # --display: frames go to idroid-display as the GPU drew them, with no copy.
+    # --no-frame-hint: Android's performance hints are system_server's, which does not run
+    # here, and gpuhost would wait for them forever in its first swap.
+    exec $B/gpuhost --no-frame-hint --mode $mode --display /system_ext/bin/idroid-display-relay \
+        @idroid.gpu >$LOG/gpu.log 2>&1
     ;;
 kernel)
     prepare >$LOG/prepare.log 2>&1
