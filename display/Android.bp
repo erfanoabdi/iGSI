@@ -7,6 +7,7 @@ cc_binary {
     name: "igsi-display",
     system_ext_specific: true,
     compile_multilib: "64",
+    defaults: ["latest_android_media_audio_common_types_cpp_shared"],
     srcs: [
         "backlight.cpp",
         "host.cpp",
@@ -19,7 +20,9 @@ cc_binary {
         "-Wno-unused-parameter",
     ],
     shared_libs: [
+        "audioclient-types-aidl-cpp",
         "libandroid",
+        "libaudioclient",
         "libbinder",
         "libbinder_ndk",
         "libcutils",

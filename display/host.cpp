@@ -9,7 +9,7 @@
 //
 // The sensors iOS asks for go the same way (sensors/), as do external keyboards, mice,
 // trackpads, pens and controllers, and a Mac's cursor comes back (input/).
-// An external screen mirrors the phone's (extdisplay/).
+// An external screen mirrors the phone's, and takes its sound (extdisplay/).
 //
 //   igsi-display [--socket PATH] [--z N]
 //   igsi-display --print-mode      the iOS display mode for this screen
@@ -177,11 +177,23 @@ void setLowPower(bool low) {
     ALOGI("panel %s", low ? "in low power" : "on");
 }
 
-// igsi-ambient (ambient/guest) keeps a file there while iOS shows its Always-On display.
-// As an iPhone does, the panel goes into its low-power mode under it.
-void watchAlwaysOn() {
+// iOS's interface orientation, as igsi-ambient writes it; 0 where it has not.
+int readOrientation(const char* path) {
+    char c = '0';
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return 0;
+    if (read(fd, &c, 1) != 1) c = '0';
+    close(fd);
+    return c >= '1' && c <= '4' ? c - '0' : 0;
+}
+
+// What igsi-ambient (ambient/guest) says of iOS, in files. It keeps one there while iOS shows
+// its Always-On display: as on an iPhone, the panel goes into its low-power mode under it.
+// Another holds the interface's orientation, which an external screen is turned by.
+void watchGuest() {
     constexpr char kDir[] = "/data/igsi/root/private/var/idroid";
     constexpr char kFile[] = "/data/igsi/root/private/var/idroid/always-on";
+    constexpr char kOrientation[] = "/data/igsi/root/private/var/idroid/orientation";
     for (;; sleep(5)) {
         const int fd = inotify_init1(IN_CLOEXEC);
         // iOS makes the directory in its first boot.
@@ -190,6 +202,7 @@ void watchAlwaysOn() {
             alignas(inotify_event) char events[4096];
             do {
                 setLowPower(access(kFile, F_OK) == 0);
+                igsi::extdisplay::orientation(readOrientation(kOrientation));
             } while (access(kDir, F_OK) == 0 && read(fd, events, sizeof events) > 0);
         }
         if (fd >= 0) close(fd);
@@ -809,6 +822,6 @@ int main(int argc, char** argv) {
                        [] { return gPictureSize.load(); });
     igsi::extdisplay::start(gClient, gRoot);
     std::thread(panelLink, path).detach();
-    if (is("")) std::thread(watchAlwaysOn).detach();
+    if (is("")) std::thread(watchGuest).detach();
     inputLoop();
 }

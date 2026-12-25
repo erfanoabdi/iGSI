@@ -27,6 +27,13 @@ int main() {
     box("mac", place(1080, 1920, true, 1920, 1080), 0, 0, 1080, 1920);
     box("wide", place(1000, 500, false, 1000, 1000), 0, 250, 1000, 750);
     box("none", place(0, 0, false, 1920, 1080), 0, 0, 1920, 1080);
+    // An app iOS shows lying down fills the monitor's width, as from an iPhone.
+    box("landscape", place(1170, 2532, true, 1920, 1080), 96, 0, 983, 1920);
+    if (quarterTurns(false, 0) != 0 || quarterTurns(false, 1) != 0 || quarterTurns(false, 2) != 2 ||
+        quarterTurns(false, 3) != 3 || quarterTurns(false, 4) != 1 || quarterTurns(true, 0) != 3) {
+        printf("turns\n");
+        failures++;
+    }
     panel("1080p", macPanel(1920, 1080), 1920, 1080, 320);
     panel("4k", macPanel(3840, 2160), 2560, 1440, 640);
     panel("small", macPanel(800, 480), 1920, 1080, 142);
