@@ -57,7 +57,11 @@ file it refuses the version `21-prox`.
 ## bluetooth-hci.patch: a real Bluetooth controller
 
 `ikernel --bluetooth-hci PATH` passes iOS's HCI traffic to the phone's controller. The patch's
-head says how. Without the option nothing changes. Untested on a device.
+head says how. Without the option nothing changes. On the test phone its relay started the
+controller and scanned, driven by a test program; not run under iOS.
+
+It belongs together with `igsi-bluetooth`, whose first message it waits for: with an older one
+iOS gets a controller that finds nothing.
 
 ## trackpad-pointer.patch: a connected trackpad's pointer
 

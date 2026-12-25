@@ -4,13 +4,38 @@ Instead of the Android panel's high-level link (--bluetooth-socket), the socket 
 carries H4 packets, one a message, to a real controller, so iOS's bluetoothd does discovery,
 pairing and profiles itself. The virtual controller still answers for identity, the command
 set and Apple's vendor commands. The other end is igsi-bluetooth (bluetooth/).
+It says when the controller runs; where that does not start, bluetoothd gets the virtual
+controller alone, which finds nothing: without one it is restarted forever and Settings hangs.
 Against b0020f9.
 
 diff --git a/kernel/bluetooth.cpp b/kernel/bluetooth.cpp
-index 8a53b84..e62e89c 100644
+index 8a53b841..8f4ef997 100644
 --- a/kernel/bluetooth.cpp
 +++ b/kernel/bluetooth.cpp
-@@ -793,12 +793,151 @@ struct Central {
+@@ -14,6 +14,7 @@
+ #include <unistd.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cerrno>
+ #include <chrono>
+ #include <cstdint>
+@@ -276,10 +277,13 @@ struct Controller {
+ 
+ // Separate connections for power, each scan, Classic pairing and GATT.
+ // A closing peer ends a scan. Android never sends HCI commands.
++// With --bluetooth-hci the socket is the radio's, never a panel's: a controller without one
++// (no_radio) runs with nothing in reach.
++std::atomic<bool> no_radio{false};
+ int connect_panel(char notice = 0, const uint8_t* target = nullptr) {
+   sockaddr_un addr{};
+   addr.sun_family = AF_UNIX;
+-  if (!socket_path || strlen(socket_path) >= sizeof addr.sun_path) return -1;
++  if (no_radio || !socket_path || strlen(socket_path) >= sizeof addr.sun_path) return -1;
+   strcpy(addr.sun_path, socket_path);
+   int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+   if (fd < 0) return -1;
+@@ -793,12 +797,185 @@ struct Central {
    }
  };
  
@@ -53,7 +78,11 @@ index 8a53b84..e62e89c 100644
 +    return true;
 +  }
 +
-+  bool command(const uint8_t* packet) {
++  // The features given to bluetoothd have no multi-slot or EDR packets, on which music needs
++  // to go: allow them all. The controller uses those that both ends have.
++  static unsigned packet_types(unsigned types) { return (types | 0xcc18) & ~0x3306u; }
++
++  bool command(uint8_t* packet) {
 +    const unsigned op = packet[1] | packet[2] << 8, n = packet[3];
 +    const uint8_t* p = packet + 4;
 +    uint8_t event[258]{};
@@ -74,7 +103,15 @@ index 8a53b84..e62e89c 100644
 +      connect_alias = true;
 +      return to_radio(0x200d, legacy, sizeof legacy);
 +    }
-+    if ((op >= 0x1001 && op <= 0x1004) || op == 0x2003 || op == 0x201c || op >> 10 == 0x3f) {
++    // Create Connection and Change Connection Packet Type
++    if (int at = op == 0x0405 && n == 13 ? 10 : op == 0x040f && n == 4 ? 6 : 0) {
++      unsigned types = packet_types(packet[at] | packet[at + 1] << 8);
++      packet[at] = types;
++      packet[at + 1] = types >> 8;
++      return to_radio(packet, 4 + n);
++    }
++    // 0x0c5b, Write Default Erroneous Data Reporting: gone from newer controllers.
++    if ((op >= 0x1001 && op <= 0x1004) || op == 0x0c5b || op == 0x2003 || op == 0x201c || op >> 10 == 0x3f) {
 +      unsigned size = state.command(op, p, n, event);
 +      // Encryption for LE links, which the virtual controller has none of.
 +      if (op == 0x1002 && !event[6]) {
@@ -143,6 +180,24 @@ index 8a53b84..e62e89c 100644
 +  }
 +};
 +
++// The radio's end sends an empty H4 type once its controller runs, and closes if it does not
++// start. A connection is tried again for a while: the other end may be starting too.
++int connect_radio() {
++  const auto start = Clock::now();
++  int radio;
++  while ((radio = connect_panel()) < 0) {
++    if (Clock::now() - start > std::chrono::seconds(2)) return -1;
++    usleep(100000);
++  }
++  pollfd p{radio, POLLIN, 0};
++  int r;
++  do { r = poll(&p, 1, 6000); } while (r < 0 && errno == EINTR);
++  uint8_t type;
++  if (r == 1 && recv(radio, &type, 1, MSG_TRUNC) == 1 && !type) return radio;
++  close(radio);
++  return -1;
++}
++
  struct Transport { int commands, events; };
  
  void* serve(void* opaque) {
@@ -150,20 +205,24 @@ index 8a53b84..e62e89c 100644
    const auto [commands, events] = *transport;
    delete transport;
 +  if (hci_passthrough) {
-+    int radio = connect_panel();
++    no_radio = false;
++    int radio = connect_radio();
 +    if (radio >= 0) {
 +      Relay{commands, events, radio}.run();
 +      close(radio);
++      close(commands);
++      close(events);
++      return nullptr;
 +    }
-+    close(commands);
-+    close(events);
-+    return nullptr;
++    // Without a controller bluetoothd would exit and be started again forever, and Settings,
++    // waiting for it, be ended by iOS. It gets the virtual one, which finds nothing.
++    no_radio = true;
 +  }
    Controller state;
    // On 24B156 Settings off resets and closes the transport. A subsequent
    // power-on opens it afresh. Ordinary scan/filter changes must never bring
 diff --git a/kernel/bluetooth.h b/kernel/bluetooth.h
-index 117a502..a112bb2 100644
+index 117a5023..143be13c 100644
 --- a/kernel/bluetooth.h
 +++ b/kernel/bluetooth.h
 @@ -9,6 +9,9 @@ namespace idroid::bluetooth {
@@ -171,13 +230,13 @@ index 117a502..a112bb2 100644
  inline const char* socket_path = nullptr;
  inline std::atomic<bool> wireless_iap{false};
 +// --bluetooth-hci: the socket is a real controller, one H4 packet a message, instead of the
-+// panel's high-level link. bluetoothd then does discovery, pairing and profiles itself.
++// panel's high-level link. A first message of one zero byte says that the controller runs. bluetoothd then does discovery, pairing and profiles itself.
 +inline bool hci_passthrough = false;
  inline bool daemon(const char* path) { return !strcmp(path, "/usr/sbin/bluetoothd"); }
  bool supported(const char* machine, const char* build, const char* socket);
  
 diff --git a/kernel/main.cpp b/kernel/main.cpp
-index efc0033..a27bed3 100644
+index efc00331..a27bed35 100644
 --- a/kernel/main.cpp
 +++ b/kernel/main.cpp
 @@ -65,7 +65,7 @@ void usage() {
@@ -201,10 +260,10 @@ index efc0033..a27bed3 100644
      else if (!strcmp(argv[i], "--carplay-bluetooth")) bluetooth::wireless_iap = true;
      else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
 diff --git a/tests/host/bluetoothtest.cpp b/tests/host/bluetoothtest.cpp
-index b56dc30..a9a850b 100644
+index b56dc308..69316dd9 100644
 --- a/tests/host/bluetoothtest.cpp
 +++ b/tests/host/bluetoothtest.cpp
-@@ -48,6 +48,80 @@ static Bytes event(int fd) {
+@@ -48,6 +48,106 @@ static Bytes event(int fd) {
    return data;
  }
  
@@ -216,7 +275,7 @@ index b56dc30..a9a850b 100644
 +  assert(commands >= 0 && events >= 0);
 +  assert(ready(server));
 +  int radio = accept(server, nullptr, nullptr);
-+  assert(radio >= 0);
++  assert(radio >= 0 && send(radio, "", 1, 0) == 1);
 +  auto from_guest = [&] {
 +    Bytes b(2048);
 +    assert(ready(radio));
@@ -262,6 +321,16 @@ index b56dc30..a9a850b 100644
 +  from_radio({4, 0x0f, 4, 0, 1, 0x0d, 0x20});
 +  assert((event(events) == Bytes{4, 0x0f, 4, 0, 1, 0x43, 0x20}));
 +
++  // A command newer controllers lack is answered here.
++  send_bytes(commands, {1, 0x5b, 0x0c, 1, 0});
++  assert((event(events) == Bytes{4, 0x0e, 4, 1, 0x5b, 0x0c, 0}));
++
++  // Classic connections may use every packet type.
++  send_bytes(commands, {1, 0x05, 0x04, 13, 1, 2, 3, 4, 5, 6, 0x1e, 0x33, 1, 0, 0, 0, 1});
++  assert((from_guest() == Bytes{1, 0x05, 0x04, 13, 1, 2, 3, 4, 5, 6, 0x18, 0xcc, 1, 0, 0, 0, 1}));
++  send_bytes(commands, {1, 0x0f, 0x04, 4, 1, 0, 0x18, 0});
++  assert((from_guest() == Bytes{1, 0x0f, 0x04, 4, 1, 0, 0x18, 0xcc}));
++
 +  // ACL data both ways, longer than the panel's link carries. Vendor events stay out.
 +  Bytes acl{2, 1, 0, 0x90, 0x01};
 +  acl.resize(5 + 400, 0x5a);
@@ -279,13 +348,29 @@ index b56dc30..a9a850b 100644
 +  assert(recv(radio, &c, 1, 0) == 0);
 +  close(radio);
 +  close(events);
++
++  // A controller that does not start: the virtual one answers, and connects to nothing.
++  commands = open_endpoint(true, O_WRONLY);
++  events = open_endpoint(false, O_RDONLY);
++  assert(commands >= 0 && events >= 0 && ready(server));
++  close(accept(server, nullptr, nullptr));
++  send_bytes(commands, {1, 0x03, 0x0c, 0});
++  assert((event(events) == Bytes{4, 0x0e, 4, 1, 0x03, 0x0c, 0}));
++  send_bytes(commands, {1, 0x01, 0x0c, 8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f});
++  event(events);
++  send_bytes(commands, {1, 0x01, 0x04, 5, 0x33, 0x8b, 0x9e, 1, 0});
++  assert((event(events) == Bytes{4, 0x0f, 4, 0, 1, 1, 4}));
++  assert((event(events) == Bytes{4, 1, 1, 0}));
++  assert(!ready(server, 25));
++  close(commands);
++  close(events);
 +  hci_passthrough = false;
 +}
 +
  int main() {
    signal(SIGPIPE, SIG_IGN);
    assert(!socket_path && daemon("/usr/sbin/bluetoothd") && !daemon("/tmp/bluetoothd"));
-@@ -723,6 +797,7 @@ int main() {
+@@ -723,6 +823,7 @@ int main() {
    assert(!ready(rx, 25));
    close(rx);
    close(tx);

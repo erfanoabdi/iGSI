@@ -3,7 +3,9 @@
 // igsi-bluetooth: the phone's Bluetooth controller for iOS. ikernel (--bluetooth-hci,
 // patches/idroid) connects while iOS's bluetoothd has its transport open; every message on
 // that socket is one H4 packet, which goes to or comes from the Bluetooth HCI HAL (AIDL, else
-// HIDL 1.0). The host stack is iOS's own. The controller is powered only while connected.
+// HIDL 1.0). The first, one zero byte, tells it that the controller runs; where that does not
+// start the connection is closed, and ikernel gives bluetoothd a controller without a radio.
+// The host stack is iOS's own. The controller is powered only while connected.
 //
 //   igsi-bluetooth SOCKET
 //   igsi-bluetooth --check    whether the phone has such a HAL (exit status)
@@ -47,6 +49,11 @@ using android::hardware::Void;
 
 // H4 packet types.
 constexpr uint8_t kCommand = 1, kAcl = 2, kEvent = 4;
+
+// ikernel waits a second longer.
+constexpr std::chrono::seconds kStart(5);
+// How long a controller that did not start is left alone.
+constexpr std::chrono::seconds kRest(60);
 
 // What the HAL's callbacks, on binder threads, share with the main thread.
 std::mutex g_lock;
@@ -206,24 +213,28 @@ struct Hal {
     }
 };
 
-// One connection of ikernel's: the controller is on for as long as it lasts.
-void serve(Hal& hal, int client) {
+// One connection of ikernel's: the controller is on for as long as it lasts. False if it did
+// not start.
+bool serve(Hal& hal, int client) {
     {
         std::lock_guard<std::mutex> hold(g_lock);
-        g_client = client;
         g_status = -1;
         g_connections.clear();
     }
     bool ok = hal.initialize();
     if (ok) {
-        // The vendor loads the controller's firmware here. bluetoothd's commands wait in the
-        // socket meanwhile.
+        // The vendor loads the controller's firmware here.
         std::unique_lock<std::mutex> hold(g_lock);
-        ok = g_initialized.wait_for(hold, std::chrono::seconds(10), [] { return g_status >= 0; }) &&
+        ok = g_initialized.wait_for(hold, kStart, [] { return g_status >= 0; }) &&
              g_status == 1;
     }
     if (ok) {
         ALOGI("controller on");
+        send(client, "", 1, MSG_NOSIGNAL);
+        {
+            std::lock_guard<std::mutex> hold(g_lock);
+            g_client = client;
+        }
         // A type byte and the longest ACL packet ikernel passes on.
         uint8_t packet[1 + 4 + 2048];
         for (;;) {
@@ -249,6 +260,7 @@ void serve(Hal& hal, int client) {
         }
     } else {
         ALOGE("the controller did not start");
+        shutdown(client, SHUT_RDWR);  // before close(), which may take long
     }
     {
         // Not held over close(): the HAL may wait for a callback that is in deliver().
@@ -257,6 +269,7 @@ void serve(Hal& hal, int client) {
     }
     hal.close();
     ALOGI("controller off");
+    return ok;
 }
 
 // ikernel checks that the listener is its own user's.
@@ -297,6 +310,7 @@ int main(int argc, char** argv) {
         pause();  // nothing to do, and no reason to be started again and again
         return 0;
     }
+    std::chrono::steady_clock::time_point rest;
     for (;;) {
         android::base::unique_fd client(accept4(listener, nullptr, nullptr, SOCK_CLOEXEC));
         if (client < 0) continue;
@@ -306,6 +320,7 @@ int main(int argc, char** argv) {
             continue;
         timeval timeout = {5, 0};
         setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-        serve(hal, client);
+        if (std::chrono::steady_clock::now() < rest) continue;
+        if (!serve(hal, client)) rest = std::chrono::steady_clock::now() + kRest;
     }
 }
