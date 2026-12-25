@@ -82,20 +82,25 @@ phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Host tests pass (`p
 `acmtest`). Run on the Pixel test phone (AIDL; HIDL untested), 6-digit code: set from Settings,
 wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
 
-Not working yet:
-- iOS shows the full keyboard instead of the number pad. The kind is stored right
-  (`systembag.kb` OpaqueStuff: keyboardType 0, simpleType 1) and iOS asks usermanagerd for it,
-  which only answers from its user session. usermanagerd copies it there at start only on the
-  path for an encrypted data volume. We report no "Encrypted" property on the
-  AppleAPFSVolume, so (by the disassembly) it takes the "IS Encrypted FALSE" path. Seen on the
-  Pixel with a passcode saved: it makes no AKS calls, never opens `systembag.kb`, and
-  `usersession.kb` gets no `MKBUserSessionKeybagOpaqueData`. Reporting the volume as encrypted
-  would send usermanagerd into AKS identity setup, which we do not emulate.
-- Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up).
-  LocalAuthentication allows removal only when the biometrics-only policy fails as "not
-  enrolled" or "not available". Answering that policy with a biometry requirement (ACM type 3)
-  instead of the passcode one was tried on the device and changed nothing. coreauthd's error
-  is not known: we do not see its log.
+Turn Passcode Off works (Settings > Face ID & Passcode; on the Pixel: the passcode is gone,
+`aks.key` back to 32 bytes, no key record). LocalAuthentication allows removal only when the
+biometrics-only policy fails as "not enrolled" or "not available". With a passcode set we answer
+that policy with a biometry requirement (ACM type 3) whose data is the 221 bytes ACMLib expects
+(shorter: -16, which also reads as Face ID being set up), and coreauthd then reports -7, "No
+identities are enrolled". Before, the passcode requirement made it -1004 ("User interaction is
+required").
+
+## multiuser-config.patch: the passcode's number pad
+
+usermanagerd tells the kernel who is in the foreground (`host_set_multiuser_config_flags`), and
+libraries read that word back from the commpage (0x108). Unanswered, UserManagement's current uid
+is -1, usermanagerd refuses SpringBoard's request for the passcode's kind ("USESSION_SET_UID was
+set but no UserSessionID was given!") and iOS shows the full keyboard. Goes after
+`passcode.patch`.
+
+Seen on the Pixel (AIDL; HIDL untested): the 6-digit pad on the lock screen after a restart and
+after locking, and in Settings; unlocking with it; a code set while iOS runs gets the pad at once;
+Turn Passcode Off.
 
 ## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
 

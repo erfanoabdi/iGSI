@@ -1,0 +1,132 @@
+The kernel's "multiuser config" word, which usermanagerd sets at boot and UserManagement reads
+to learn the current user's uid. Unanswered, that uid is -1: SpringBoard's request for the
+passcode's kind is refused ("USESSION_SET_UID was set but no UserSessionID was given") and the
+lock screen shows the full keyboard instead of the number pad.
+
+diff --git a/kernel/commpage.cpp b/kernel/commpage.cpp
+index 8937977e..ad8cd051 100644
+--- a/kernel/commpage.cpp
++++ b/kernel/commpage.cpp
+@@ -15,6 +15,8 @@
+ #include <initializer_list>
+ 
+ #include "commpage.h"
++
++#include "proc.h"
+ #include "cpu_topo.h"
+ #include "log.h"
+ #include "signals.h"
+@@ -55,6 +57,12 @@ const uint64_t boot_counter = cntvct();
+ // CPU that ran the process has been in the host's kernel by then is a rule of thumb, not a proof:
+ // a kernel with full dynticks may leave a CPU alone that has one thread to run.
+ constexpr uint32_t kQuiescentCounter = 0x180;
++constexpr uint32_t kMultiuserConfig = 0x108;
++
++// The kernel's copy: each program has a commpage of its own.
++std::atomic<uint32_t>* multiuser_config() {
++  return static_cast<std::atomic<uint32_t>*>(proc::shared_slot("multiuser", sizeof(uint32_t)));
++}
+ 
+ // The read-write commpage as ikernel sees it: the guest's own mapping is read-only. The pace lies
+ // behind the page, so that a fork's two sides, which share the page until one of them runs a
+@@ -143,6 +151,11 @@ void quiescent_tick() {
+     quiescent::publish(counter, g_shared->pace, step, cntvct);
+ }
+ 
++void set_multiuser_config(uint32_t flags) {
++  if (auto* kept = multiuser_config()) kept->store(flags);
++  if (g_shared) __atomic_store_n(reinterpret_cast<uint32_t*>(g_shared->page + kMultiuserConfig), flags, __ATOMIC_RELEASE);
++}
++
+ void install() {
+   const int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-commpage", 1 /*MFD_CLOEXEC*/));
+   void* shared = fd >= 0 && ftruncate(fd, kSharedSize) == 0
+@@ -198,6 +211,7 @@ void install() {
+   const uint64_t wall_us = static_cast<uint64_t>(now.tv_sec) * 1000000 + now.tv_nsec / 1000;
+   put<uint64_t>(rw, 0x0A0, wall_us - absolute_time() / (kFrequency / 1000000));
+   put<uint8_t>(rw, 0x0C8, 0);                          // no approximate time
++  if (const auto* kept = multiuser_config()) put<uint32_t>(rw, kMultiuserConfig, kept->load());
+   mprotect(ro, vm::kPage, PROT_READ);
+   update_fast_time(!(log_on(Log::kTrap) || log_on(Log::kEnter) || log_on(Log::kCaller)) &&
+                    !probes_configured());
+diff --git a/kernel/commpage.h b/kernel/commpage.h
+index b26f5e07..90891641 100644
+--- a/kernel/commpage.h
++++ b/kernel/commpage.h
+@@ -36,6 +36,9 @@ uint64_t absolute_time();
+ // away to count, such as UINT64_MAX, waits until a signal ends it.
+ uint64_t wait_until(uint64_t deadline);
+ void update_fast_time(bool allow);
++// _COMM_PAGE_MULTIUSER_CONFIG, as host_set_multiuser_config_flags leaves it: kept for every
++// program started from now on, and written to this one's page.
++void set_multiuser_config(uint32_t flags);
+ // Moves the CPU quiescent counter on when its time has come. Called on guest traps (trap.cpp).
+ void quiescent_tick();
+ // CNTVCT_EL0 ticks per second. Validate CNTFRQ_EL0 against CLOCK_MONOTONIC_RAW before
+diff --git a/kernel/mig.cpp b/kernel/mig.cpp
+index 2e7530a1..b2606f65 100644
+--- a/kernel/mig.cpp
++++ b/kernel/mig.cpp
+@@ -18,6 +18,7 @@
+ #include <mutex>
+ #include <vector>
+ 
++#include "commpage.h"
+ #include "identity.h"
+ #include "log.h"
+ #include "maps_reader.h"
+@@ -1039,6 +1040,19 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
+       n = r.simple(KERN_SUCCESS, payload, 4 + got * 4);
+       return 0;
+     }
++    // What usermanagerd tells the kernel at boot: the user in the foreground (XNU keeps one
++    // word, and libsyscall reads it back from the commpage, not over MIG). Without it
++    // UserManagement takes the current uid to be -1, and SpringBoard cannot ask usermanagerd
++    // for the passcode's kind.
++    case gen::MIG_host_set_multiuser_config_flags: {
++      if ((kind != Kobj::kHost && kind != Kobj::kHostPriv) || proc::cred().euid != 0 || rq.data_size < 4) {
++        n = r.simple(KERN_INVALID_ARGUMENT);
++        return 0;
++      }
++      commpage::set_multiuser_config(arg<uint32_t>(rq, 0));
++      n = r.simple(KERN_SUCCESS);
++      return 0;
++    }
+     case gen::MIG_host_page_size: {
+       uint64_t ps = 16384;
+       n = r.simple(KERN_SUCCESS, &ps, 8);
+diff --git a/kernel/proc.cpp b/kernel/proc.cpp
+index b37b129e..1e988598 100644
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -773,7 +773,7 @@ int linux_signal_to_darwin(int sig) {
+ }
+ 
+ namespace {
+-const char* const kSlotNames[8] = {"personas", "audit", "loopback", "ptys", "necp-offers"};
++const char* const kSlotNames[8] = {"personas", "audit", "loopback", "ptys", "necp-offers", "multiuser"};
+ }
+ 
+ void* shared_slot(const char* name, size_t size) {
+@@ -854,6 +854,7 @@ void init_first(int32_t pid) {
+   shared_slot("loopback", sizeof(shm::Lock));
+   shared_slot("ptys", sizeof(uint32_t) * kMaxPtys);
+   shared_slot("necp-offers", 72 * 1024);
++  shared_slot("multiuser", sizeof(uint32_t));
+   Proc& p = g->procs[0];
+   p.used = true;
+   p.pid = pid;
+diff --git a/tests/host/commpagetest.cpp b/tests/host/commpagetest.cpp
+index bc1ac594..b3263280 100644
+--- a/tests/host/commpagetest.cpp
++++ b/tests/host/commpagetest.cpp
+@@ -48,6 +48,9 @@ bool probes_configured() { return false; }
+ namespace vm {
+ void mark(uint64_t, uint64_t, bool) {}
+ }  // namespace vm
++namespace proc {
++void* shared_slot(const char*, size_t) { return nullptr; }
++}  // namespace proc
+ }  // namespace idroid
+ 
+ using namespace idroid;

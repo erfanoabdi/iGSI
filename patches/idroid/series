@@ -6,4 +6,5 @@ location.patch
 passcode.patch
 gpu-compute-pipelines.patch
 video-decoder-open.patch
+multiuser-config.patch
 modem.patch
