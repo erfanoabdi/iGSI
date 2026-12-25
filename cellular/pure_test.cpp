@@ -32,8 +32,21 @@ int main() {
 
     assert(dataSlot({false, false}, 0) == -1 && dataSlot({true, false}, 0) == 0 &&
            dataSlot({false, true}, 0) == 1);
-    assert(dataSlot({true, true}, 0) == -1);  // whose bill is not for us to choose
+    assert(dataSlot({true, true}, 0) == 0);  // the first line, unless one is chosen
     assert(dataSlot({true, true}, 2) == 1 && dataSlot({true, false}, 2) == -1);
+
+    assert(words("").empty() && words("  ").empty());
+    assert(words(" 192.0.2.1  192.0.2.2 ") == std::vector<std::string>({"192.0.2.1", "192.0.2.2"}));
+    DataCall c;
+    assert(setAddresses(words("2001:db8::2/64 192.0.2.2/30"), words("fe80::1 0.0.0.0 192.0.2.1"),
+                        words("2001:db8::53 192.0.2.53 0.0.0.0"), &c));
+    assert(c.address == "192.0.2.2" && c.prefix == 30 && c.gateway == "192.0.2.1");
+    assert(c.dns == std::vector<std::string>({"192.0.2.53"}));
+    c = {};
+    assert(setAddresses({"192.0.2.2"}, {"192.0.2.1/32"}, {}, &c));
+    assert(c.prefix == 32 && c.gateway == "192.0.2.1" && c.dns.empty());
+    c = {};
+    assert(!setAddresses({"2001:db8::2/64"}, {}, {}, &c));
 
     char name[61];
     putCarrier(std::string(59, 'a') + "\xc3\xa9", name);

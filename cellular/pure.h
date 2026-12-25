@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <map>
@@ -78,16 +79,13 @@ inline uint8_t bars(int rat, const Signal& s) {
 }
 
 // The card for mobile data, -1 for none: the one chosen (persist.igsi.cellular.slot, 1 or 2),
-// else the only one there is. With two, which one is to pay is the user's to say.
+// else the first one there is.
 inline int dataSlot(const bool (&present)[kSims], int chosen) {
     if (chosen >= 1 && chosen <= kSims) return present[chosen - 1] ? chosen - 1 : -1;
-    int only = -1;
-    for (int i = 0; i < kSims; i++) {
-        if (!present[i]) continue;
-        if (only >= 0) return -1;
-        only = i;
-    }
-    return only;
+    // Where none is chosen, the first one there is, as an iPhone has a line for data from the start.
+    for (int i = 0; i < kSims; i++)
+        if (present[i]) return i;
+    return -1;
 }
 
 // The name in UTF-8 with a NUL after it, cut between characters where it is too long.
@@ -96,6 +94,51 @@ inline void putCarrier(const std::string& name, char (&out)[61]) {
     while (end < name.size() && end > 0 && (name[end] & 0xc0) == 0x80) end--;
     memset(out, 0, sizeof(out));
     memcpy(out, name.data(), end);
+}
+
+// ---- a data call ----
+
+struct DataCall {
+    int cid = -1;
+    std::string ifname, address, gateway;
+    int prefix = 32;
+    int mtu = 0;
+    std::vector<std::string> dns;
+};
+
+// HIDL's lists: one string, with spaces between.
+inline std::vector<std::string> words(const std::string& s) {
+    std::vector<std::string> out;
+    for (size_t from = 0; (from = s.find_first_not_of(' ', from)) != std::string::npos;) {
+        const size_t to = s.find(' ', from);
+        out.push_back(s.substr(from, to - from));
+        from = to;
+    }
+    return out;
+}
+
+// The IPv4 address ("A.B.C.D/N"), gateway and DNS servers of the HAL's lists. False: no address.
+inline bool setAddresses(const std::vector<std::string>& addresses,
+                         const std::vector<std::string>& gateways,
+                         const std::vector<std::string>& dnses, DataCall* out) {
+    auto v4 = [](const std::string& a) { return a.find(':') == std::string::npos; };
+    for (const auto& a : addresses) {
+        if (!v4(a)) continue;
+        const size_t slash = a.find('/');
+        out->address = a.substr(0, slash);
+        if (slash != std::string::npos) out->prefix = atoi(a.c_str() + slash + 1);
+        break;
+    }
+    for (const auto& g : gateways) {
+        if (v4(g) && g != "0.0.0.0") {
+            out->gateway = g.substr(0, g.find('/'));
+            break;
+        }
+    }
+    for (const auto& d : dnses) {
+        if (v4(d) && d != "0.0.0.0") out->dns.push_back(d);
+    }
+    return !out->address.empty();
 }
 
 // ---- APNs (/product/etc/apns-conf.xml) ----

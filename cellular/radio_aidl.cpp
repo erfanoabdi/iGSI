@@ -296,23 +296,9 @@ class AidlRadio : public Radio {
         c.cid = call->cid;
         c.ifname = call->ifname;
         c.mtu = call->mtuV4;
-        for (const auto& a : call->addresses) {
-            if (a.address.find(':') != std::string::npos) continue;
-            const size_t slash = a.address.find('/');
-            c.address = a.address.substr(0, slash);
-            if (slash != std::string::npos) c.prefix = atoi(a.address.c_str() + slash + 1);
-            break;
-        }
-        for (const auto& g : call->gateways) {
-            if (g.find(':') == std::string::npos && g != "0.0.0.0") {
-                c.gateway = g.substr(0, g.find('/'));
-                break;
-            }
-        }
-        for (const auto& d : call->dnses) {
-            if (d.find(':') == std::string::npos && d != "0.0.0.0") c.dns.push_back(d);
-        }
-        if (c.ifname.empty() || c.address.empty()) {
+        std::vector<std::string> addresses;
+        for (const auto& a : call->addresses) addresses.push_back(a.address);
+        if (!setAddresses(addresses, call->gateways, call->dnses, &c) || c.ifname.empty()) {
             ALOGW("data call without an IPv4 address (IPv6-only is not supported)");
             stopData(slot, c.cid);
             return false;

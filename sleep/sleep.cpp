@@ -7,7 +7,7 @@
 // Android, and if this dies autosuspend ends with it.
 //
 // The phone stays awake in Recovery (its downloads too); while iOS starts; while its screen is
-// on, and for a moment after; while a charger or a computer with adb is connected; while adb
+// on, and for a moment after; while a computer with adb is connected; while adb
 // over Wi-Fi is on; while sound plays or the microphone records; while the network is busy
 // (downloads, over Wi-Fi or mobile data); while an external screen is connected or the GNSS
 // receiver runs; and around iOS's alarms and timers (schedule.h, clockstore.h), for which the
@@ -16,7 +16,6 @@
 // ends with the daemon (bluetooth/).
 //
 //   igsi.sleep=0                   the same until the next boot
-//   persist.igsi.sleep.charging=1  suspend on a charger too
 //   persist.igsi.sleep.delay       seconds awake after the screen goes off (10)
 //   persist.igsi.sleep.net         KiB/s of traffic that counts as busy (64; 0: none does)
 
@@ -145,26 +144,6 @@ bool usbAdb() {
         if (e->d_name[0] == '.') continue;
         found |= android::base::Trim(readFile(std::string("/sys/class/udc/") + e->d_name +
                                               "/state")) == "configured";
-    }
-    closedir(dir);
-    return found;
-}
-
-// Charger chips report "online" whether or not one is plugged in under the type Unknown.
-bool charging() {
-    DIR* dir = opendir("/sys/class/power_supply");
-    if (!dir) return true;  // who knows
-    bool found = false;
-    while (dirent* e = readdir(dir)) {
-        if (e->d_name[0] == '.') continue;
-        const std::string p = std::string("/sys/class/power_supply/") + e->d_name + "/";
-        const std::string type = android::base::Trim(readFile(p + "type"));
-        if (!android::base::StartsWith(type, "USB") && type != "Mains" && type != "Wireless" &&
-            type != "Dock") {
-            continue;
-        }
-        const std::string online = android::base::Trim(readFile(p + "online"));
-        found |= !online.empty() && online != "0";
     }
     closedir(dir);
     return found;
@@ -492,8 +471,6 @@ int main() {
             why = "adb over Wi-Fi";
         } else if (usbAdb()) {
             why = "adb over USB";
-        } else if (GetProperty("persist.igsi.sleep.charging", "") != "1" && charging()) {
-            why = "charging";
         } else if (sound()) {
             why = "sound";
         } else if (GetProperty("igsi.location.running", "") == "1") {

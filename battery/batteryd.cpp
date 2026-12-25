@@ -23,6 +23,7 @@
 #include <android-base/properties.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
+#include <hwbinder/ProcessState.h>
 #include <batteryservice/BatteryService.h>
 #include <health-shim/shim.h>
 #include <healthd/BatteryMonitor.h>
@@ -43,6 +44,7 @@
 #include "idroid/kernel/battery.h"
 #include "protect.h"
 #include "relay.h"
+#include "watch.h"
 
 namespace {
 
@@ -103,6 +105,7 @@ const char* openSource(const char* only) {
         ABinderProcess_setThreadPoolMaxThreadCount(0);
         ABinderProcess_startThreadPool();
         android::hardware::configureRpcThreadpool(1, false /* callerWillJoin */);
+        android::hardware::ProcessState::self()->startThreadPool();  // or no callback arrives
         auto status = g_health->registerCallback(ndk::SharedRefBase::make<Changed>());
         if (!status.isOk()) ALOGW("no change callback: %s", status.getDescription().c_str());
     }
@@ -297,6 +300,10 @@ int main(int argc, char** argv) {
         Record record = {kMagic, {}};
         // A HAL that died: init starts us again, and we find the new one.
         if (!readReport(&record.report)) return 1;
+        // Read each time: this starts with ikernel, but another system may come next.
+        if (!print && android::base::GetProperty("persist.igsi.system", "") == "watch") {
+            igsi::onItsBattery(&record.report);
+        }
         if (!sent || memcmp(&record, &last, sizeof(record))) {
             const Report& r = record.report;
             if (print) {
