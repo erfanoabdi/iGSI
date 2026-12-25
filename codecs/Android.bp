@@ -20,6 +20,7 @@ cc_binary {
         "libhidlbase",
         "liblog",
         "libmediandk",
+        "libutils",
     ],
     init_rc: ["igsi-codecs.rc"],
 }
