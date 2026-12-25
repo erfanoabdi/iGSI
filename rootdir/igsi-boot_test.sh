@@ -65,6 +65,11 @@ stub "$t/system_ext/bin/igsi-gestalt" <<EOF
 echo "igsi-gestalt \$*" | sed "s|$t/data|/data/igsi|g" >>"$t/calls"
 EOF
 
+stub "$t/system_ext/bin/igsi-usdz" <<EOF
+#!/bin/sh
+echo "igsi-usdz \$#" >>"$t/calls"
+EOF
+
 # As the release (one iOS at the top) leaves it.
 data() {  # data DIR [WIDTH HEIGHT]
     mkdir -p "$1/root/sbin" "$1/root/usr/share/zoneinfo.default/Europe" "$1/root/private/etc" \
@@ -163,6 +168,7 @@ while read AOD STANDBY BUTTON want gestalt; do
     [ "$want" != none ] || want=
     run "" >/dev/null
     has "^igsi-gestalt /data/igsi/root/.*MobileGestalt.plist /data/igsi/gestalt.igsi${gestalt:+ $gestalt}$" "always-on $AOD, button $BUTTON"
+    has "^igsi-usdz $((BUTTON * 3 + 1))$" "the page's model, button $BUTTON"
     got=$(sed -n '/ProgramArguments/,$s/.*<string>\([a-z-]*\)<.string>$/\1/p' "$job" 2>/dev/null | tr '\n' ,)
     [ "$got" = "$want" ] || fail "always-on $AOD, standby $STANDBY: '$got'"
     [ -n "$want" ] || [ ! -e "$t/data/root/usr/libexec/igsi-ambient" ] || fail "igsi-ambient is left"

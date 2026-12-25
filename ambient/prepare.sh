@@ -37,5 +37,16 @@ gestalt)
     /system_ext/bin/igsi-gestalt \
         $root/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist \
         $2/gestalt.igsi $on
+    # The phone its page in Settings shows. An iPhone without the button lacks that model; made of
+    # the one its Camera app has (model/).
+    frameworks=$root/System/Library/PrivateFrameworks
+    model=$frameworks/ActionButtonSelector.framework/iPhone15_Pro_NaturalTitanium_v0006-D47-D48-D93-D94.usdz
+    case $on in
+    *action-button*)
+        /system_ext/bin/igsi-usdz $frameworks/CameraUI.framework/BuddyDeviceModel-alt.usdz \
+            /system_ext/etc/igsi/action-button.usda $model TonTpXiIYiwazjS.usdc
+        ;;
+    *) /system_ext/bin/igsi-usdz $model ;;
+    esac
     ;;
 esac
