@@ -1,0 +1,444 @@
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index e10850f7..683dbfd8 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -48,6 +48,7 @@
+ #include "home_cores.h"
+ #include "hostlink.h"
+ #include "iokit_package.h"
++#include "modem.h"
+ #include "iosurface.h"
+ #include "ipc.h"
+ #include "lock.h"
+@@ -753,6 +754,57 @@ void add_package_services() {
+   }
+ }
+ 
++void set_prop(Value& dict, const char* key, Value val);
++
++// The modem (modem.h): its services, under IOResources; its daemon answers them.
++void add_modem_services() {
++  // Where the firmware has a modem at all: fwprep keeps its node on an iPhone.
++  bool baseband = false;
++  for (const Node& n : g_nodes) baseband = baseband || ((n.planes & 2) && n.name == "baseband");
++  if (!baseband) return;
++  int parent = -1;
++  uint64_t top = 0;
++  for (size_t i = 0; i < g_nodes.size(); ++i) {
++    if (parent < 0 && g_nodes[i].cls == "IOResources") parent = static_cast<int>(i);
++    if (g_nodes[i].id > top) top = g_nodes[i].id;
++  }
++  if (parent < 0) return;
++  auto add = [&](const std::string& name, const char* cls, Value props) {
++    Node n;
++    n.name = name;
++    n.cls = cls;
++    n.chain = {cls, "IOService", "IORegistryEntry", "OSObject"};
++    n.id = ++top;
++    n.planes = 1;
++    n.props = std::move(props);
++    n.socket = modem::kSocket;
++    n.parent = parent;
++    g_nodes[parent].children.push_back(static_cast<int>(g_nodes.size()));
++    g_nodes.push_back(std::move(n));
++  };
++  auto dict = [](const char* cls) {
++    Value d;
++    d.t = Value::kDict;
++    Value v;
++    v.t = Value::kString;
++    v.s = cls;
++    set_prop(d, "IOClass", v);
++    set_prop(d, "IOProviderClass", v);
++    return d;
++  };
++  Value control = dict(modem::kControlClass);
++  add(modem::kControlClass, modem::kControlClass, control);
++  for (const char* channel : modem::kChannels) {
++    Value props = dict(modem::kInterfaceClass);
++    Value name;
++    name.t = Value::kString;
++    name.s = channel;
++    set_prop(props, "ABPInterfaceProtocol", name);
++    add(channel, modem::kInterfaceClass, props);
++  }
++  ILOG(kLoad, "IOKit: the modem's services");
++}
++
+ void add_virtual_services() {
+   int platform = -1;
+   uint64_t top = 0;
+@@ -1624,6 +1676,7 @@ void load() {
+     g_nodes[car.parent].children.push_back(g_car_touch.node);
+     g_nodes.push_back(std::move(car));
+   }
++  add_modem_services();
+   add_package_services();  // last: a class of the system's own is never a package's
+   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
+ }
+@@ -2296,6 +2349,7 @@ struct Connection {
+   uint64_t report_queue = 0;
+   uint32_t* fast_path = nullptr;  // a FastPath client's mapping: u32 size, then the latest event
+   int package_fd = -1;  // to the daemon of a package's service (iokit_package.h); -1: none, or lost
++  uint64_t async_notifier = 0;  // the modem's (modem.h): where its methods' completions go
+ };
+ ObjectList<Connection> g_conns;
+ // Serialize IOHIDResource calls in this process, including the Connection
+@@ -3357,6 +3411,7 @@ void reset_after_fork() {
+   // would send to a package's daemon would mix with the parent's.
+   for (std::mutex& m : g_package_locks) new (&m) std::mutex();
+   for (uint64_t i = 0; Connection* c = g_conns.at(i); ++i) close_package(*c);
++  modem::reset_after_fork();
+   new (&g_load_lock) Lock();
+   if (!g_loaded.load(std::memory_order_relaxed)) {  // another thread of the parent's was at it, perhaps
+     new (&g_nodes) std::vector<Node>();
+@@ -6201,6 +6256,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+         if (!g_nodes[conn->node].socket.empty()) {
+           std::lock_guard<std::mutex> hold(package_lock(rq.kobj_data));
+           close_package(*conn);  // which its daemon sees as the client's end
++          if (g_nodes[conn->node].socket == modem::kSocket) {
++            modem::cancel(rq.kobj_data);
++            if (conn->async_notifier) ipc::io_interest_cancel(conn->async_notifier);
++            conn->async_notifier = 0;
++          }
+         }
+       }
+       if (rq.id == 2828 || rq.id == 2821) {
+@@ -6251,7 +6311,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       if (!g_nodes[node].socket.empty()) {
+         // The daemon may refuse the client, and is asked before there is a connection.
+         int32_t result = 0;
+-        package_fd = iokit_package::open(g_nodes[node].socket.c_str(), g_nodes[node].cls,
++        const Node& of = g_nodes[node];
++        package_fd = iokit_package::open(of.socket.c_str(), of.socket == modem::kSocket ? of.cls + ":" + of.name : of.cls,
+                                          static_cast<uint32_t>(proc::self_pid()), type, &result);
+         if (package_fd < 0) {
+           ILOG(kMissing, "IOServiceOpen %s: its package's daemon answers %#x", g_nodes[node].cls.c_str(), result);
+@@ -6365,11 +6426,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+         return true;
+       }
+       bool async = rq.id == 2866;
++      uint64_t refs[8] = {};
+       if (async) {
+         // (wake_port, reference[*:8], ...): the completion would go to wake_port with
+         // the reference; nothing here completes later, so both are dropped.
+         uint32_t nref = rd.u32();
+-        for (uint32_t k = 0; k < nref && k < 8; ++k) rd.u64();
++        for (uint32_t k = 0; k < nref && k < 8; ++k) refs[k] = rd.u64();
+       }
+       uint32_t selector = rd.u32();
+       // GPU calls carry at most kScalars words on the link. Copy from the (possibly
+@@ -6474,6 +6536,21 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       std::vector<uint64_t> oscal(scalar_out);
+       if (!g_nodes[cn.node].socket.empty()) {
+         // A package's service: its daemon answers (iokit_package.h).
++        if (async && g_nodes[cn.node].socket == modem::kSocket) {
++          Connection* live = g_conns.at(rq.kobj_data);
++          if (!live || rq.nports < 1) { out.ret = kIOReturnBadArgument; return true; }
++          if (!live->async_notifier) live->async_notifier = ipc::io_interest_create(rq.ports[0], rq.kobj_data);
++          if (!live->async_notifier) { out.ret = kIOReturnBadArgument; return true; }
++          modem::Pending p;
++          p.connection = rq.kobj_data;
++          p.notifier = live->async_notifier;
++          memcpy(p.refs, refs, sizeof p.refs);
++          const Node& of = g_nodes[cn.node];
++          out.ret = modem::submit(of.cls + ":" + of.name, static_cast<uint32_t>(proc::self_pid()), selector,
++                                  scalars, inband, p);
++          if (!out.ret) method_reply(nullptr, 0, std::vector<uint64_t>());
++          return true;
++        }
+         if (async) { out.ret = kIOReturnUnsupported; return true; }
+         const bool ool = ool_addr && ool_out;
+         std::vector<uint8_t> so;
+diff --git a/kernel/ipc.cpp b/kernel/ipc.cpp
+index 3b84a056..ce5ad7a6 100644
+--- a/kernel/ipc.cpp
++++ b/kernel/ipc.cpp
+@@ -4284,6 +4284,22 @@ bool io_interest_notify(uint64_t key, uint32_t msg_id, const void* body, uint32_
+   return true;
+ }
+ 
++bool io_async_notify(uint64_t key, uint32_t msg_id, const void* body, uint32_t size) {
++  IpcHold h;
++  const uint32_t id = port_for_key(key);
++  if (!id) return false;
++  const uint32_t dest = port_for_key(g->ports[id].interest_wake);
++  if (!dest) return false;
++  Msg* m = shm::make<Msg>();
++  m->id = msg_id;
++  m->from_kernel = true;
++  m->dest_right = R_SEND;
++  m->init_body(size);
++  memcpy(m->body, body, size);
++  enqueue(dest, m);
++  return true;
++}
++
+ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_t* msg, uint32_t size,
+                      uint64_t reply_notifier) {
+   IpcHold h;
+diff --git a/kernel/ipc.h b/kernel/ipc.h
+index 871bf646..22eda845 100644
+--- a/kernel/ipc.h
++++ b/kernel/ipc.h
+@@ -258,6 +258,8 @@ uint64_t io_matching_create(uint32_t wake_port, uint32_t iterator);
+ void io_interest_cancel(uint64_t key);
+ bool io_interest_alive(uint64_t key);
+ bool io_interest_notify(uint64_t key, uint32_t msg_id, const void* body, uint32_t size);
++// Sends every one, unlike a notification, which is one wakeup: an asynchronous method's end.
++bool io_async_notify(uint64_t key, uint32_t msg_id, const void* body, uint32_t size);
+ 
+ // Receive readiness for kevent: does the port or port set have a message, and its size.
+ // A nonzero key binds a knote to the original port generation, checked under the IPC lock.
+diff --git a/kernel/modem.h b/kernel/modem.h
+new file mode 100644
+index 00000000..a575d217
+--- /dev/null
++++ b/kernel/modem.h
+@@ -0,0 +1,197 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The phone's modem (iGSI). iOS drives a Qualcomm baseband over PCIe through two IOKit user
++// clients, AppleBasebandPCIInterface (one service a channel: "qmux1" is QMI, "sahara" the
++// firmware loader, ...) and AppleBasebandPCIControl (libIOABP). Here an iPhone's registry has those services, and
++// the host daemon that listens on kSocket answers them: it is the modem. The protocol is a package service's (iokit_package.h), except that an open
++// names the service ("AppleBasebandPCIInterface:qmux1"), and that an asynchronous method is
++// one connection of its own, whose answer the daemon gives when the method completes.
++//
++// The buffers of a read and a write are the caller's memory, given as {address, length}: a
++// write's bytes are sent with it, and a read's answer is written where the caller said.
++// The answer's scalars are the completion's arguments.
++#pragma once
++#include <poll.h>
++#include <pthread.h>
++#include <sys/eventfd.h>
++#include <unistd.h>
++
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "iokit_package.h"
++#include "ipc.h"
++#include "log.h"
++#include "signals.h"
++#include "trap.h"
++#include "vm.h"
++
++namespace idroid::modem {
++
++inline constexpr char kSocket[] = "/private/var/idroid/modem.sock";
++inline constexpr char kInterfaceClass[] = "AppleBasebandPCIInterface";
++inline constexpr char kControlClass[] = "AppleBasebandPCIControl";
++// libPCITransport's names of the channels of a Qualcomm modem.
++inline constexpr const char* kChannels[] = {"pbl",   "sahara", "diag",     "refs", "qmux1", "qmux2",
++                                            "rom",   "boot",   "ari",      "trace", "at",   "dpl",
++                                            "mediactl", "vcom", "gnss",    "qdss", "virtual_timesync",
++                                            "boot_logger"};
++
++// Selectors of AppleBasebandPCIInterface that carry the caller's memory.
++inline constexpr uint32_t kWrite = 2, kRead = 3;
++
++struct Pending {
++  int fd = -1;  // the connection to the daemon that will answer
++  uint64_t connection = 0, buffer = 0;
++  uint32_t capacity = 0;
++  bool read = false;
++  uint64_t notifier = 0;
++  uint64_t refs[8] = {};
++};
++
++inline std::mutex g_lock;
++inline std::vector<Pending> g_pending;
++inline int g_wake = -1;
++
++// An IOAsyncCompletionContent message (kOSNotificationMessageID).
++inline void complete(const Pending& p, int32_t result, const std::vector<uint64_t>& args) {
++  struct __attribute__((packed)) {
++    uint32_t size, type;
++    uint64_t refs[8];
++    int32_t result;
++    uint64_t args[iokit_package::kMaxScalars];
++  } body = {};
++  const size_t n = args.size() * sizeof(uint64_t);
++  body.size = static_cast<uint32_t>(sizeof(int32_t) + n);
++  body.type = 150;  // kIOAsyncCompletionNotificationType
++  memcpy(body.refs, p.refs, sizeof body.refs);
++  body.result = result;
++  if (n) memcpy(body.args, args.data(), n);
++  ipc::io_async_notify(p.notifier, 53, &body, static_cast<uint32_t>(8 + sizeof body.refs + body.size));
++}
++
++// The daemon's answer to one pending method, or its end.
++inline void finish(const Pending& p) {
++  iokit_package::Answer a;
++  if (!iokit_package::recv_all(p.fd, &a, sizeof a) || a.magic != iokit_package::kMagic ||
++      a.scalars > iokit_package::kMaxScalars || a.bytes > p.capacity) {
++    complete(p, iokit_package::kNotAttached, {});
++    return;
++  }
++  std::vector<uint64_t> scalars(a.scalars);
++  std::vector<uint8_t> bytes(a.bytes);
++  if (!iokit_package::recv_all(p.fd, scalars.data(), 8 * size_t{a.scalars}) ||
++      !iokit_package::recv_all(p.fd, bytes.data(), bytes.size())) {
++    complete(p, iokit_package::kNotAttached, {});
++    return;
++  }
++  if (p.read && !bytes.empty() && !trap::copy_out(p.buffer, bytes.data(), bytes.size()))
++    a.result = static_cast<int32_t>(0xe00002c2);  // kIOReturnBadArgument
++  complete(p, a.result, scalars);
++}
++
++inline void* watch(void*) {
++  for (;;) {
++    std::vector<pollfd> fds{{g_wake, POLLIN, 0}};
++    {
++      std::lock_guard<std::mutex> hold(g_lock);
++      for (const Pending& p : g_pending) fds.push_back({p.fd, POLLIN, 0});
++    }
++    if (poll(fds.data(), fds.size(), -1) <= 0) continue;
++    if (fds[0].revents) {
++      uint64_t n;
++      (void)!read(g_wake, &n, sizeof n);
++      continue;  // the list changed, and with it maybe what the other descriptors are
++    }
++    std::lock_guard<std::mutex> hold(g_lock);
++    for (size_t i = 1; i < fds.size(); ++i) {
++      if (!fds[i].revents) continue;
++      for (size_t k = 0; k < g_pending.size(); ++k) {
++        if (g_pending[k].fd != fds[i].fd) continue;
++        finish(g_pending[k]);
++        close(g_pending[k].fd);
++        g_pending.erase(g_pending.begin() + k);
++        break;
++      }
++    }
++  }
++  return nullptr;
++}
++
++inline void wake() {
++  const uint64_t one = 1;
++  (void)!write(g_wake, &one, sizeof one);
++}
++
++// Sends an asynchronous method over a connection of its own and returns: the IOReturn of the
++// submission. `name` is what the daemon is told it is for.
++inline int32_t submit(const std::string& name, uint32_t pid, uint32_t selector,
++                      std::vector<uint64_t> scalars, std::string bytes, Pending p) {
++  std::lock_guard<std::mutex> hold(g_lock);
++  if (g_wake < 0) {
++    g_wake = eventfd(0, EFD_CLOEXEC);
++    pthread_t thread;
++    if (g_wake < 0 || create_host_thread(&thread, nullptr, watch, nullptr) != 0) {
++      logf("ikernel: no thread for the modem");
++      return iokit_package::kNotReady;
++    }
++    pthread_detach(thread);
++  }
++  int32_t result = 0;
++  p.fd = iokit_package::open(kSocket, name, pid, 0, &result);
++  if (p.fd < 0) return result;
++  if ((selector == kWrite || selector == kRead) && scalars.size() >= 2) {
++    const uint64_t address = scalars[0], length = scalars[1];
++    if (length > iokit_package::kMaxBytes || !vm::range_in_guest(address, length)) {
++      close(p.fd);
++      return static_cast<int32_t>(0xe00002c2);
++    }
++    if (selector == kRead) {
++      p.read = true;
++      p.buffer = address;
++      p.capacity = static_cast<uint32_t>(length);
++    } else {
++      bytes.resize(length);
++      if (!trap::copy_in(bytes.data(), address, length)) {
++        close(p.fd);
++        return static_cast<int32_t>(0xe00002c2);
++      }
++    }
++  }
++  const iokit_package::Header h = {iokit_package::kMagic, iokit_package::kMethod, pid, selector,
++                                   static_cast<uint32_t>(scalars.size()),
++                                   static_cast<uint32_t>(bytes.size()),
++                                   iokit_package::kMaxScalars, p.capacity};
++  if (scalars.size() > iokit_package::kMaxScalars || !iokit_package::send_all(p.fd, &h, sizeof h) ||
++      !iokit_package::send_all(p.fd, scalars.data(), 8 * scalars.size()) ||
++      !iokit_package::send_all(p.fd, bytes.data(), bytes.size())) {
++    close(p.fd);
++    return iokit_package::kNotAttached;
++  }
++  g_pending.push_back(p);
++  wake();
++  return 0;
++}
++
++// A client closed its connection: what it was waiting for will not come.
++inline void cancel(uint64_t connection) {
++  std::lock_guard<std::mutex> hold(g_lock);
++  std::erase_if(g_pending, [&](const Pending& p) {
++    if (p.connection != connection) return false;
++    close(p.fd);
++    return true;
++  });
++  if (g_wake >= 0) wake();
++}
++
++// A child has none of its parent's connections, nor the thread.
++inline void reset_after_fork() {
++  new (&g_lock) std::mutex();
++  for (const Pending& p : g_pending) close(p.fd);
++  new (&g_pending) std::vector<Pending>();
++  if (g_wake >= 0) close(g_wake);
++  g_wake = -1;
++}
++
++}  // namespace idroid::modem
+diff --git a/tools/fwprep/launchd.go b/tools/fwprep/launchd.go
+index 9446f9f8..879cbfc0 100644
+--- a/tools/fwprep/launchd.go
++++ b/tools/fwprep/launchd.go
+@@ -172,7 +172,6 @@ var launchdDisabledLabels = []string{
+ 	"com.apple.milod",
+ 
+ 	// Cellular / Telephony / FaceTime / iMessage / Voicemail.
+-	"com.apple.CommCenter",
+ 	"com.apple.CommCenterMobileHelper",
+ 	"com.apple.telephonyutilities.callservicesd",
+ 	"com.apple.callverificationd",
+@@ -385,6 +384,8 @@ var accountServiceLabels = []string{
+ //	lookup fails (#1627). iOS itself asks for one of its services soon after a boot, so it
+ //	runs from then on (about 30 MB of its own).
+ var launchdReenabledLabels = append([]string{
++	// iGSI's modem (kernel/modem.h) is what CommCenter drives on an iPhone.
++	"com.apple.CommCenter",
+ 	"com.apple.passd",
+ 	// GPUserExperienceProxy needs GamePolicy to complete gamecontrollerd's Home action.
+ 	"com.apple.gamepolicyd",
+@@ -736,6 +737,7 @@ var watchOwnLabels = map[string]bool{
+ // Disabled on a watch only. The raw accelerometer uses the HID path
+ // directly. It does not require locationd's device motion services.
+ var watchDisabledLabels = []string{
++	"com.apple.CommCenter", // no modem stands in on a watch
+ 	"com.apple.deviceconfigurationd",
+ 	"com.apple.DeviceConfigurationAgent",
+ 	"com.apple.accessoryd",
+diff --git a/tools/fwprep/registry.go b/tools/fwprep/registry.go
+index 61bbdbdb..aac02e48 100644
+--- a/tools/fwprep/registry.go
++++ b/tools/fwprep/registry.go
+@@ -602,10 +602,11 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
+ 	// never gets as far as serving its clients, and they wait for it forever. Without the
+ 	// node the job is not loaded and lookups of its services fail at once.
+ 	drop(tree, "wlan")
+-	// No modem either: without the baseband node launchd loads CommCenter's non-cellular
+-	// job and the telephony stack answers as on a Wi-Fi-only device, instead of waiting
+-	// for a baseband that never boots.
+-	drop(tree, "baseband")
++	// An iPhone keeps its modem (iGSI: cellular/modem answers for it, kernel/modem.h); on
++	// the others, without the baseband node launchd loads CommCenter's non-cellular job.
++	if !strings.HasPrefix(cstr(m), "iPhone") {
++		drop(tree, "baseband")
++	}
+ 	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
+ 	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
+ 	if tv {

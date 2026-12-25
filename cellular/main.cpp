@@ -31,6 +31,7 @@
 #include <algorithm>
 
 #include "../battery/relay.h"
+#include "modem/server.h"
 #include "net.h"
 #include "radio.h"
 
@@ -159,6 +160,7 @@ int main(int argc, char** argv) {
     sigaddset(&stop, SIGINT);
     sigprocmask(SIG_BLOCK, &stop, nullptr);
 
+    if (!print) igsi::modem::start();
     if (!print) netDown("");  // what a run that was killed left; before waiting for the HAL
     ABinderProcess_setThreadPoolMaxThreadCount(2);
     ABinderProcess_startThreadPool();

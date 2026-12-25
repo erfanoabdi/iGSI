@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The modem's socket, spoken as ikernel speaks it. Linux: server_test.py, with c++ about."""
+import pathlib
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+
+MAGIC, OPEN, METHOD = 0x534b4449, 1, 2
+here = pathlib.Path(__file__).resolve().parent
+tmp = pathlib.Path(tempfile.mkdtemp())
+(tmp / "log").mkdir()
+(tmp / "log/log.h").write_text("#include <stdio.h>\n" + "".join(
+    f'#define ALOG{k}(...) (fprintf(stderr, __VA_ARGS__), fputc(10, stderr))\n' for k in "IWE"))
+(tmp / "main.cpp").write_text('#include <unistd.h>\n#include "server.h"\n'
+                              "int main() { igsi::modem::start(); pause(); }\n")
+subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                "-pthread", f'-DIGSI_MODEM_ROOT="{tmp}"', f"-I{tmp}", f"-I{here}",
+                str(here / "server.cpp"), str(tmp / "main.cpp"), "-o", str(tmp / "modem")], check=True)
+daemon = subprocess.Popen([str(tmp / "modem")])
+
+
+def take(s, n):
+    data = b""
+    while len(data) < n:
+        got = s.recv(n - len(data))
+        assert got, "closed"
+        data += got
+    return data
+
+
+def send(s, kind, code, data=b"", scalars=(), wanted=0, capacity=0):
+    s.sendall(struct.pack("<8I", MAGIC, kind, 1, code, len(scalars), len(data), wanted, capacity)
+              + struct.pack(f"<{len(scalars)}Q", *scalars) + data)
+
+
+def answer(s):
+    magic, result, n, size = struct.unpack("<IiII", take(s, 16))
+    assert magic == MAGIC
+    return result, struct.unpack(f"<{n}Q", take(s, 8 * n)), take(s, size)
+
+
+def client(name):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(str(tmp / "idroid/modem.sock"))
+    send(s, OPEN, 0, name)
+    assert answer(s)[0] == 0
+    return s
+
+
+try:
+    for _ in range(100):
+        if (tmp / "idroid/modem.sock").exists():
+            break
+        time.sleep(0.05)
+    name = b"AppleBasebandPCIInterface:qmux1"
+    reader, writer = client(name), client(name)
+    # An asynchronous read of 4096 bytes waits.
+    send(reader, METHOD, 3, scalars=(0x1000, 4096), wanted=16, capacity=4096)
+    reader.settimeout(0.2)
+    try:
+        reader.recv(1)
+        raise AssertionError("an answer before anything was said")
+    except TimeoutError:
+        pass
+    reader.settimeout(5)
+    # The control service's sync, written by a call that waits.
+    sync = bytes([1, 0x0b, 0, 0, 0, 0, 0, 7, 0x27, 0, 0, 0])
+    send(writer, METHOD, 2, sync, scalars=(0, 0))
+    assert answer(writer) == (0, (), b"")
+    result, args, data = answer(reader)
+    assert result == 0 and args == (len(data),), (result, args)
+    assert data == bytes([1, 0x12, 0, 0x80, 0, 0, 1, 7, 0x27, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0]), data.hex()
+    # An abort ends the reads that wait.
+    reader = client(name)
+    send(reader, METHOD, 3, scalars=(0x1000, 4096), wanted=16, capacity=4096)
+    send(writer, METHOD, 6, scalars=(1,))
+    assert answer(writer)[0] == 0
+    assert answer(reader)[0] != 0
+    print("ok")
+finally:
+    daemon.kill()

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <assert.h>
+#include <stdio.h>
+
+#include "qmux.h"
+
+using namespace igsi::modem;
+
+int main() {
+    // CTL get client id for DMS, transaction 3.
+    const Bytes request{1, 0x0f, 0, 0, 0, 0, 0, 3, 0x22, 0, 4, 0, 1, 1, 0, 2};
+    Message m;
+    assert(parse(Bytes(request.begin(), request.begin() + 5), &m) == 0);
+    assert(parse(request, &m) == 16);
+    assert(m.service == kCtl && m.transaction == 3 && m.id == 0x22);
+    assert(find(m.tlvs, 1) == Bytes{2});
+    Control control;
+    const Bytes answer = frame(control.answer(m));
+    const Bytes want{1,    0x17, 0, 0x80, 0, 0, 1, 3, 0x22, 0, 12, 0,
+                     2,    4,    0, 0,    0, 0, 0,  // result
+                     1,    2,    0, 2,    1};
+    assert(answer == want);
+    // A service's request has a two-byte transaction.
+    const Bytes dms{1, 0x0c, 0, 0, kDms, 1, 0, 0x34, 0x12, 0x25, 0, 0, 0};
+    assert(parse(dms, &m) == 13);
+    assert(m.transaction == 0x1234 && m.id == 0x25 && m.tlvs.empty());
+    assert(parse(Bytes{2, 0, 0}, &m) == -1);
+    printf("ok\n");
+}

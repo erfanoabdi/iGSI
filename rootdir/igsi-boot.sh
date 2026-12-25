@@ -74,27 +74,10 @@ prepare() {
         toybox tar -xf $etc/guest.tar -C $H/root
         # The last boot's: iOS writes it anew once its Home Screen is up (igsi-haptics).
         rm -f $H/root/private/var/idroid/home-ready
-        # CommCenter has to run: without it SpringBoard reconnects every second, and each try
-        # restarts the idle timer, so the screen never dims or locks. fwprep disables the
-        # firmware's job, so it goes in as a package's job (-packages), under our own label.
-        jobs=$H/root/private/var/jb/Library/LaunchDaemons
-        mkdir -p $jobs
-        {
-            echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
-            echo '<key>Label</key><string>dev.igsi.commcenter</string>'
-            echo '<key>UserName</key><string>_wireless</string>'
-            echo '<key>POSIXSpawnType</key><string>Interactive</string>'
-            echo '<key>EnablePressuredExit</key><false/><key>EnableTransactions</key><true/>'
-            echo '<key>ProgramArguments</key><array><string>/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter</string></array>'
-            echo '<key>MachServices</key><dict>'
-            for s in com.apple.aps.CommCenter com.apple.basebandd.xpc com.apple.commcenter.ari.rt.xpc \
-                com.apple.commcenter.atcs.xpc com.apple.commcenter.coretelephony.xpc \
-                com.apple.commcenter.cupolicy.xpc com.apple.commcenter.mobile-helper-cbupdateservice \
-                com.apple.commcenter.oswatchdog com.apple.commcenter.tmk.xpc com.apple.commcenter.xpc; do
-                echo "<key>$s</key><true/>"
-            done
-            echo '</dict></dict></plist>'
-        } >$jobs/dev.igsi.commcenter.plist
+        # fwprep enables the firmware's CommCenter job on an iPhone: the modem it drives is
+        # cellular/modem's. The job iGSI added before, when there was none, goes.
+        mkdir -p $H/root/private/var/jb/Library/LaunchDaemons
+        rm -f $H/root/private/var/jb/Library/LaunchDaemons/dev.igsi.commcenter.plist
         # The SIM cards in the status bar, where turned on (cellular/).
         /system_ext/bin/igsi-cellular-prepare $H/root
         # StandBy and the Always-On display (ambient/).

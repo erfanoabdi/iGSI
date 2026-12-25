@@ -119,3 +119,13 @@ Upstream's decoder factory, code of `ikernel` that runs as the guest's, opened
 `open` refused it with `EFAULT`, the factory fell back to iOS's software decoder without a word,
 and `--avc-decoder` and `--hevc-decoder` did nothing. It now passes a copy on the guest's stack.
 Not in `prebuilt/` yet.
+
+## modem.patch: an iPhone's modem (stage 1)
+
+`fwprep` keeps the `baseband` node of an iPhone's DeviceTree and leaves CommCenter's job
+enabled; `ikernel` publishes `AppleBasebandPCIControl` and one `AppleBasebandPCIInterface` for
+each of libPCITransport's channels, and passes their user clients, asynchronous methods
+included, to `igsi-cellular`'s socket (`cellular/modem/`). `kernel/modem.h` has the protocol.
+The selectors and layouts were read from iOS 27.2's libIOABP and libPCITransport.
+
+Not run on a device. `ikernel` and `fwprep` belong together here.

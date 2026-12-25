@@ -10,3 +10,7 @@ service igsi-cellular /system_ext/bin/igsi-cellular
 
 on property:sys.boot_completed=1
     start igsi-cellular
+
+# The modem has to listen when iOS first looks for it.
+on property:init.svc.igsi-kernel=running
+    start igsi-cellular
