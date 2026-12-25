@@ -287,6 +287,7 @@ int main(int argc, char** argv) {
         if (!print && link < 0) {
             link = connectLink(path);
             if (link < 0) {
+                relay->receive(-1);  // or its queue fills with what is old by the time we send it
                 usleep(kRetryMs * 1000);
                 continue;
             }

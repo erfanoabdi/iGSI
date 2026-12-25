@@ -9,10 +9,14 @@
 //   persist.igsi.cellular=1          status (init.rc starts this; the radio is powered on)
 //   persist.igsi.cellular.data=1     mobile data too (HAL in AIDL)
 //   persist.igsi.cellular.roaming=1  ... while roaming too
-//   persist.igsi.cellular.slot=2     ... over the second SIM card (else the first that has service)
+//   persist.igsi.cellular.slot=2     ... over the second SIM card (needed where there are two)
 //   persist.igsi.cellular.apn=NAME   ... through this APN, not the one of /product/etc
 //
-//   igsi-cellular [--print]          --print: the status records to stdout instead of the link
+//   igsi-cellular --print            the status records to stdout instead, and never mobile data;
+//                                    with the service stopped: the HAL answers one client
+//
+// Mobile data is only for iOS: none while Recovery runs, whose downloads are large. It never
+// moves to the other card, and a PIN is never entered: a locked card has no service.
 //
 // Nothing that identifies a card or its user is logged or written down.
 
@@ -35,6 +39,7 @@
 using android::base::GetBoolProperty;
 using android::base::GetIntProperty;
 using android::base::GetProperty;
+using android::base::SetProperty;
 using namespace igsi::cellular;
 
 namespace {
@@ -49,12 +54,14 @@ time_t now() {
     return t.tv_sec;
 }
 
-bool apnFor(const std::string& plmn, Apn* out) {
+bool apnFor(Radio& radio, int slot, Apn* out) {
     const std::string name = GetProperty("persist.igsi.cellular.apn", "");
     if (!name.empty()) {
         *out = {name, "", "", 0, true};
         return true;
     }
+    const std::string plmn = radio.plmn(slot);
+    if (plmn.empty()) return false;
     for (const char* path : {"/product/etc/apns-conf.xml", "/system/etc/apns-conf.xml",
                              "/vendor/etc/apns-conf.xml"}) {
         std::string xml;
@@ -71,6 +78,11 @@ void send(int fd, const Record& r) {
     sendto(fd, &r, sizeof(r), MSG_NOSIGNAL | MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&a), len);
 }
 
+// The data call there is, "SLOT CID INTERFACE": for the next run, should this one be killed.
+constexpr char kCall[] = "igsi.cellular.call";
+
+bool enabled() { return GetBoolProperty("persist.igsi.cellular", false); }
+
 struct Data {
     bool up = false;
     int slot = 0;
@@ -81,22 +93,35 @@ struct Data {
     void stop(Radio& radio) {
         if (!up) return;
         ALOGI("mobile data off");
+        end(radio);
+        up = false;
+    }
+
+    void end(Radio& radio) {
         netDown(call.ifname);
         radio.stopData(slot, call.cid);
-        up = false;
+        SetProperty(kCall, "");
+    }
+
+    // Ends what an earlier run left connected.
+    void endLeftover(Radio& radio) {
+        char ifname[32] = "";
+        if (sscanf(GetProperty(kCall, "").c_str(), "%d %d %31s", &slot, &call.cid, ifname) != 3)
+            return;
+        call.ifname = ifname;
+        if (slot >= 0 && slot < radio.slots()) end(radio);
     }
 
     void step(Radio& radio, const SimState* sims) {
         const bool other = otherNetworkUp();
         if (other) otherSeen = now();
         const bool roamingToo = GetBoolProperty("persist.igsi.cellular.roaming", false);
-        int want = GetIntProperty("persist.igsi.cellular.slot", 0) - 1;
-        for (int i = 0; want < 0 && i < radio.slots(); i++) {
-            if (sims[i].present && sims[i].registered) want = i;
-        }
-        const bool wanted = GetBoolProperty("persist.igsi.cellular.data", false) &&
-                            radio.canData() && want >= 0 && want < radio.slots() &&
-                            sims[want].present && (!sims[want].roaming || roamingToo);
+        const int want = dataSlot({sims[0].present, sims[1].present},
+                                  GetIntProperty("persist.igsi.cellular.slot", 0));
+        const bool wanted = GetBoolProperty("persist.igsi.cellular.data", false) && enabled() &&
+                            GetProperty("init.svc.igsi-kernel", "") == "running" &&
+                            want >= 0 && want < radio.slots() && radio.canData(want) &&
+                            (!sims[want].roaming || roamingToo);
         if (up) {
             if (!wanted || want != slot || other || !radio.dataAlive(slot, call.cid))
                 stop(radio);
@@ -104,21 +129,22 @@ struct Data {
                 netKeep(call);
             return;
         }
-        if (!wanted || !sims[want].registered || now() - otherSeen < kWithoutOther || now() < retryAt)
+        if (!wanted || !sims[want].dataRegistered || now() - otherSeen < kWithoutOther || now() < retryAt)
             return;
         Apn apn;
-        if (!apnFor(sims[want].plmn, &apn)) {
+        if (!apnFor(radio, want, &apn)) {
             ALOGW("no APN for this SIM card: set persist.igsi.cellular.apn");
         } else if (radio.startData(want, sims[want], apn, roamingToo, &call)) {
+            slot = want;
+            SetProperty(kCall, std::to_string(slot) + " " + std::to_string(call.cid) + " " +
+                                       call.ifname);
             if (netUp(call)) {
                 ALOGI("mobile data on %s", call.ifname.c_str());
                 up = true;
-                slot = want;
                 retry = kRetryMin;
                 return;
             }
-            netDown(call.ifname);
-            radio.stopData(want, call.cid);
+            end(radio);
         }
         // Not to hammer the network with what it turns down.
         retryAt = now() + retry;
@@ -138,6 +164,7 @@ int main(int argc, char** argv) {
     sigaddset(&stop, SIGINT);
     sigprocmask(SIG_BLOCK, &stop, nullptr);
 
+    if (!print) netDown("");  // what a run that was killed left; before waiting for the HAL
     ABinderProcess_setThreadPoolMaxThreadCount(2);
     ABinderProcess_startThreadPool();
     std::unique_ptr<Radio> radio = aidlRadio();
@@ -154,32 +181,34 @@ int main(int argc, char** argv) {
     }
     ALOGI("radio HAL %s, %d slot(s)", kind, radio->slots());
 
-    netDown("");  // what a run that was killed left
     const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     bool powered[kSims] = {};
     SimState sims[kSims];
     Data data;
+    if (!print) data.endLeftover(*radio);
     Record last = {};
     time_t sent = 0;
     int silent = 0;
 
     while (true) {
-        for (int i = 0; i < radio->slots(); i++) {
+        const bool on = print || enabled();
+        for (int i = 0; on && i < radio->slots(); i++) {
             if (!powered[i]) powered[i] = radio->powerOn(i);
             SimState s;
             if (radio->read(i, &s)) {
                 sims[i] = s;
                 silent = 0;
             } else if (++silent > 12) {
+                data.stop(*radio);
                 return 1;  // a HAL that died: init starts us again
             }
         }
-        data.step(*radio, sims);
+        if (!print) data.step(*radio, sims);
 
         Record r = {};
         r.magic = igsi::kSimRecord;
         int out = 0;
-        for (int i = 0; i < radio->slots(); i++) {
+        for (int i = 0; on && i < radio->slots(); i++) {
             if (!sims[i].present) continue;  // the first card there is goes first
             Sim& sim = r.sims[out++];
             sim.status = sims[i].registered ? kStatusConnected : kStatusNoService;

@@ -30,6 +30,11 @@ int main() {
     s.wcdma = 30;  // -90 dBm
     assert(bars(3, s) == 3);
 
+    assert(dataSlot({false, false}, 0) == -1 && dataSlot({true, false}, 0) == 0 &&
+           dataSlot({false, true}, 0) == 1);
+    assert(dataSlot({true, true}, 0) == -1);  // whose bill is not for us to choose
+    assert(dataSlot({true, true}, 2) == 1 && dataSlot({true, false}, 2) == -1);
+
     char name[61];
     putCarrier(std::string(59, 'a') + "\xc3\xa9", name);
     assert(strlen(name) == 59);
@@ -37,6 +42,7 @@ int main() {
     assert(std::string(name) == "Example");
 
     const auto apns = parseApns(R"(<apns version="8">
+        <!-- <apn mcc="001" mnc="01" apn="old" type="default" /> -->
         <apn mcc="001" mnc="01" apn="ims" type="ims" />
         <apn mcc="001" mnc="01" apn="virtual" type="default" mvno_type="spn" />
         <apn mcc="001" mnc="01" apn="six" type="default" protocol="IPV6" />

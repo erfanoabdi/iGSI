@@ -69,8 +69,12 @@ struct Indication : stubs::HidlIndication {
 
 template <class T>
 bool get(Slot& s, int32_t serial, const Return<void>& sent, T* out) {
+    if (!sent.isOk()) {
+        s.replies.drop(serial);
+        return false;
+    }
     auto r = s.replies.take(serial);
-    if (!sent.isOk() || !r || r->error != 0 || !std::any_cast<T>(&r->value)) return false;
+    if (!r || r->error != 0 || !std::any_cast<T>(&r->value)) return false;
     *out = std::move(*std::any_cast<T>(&r->value));
     return true;
 }
@@ -80,10 +84,15 @@ class HidlRadio : public Radio {
     bool open() {
         for (int i = 0; i < kSims; i++) {
             auto s = std::make_unique<Slot>();
-            s->radio = IRadio::getService("slot" + std::to_string(i + 1));
+            // The first is waited for; a second may be declared by a phone that has one card.
+            const std::string name = "slot" + std::to_string(i + 1);
+            s->radio = i ? IRadio::tryGetService(name) : IRadio::getService(name);
             if (s->radio == nullptr) break;
-            if (!s->radio->setResponseFunctions(new Response(s.get()), new Indication(s.get())).isOk())
+            if (!s->radio->setResponseFunctions(new Response(s.get()), new Indication(s.get()))
+                         .isOk()) {
+                s.release();  // the HAL may hold the callbacks, and they this
                 break;
+            }
             slots_.push_back(std::move(s));
         }
         return !slots_.empty();
@@ -115,8 +124,10 @@ class HidlRadio : public Radio {
         n = s.replies.next();
         const bool haveData = get(s, n, s.radio->getDataRegistrationState(n), &data);
         auto in = [](RegState r) { return r == RegState::REG_HOME || r == RegState::REG_ROAMING; };
+        if (!haveVoice && !haveData) return false;
         const bool dataIn = haveData && in(data.regState), voiceIn = haveVoice && in(voice.regState);
         out->registered = dataIn || voiceIn;
+        out->dataRegistered = dataIn;
         out->rat = dataIn ? data.rat : voiceIn ? voice.rat : 0;
         if (!out->registered) return true;
 
@@ -126,7 +137,8 @@ class HidlRadio : public Radio {
             Signal v;
             v.gsm = strength.gw.signalStrength;
             v.cdma = strength.cdma.dbm;
-            v.tdscdma = strength.tdScdma.rscp;
+            // -dBm in this version.
+            if (strength.tdScdma.rscp <= 120) v.tdscdma = 120 - strength.tdScdma.rscp;
             v.lte = strength.lte.rsrp;
             out->bars = bars(out->rat, v);
         }

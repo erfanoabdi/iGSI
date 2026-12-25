@@ -17,7 +17,7 @@
 namespace igsi {
 
 constexpr char kLinkName[] = "igsi.link";
-constexpr uint32_t kLocationRecord = 0x434c4449;  // 'IDLC', 48 bytes of body
+constexpr uint32_t kLocationRecord = 0x434c4449;  // 'IDLC', 44 bytes of body
 constexpr uint32_t kSimRecord = 0x4c434449;       // 'IDCL', 128
 
 // The abstract socket's address, and its length.
@@ -44,9 +44,10 @@ class Relay {
     int fd() const { return fd_; }
 
     // Takes what has arrived, and sends it to `link` (-1: none yet). False: the link failed.
+    // A bounded number at a time: a flood must not keep the battery's readings back.
     bool receive(int link) {
         char data[256];
-        while (true) {
+        for (int i = 0; i < 64; i++) {
             alignas(cmsghdr) char control[CMSG_SPACE(sizeof(ucred))];
             iovec iov = {data, sizeof(data)};
             msghdr m = {};
@@ -57,18 +58,19 @@ class Relay {
             const ssize_t n = recvmsg(fd_, &m, 0);
             if (n < 0) return true;
             const cmsghdr* c = CMSG_FIRSTHDR(&m);
-            if (!c || c->cmsg_type != SCM_CREDENTIALS) continue;
+            if (!c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_CREDENTIALS) continue;
             ucred from;
             memcpy(&from, CMSG_DATA(c), sizeof(from));
             if (from.uid != 0 && from.uid != getuid()) continue;
             uint32_t magic = 0;
             if (n >= 4) memcpy(&magic, data, 4);
             // ikernel ends the connection over a record it cannot tell the length of.
-            if (!((magic == kLocationRecord && n == 52) || (magic == kSimRecord && n == 132)))
+            if (!((magic == kLocationRecord && n == 48) || (magic == kSimRecord && n == 132)))
                 continue;
             const std::string& r = latest_[magic] = std::string(data, n);
             if (link >= 0 && !put(link, r)) return false;
         }
+        return true;
     }
 
     // All that is kept, to a new link.

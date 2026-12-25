@@ -67,8 +67,11 @@ Off by default, and untested on hardware. As root:
     setprop persist.igsi.cellular 1          # signal and carrier in iOS's status bar (next iOS start)
     setprop persist.igsi.cellular.data 1     # mobile data while there is no Wi-Fi
 
-`persist.igsi.cellular.roaming`, `.slot` (1 or 2) and `.apn` are described in
-[`cellular/main.cpp`](cellular/main.cpp). iOS has no modem here: there are **no calls and no
+With two SIM cards mobile data also needs `persist.igsi.cellular.slot` (1 or 2). It stays off while
+roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
+([`cellular/main.cpp`](cellular/main.cpp)). iOS and its apps may use a lot of data by themselves.
+A SIM card locked by a PIN stays locked: nothing here asks for it. Turned off again, the radio
+stays on until the phone restarts, and a text message sent to the phone meanwhile may be lost. iOS has no modem here: there are **no calls and no
 SMS**, and Settings and apps find no SIM card. Mobile data needs an AIDL radio HAL (with HIDL only
 the status bar works) and an APN that gives an IPv4 address.
 
