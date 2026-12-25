@@ -171,3 +171,98 @@ An association request for another network than the one in use goes to the host 
 saved networks. The request's layout was read from 24B156's `Apple80211AssociateAsync`
 (IO80211.framework). Open, WPA2 and WPA3 personal; not enterprise or WEP. Passwords are not
 logged. Untested on a device, as are the result codes iOS is given for a failure.
+
+Calls, SMS and data are not implemented. `ikernel` and `fwprep` belong together here.
+
+## display-layers.patch: iOS's planes as layers of the display's
+
+The framebuffer service says it has one plane (fwprep), so iOS composites everything on the GPU
+and hands over one picture. With `ikernel --display-layers N` (2 to 4; `igsi-boot` passes 4 for
+the iPhone's iOS) it says N, and each plane of a swap goes to `igsi-display` as a
+SurfaceFlinger layer of its own, which the display hardware composes. The idea is UniXNU's 4-layer
+scanout (github.com/UniXNU/GopFramebuffer); none of its code or register work is used.
+
+Without zero-copy.patch each plane that changed is drawn once into a buffer the size of the
+panel; unchanged planes are not drawn again. A swap with a plane the GPU has no picture of (YCbCr
+video, a surface the CPU drew) is put together by the CPU and goes over the panel link, which is
+likely slower than today for video.
+
+On the MT6897 the build runs and the one layer iOS gave on the lock screen, home, Maps and the
+Camera preview was DEVICE; no swap with more than one layer was seen, so layers are untested. To check first, with `--log` in `ikernel.args`: which planes
+iOS gives in a swap, the update bits at 0x14c (`framebuffer: swap N updates planes` with
+`frames` logged; `ikernel` keeps a plane a swap neither names nor marks updated), and that
+`dumpsys SurfaceFlinger` says DEVICE for each layer. `tools/scanout-probe.cpp` asks a phone
+whether iOS's surfaces could be scanned out with no copy.
+
+## zero-copy.patch: iOS's surfaces to SurfaceFlinger with no copy
+
+The GPU library (reims-vgpu, patched by the file this adds to gpu/patches) makes the image of a
+BGRA8 surface (256x32 or larger) linear over an AHardwareBuffer of its own: gralloc's dma-buf
+imported into Vulkan. A present of such a surface hands that buffer to gpuhost once a command
+buffer behind the surface's writers has finished, and gpuhost sends it to igsi-display, with no
+draw into the window. Single pictures (where the surface is the panel's size) and layers alike.
+
+Drawn as before: a surface of another format or too small, one whose buffer gralloc or the driver
+does not give (each surface on its own), a display colour transform, a guest cursor, PanVK
+untested. YCbCr video planes are still converted by the GPU: this phone's gralloc gives 4:2:0 as
+NV21 (V first) where iOS writes NV12. Planes of a swap are still presented one after another,
+because the library draws only the latest of the presents it has.
+
+Checked on the MT6897 (Mali): lock screen, home, a long-press menu, Maps and the Camera preview
+look right, and every frame gpuhost sent was in a surface's own buffer (its frame line counts
+them), up to 80 a second. The import asks no host coherence (a metal2vulkan patch here): Mali's
+imported memory is not coherent with cached host mappings, and nothing maps these. Not checked:
+by eye for tearing, power, frame times against drawing into the window.
+
+Frame order, from 8 s screenrecords of a Safari page with a muted H.264 video and a canvas that
+each draw a frame counter: drawing into the window went backwards in none of 570 frames; zero copy
+at first in 11 of 876 (an empty command buffer did not wait for the surface's writes), and with a
+texel read in it in 1 of 492 (both counters; cause not found: two presents out of order, or iOS
+reusing a surface still on screen). **Not ready to merge** until that is 0. A scrolled recording
+had no black frame. The camera was only looked at in one screenshot.
+
+Tried and taken out: reporting a surface in its own buffer as held until the next swap, and
+waiting for the app to release the one replaced. A still page then went backwards in none of 287
+recorded frames, but the video changed 124 times in 8 s against 392 drawn into the window, the
+Camera preview ran at about 13 frames a second, and a scrolled recording still had one partly
+drawn frame. iOS's compositor has two surfaces here, so one the screen scans out until the next
+swap leaves it nothing to draw into: zero copy of these surfaces needs a third, or stays off.
+Still in: an older present finishing after a newer one is not shown (it never logged).
+
+Asked of one phone (MT6897, Mali) with tools/scanout-probe.cpp: a BGRA 1170x2598 buffer's dma-buf
+imports, and what the GPU writes lands linear at gralloc's stride (4736 bytes). Vulkan's own AHB
+import is no use there: BGRA is an external format only.
+
+Later runs (2026-12-25), 8 s of video in Safari, frames going backwards as recorded: present
+order guard alone 5, the same with `CA_FORCE_TRIPLE_BUFFERED_LATENCY` and
+`CA_ENABLE_PREFERS_TRIPLE_BUFFERED_LATENCY` 3, holding the swap until SurfaceFlinger releases
+(those two set) 3, at about a quarter of the frames shown. Zero copy off: 0. The two variables
+made no clear difference to the number of buffers presented. Zero copy is not ready to merge.
+
+Cause found later the same day (from a logging build): the compositor uses three surfaces, its
+swaps carry one wait event and one signal event (the surface's release), and `ikernel` let go of the surface before as the
+next present started. The display releases a surface's buffer about 8 ms after it is given the
+next one, so the compositor could draw into what was on the screen. The patch now lets go only
+after the display has released it (`ikernel` holds it until the present returns, `gpuhost`
+returns after the release), and keeps layers' surfaces off the direct path. This builds; it has
+not been measured with video. The user saw black flicker while test builds were on the phone.
+
+Current design (measured 2026-12-25): `ikernel` hands a replaced swap's release event to
+`gpuhost` (`kSignalReplaced`), which signals it once the display has released that surface's
+buffer and its fence has passed; nothing blocks, and a present not drawn within 50 ms is covered
+because the frame before stays unreleased. Safari with a video and a rAF counter, four 8 s takes
+each, in one hold:
+
+| | backward video / canvas frames | screen changes/s | `gpuhost` frames/s |
+| --- | --- | --- | --- |
+| zero copy | 4 (1 plain, 3 scrolling) / 0 | about 30 | 48 |
+| without (dev files) | 4 (1 plain, 3 scrolling) / 0 | about 47 | 81 |
+
+Not merged: the stale frames now match, the frame rate does not. The release reaches the guest
+about 27 ms after it is asked for, and with the compositor's three surfaces and about 25 ms of
+GPU work a frame, that serialises the pipeline; a copy gives the surface back at once.
+
+Learned on the way (A/B in one hold): what cost frames before was `gpuhost` waiting inside the
+present for the display's release, not the held event. A release thread in `ikernel` asking the
+host to wait stopped compositing in two of three runs (cause not found). `gpuhost` still refuses
+about 10 presents a run (status 3, no texture over the surface), with and without zero copy.

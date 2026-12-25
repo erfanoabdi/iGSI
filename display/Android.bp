@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // igsi-display: iOS on the device's screen, and its touches and buttons, without the
-// framework. link.c is derived from iDroid's app/jni/display.c; igsi/ holds unmodified
-// iDroid sources (GPL-3.0, https://github.com/tiann/idroid).
+// framework. link.c is derived from iDroid's app/jni/display.c; idroid/ holds iDroid
+// sources (GPL-3.0, https://github.com/tiann/idroid), unmodified but for display_link.h,
+// which has patches/idroid/display-layers.patch's layer packets.
 cc_binary {
     name: "igsi-display",
     system_ext_specific: true,

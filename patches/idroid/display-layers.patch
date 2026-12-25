@@ -1,0 +1,586 @@
+Subject: [PATCH] display: a swap's planes as layers of the host's display
+
+`ikernel --display-layers N` (2..4; the iPhone's iOS only) has the framebuffer
+say it has N planes, so that QuartzCore gives video, Metal layers and the like
+planes of their own. gpuhost draws each plane that changed into its window in
+turn (new gpu link request kLayers), and the display (igsi-display) shows them
+as layers of their own (display link 'IDLY', 'IDLP'), which the display
+hardware composes. A swap with a plane the GPU holds no picture of (YCbCr, one
+the CPU drew) is put together by the CPU as before. Without the option nothing
+changes.
+
+Not run on a device.
+
+diff --git a/gpu/host/display_out.hpp b/gpu/host/display_out.hpp
+index ffec9e90..2b27a8b9 100644
+--- a/gpu/host/display_out.hpp
++++ b/gpu/host/display_out.hpp
+@@ -145,11 +145,51 @@ class DisplayOut {
+     return n;
+   }
+ 
++  // Where a layer of a swap of several (kernel/display_link.h's 'IDLY') goes.
++  struct Plane {
++    uint32_t swap;           // the swap to tell of for its frame: the last one's alone, else 0
++    uint32_t index_count;    // index | count << 8 | commit << 16
++    uint64_t src, dst;
++  };
++  // Keys of presents that are no swap's: the layers under a swap's last.
++  static constexpr uint32_t kPlaneKey = 0x80000000u;
++
++  bool takes_layers() {
++    std::lock_guard<std::mutex> hold(lock_);
++    return takes_layers_ && release_fences_ && showing_ && !hidden_by_app_;
++  }
++
++  // Changes whenever the display no longer holds the layers sent: all go again then.
++  uint64_t layers_epoch() {
++    std::lock_guard<std::mutex> hold(lock_);
++    return layers_epoch_;
++  }
++
++  uint32_t plane_key() {
++    std::lock_guard<std::mutex> hold(lock_);
++    return kPlaneKey | (++plane_keys_ & ~kPlaneKey);
++  }
++
++  // The image the present of `key` makes is `plane`'s.
++  void note_plane(uint32_t key, const Plane& plane) {
++    std::lock_guard<std::mutex> hold(lock_);
++    planes_[key] = plane;
++    while (planes_.size() > 2 * kDisplayMaxLayers) planes_.erase(planes_.begin());
++  }
++
++  // A swap whose picture was already all there: no frame will be of it.
++  void shown_now(uint32_t swap) {
++    std::lock_guard<std::mutex> hold(lock_);
++    if (swap) shown_locked({swap, 0, 0});
++  }
++
+   // The layer hides until the next present: the screen is the panel link's (a picture the CPU
+   // made, which the device holds no texture of). A frame of an earlier present that comes after
+   // this is not sent: it would show the layer again.
+   void hide() {
+     std::lock_guard<std::mutex> hold(lock_);
++    ++layers_epoch_;
++    planes_.clear();
+     if (hidden_) return;
+     hidden_ = true;
+     sync_gate_locked();
+@@ -161,7 +201,7 @@ class DisplayOut {
+  private:
+   // 120 Hz presentation with async release-fence feedback can legitimately keep 5-6 images
+   // in flight at once (app/jni/display.c caches up to kBuffers = 16).
+-  static constexpr int32_t kImages = 8;
++  static constexpr int32_t kImages = 12;  // up to 4 of them layers that stay on the screen
+   // One ID scheme per link. Android 11 has no AHardwareBuffer_getId.
+   using GetId = int (*)(const AHardwareBuffer*, uint64_t*);
+   const GetId get_id_ = reinterpret_cast<GetId>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId"));
+@@ -327,7 +367,20 @@ class DisplayOut {
+     AImage_getTimestamp(image, &queued_ns);
+     uint64_t not_before_ns = 0;
+     bool sure = false;
+-    const uint32_t swap = presents_.image(queued_ns, mono_ns(), &not_before_ns, &sure);
++    uint32_t swap = presents_.image(queued_ns, mono_ns(), &not_before_ns, &sure);
++    Plane plane = {};
++    bool layer = false;
++    if (auto it = planes_.find(swap); swap && it != planes_.end()) {
++      plane = it->second;
++      planes_.erase(it);
++      layer = true;
++      swap = plane.swap;
++    } else if (!planes_.empty() && (!swap || (swap & kPlaneKey))) {
++      // Whose it is cannot be told, among layers: shown as the whole picture it would be wrong.
++      AImage_deleteAsync(image, fence);
++      ++dropped_;
++      return;
++    }
+     // PanVK's acquire fence is not always signalled cleanly across MediaTek SurfaceFlinger;
+     // wait here without holding lock_ so release-fence feedback and presents stay unblocked,
+     // then publish without a fence only once the fence has signalled. Use a 500 ms monotonic
+@@ -404,6 +457,14 @@ class DisplayOut {
+                          static_cast<uint32_t>(not_before_ns >> 32), 0};
+       ok = send(link_, &p, sizeof p, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
+     }
++    if (ok && layer) {
++      DisplayPacket at = {kDisplayLayer, plane.index_count, static_cast<uint32_t>(plane.src),
++                          static_cast<uint32_t>(plane.src >> 32), 0};
++      DisplayPacket to = {kDisplayLayerPlace, static_cast<uint32_t>(plane.dst),
++                          static_cast<uint32_t>(plane.dst >> 32), 0, 0};
++      ok = send(link_, &at, sizeof at, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof at) &&
++           send(link_, &to, sizeof to, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof to);
++    }
+     if (ok) {
+       DisplayPacket p = {kDisplayFrame, static_cast<uint32_t>(id), static_cast<uint32_t>(id >> 32), seq,
+                          (fence >= 0 ? kDisplayAcquireFence : 0u) |
+@@ -599,6 +660,8 @@ class DisplayOut {
+           release_fences_ = compatible && p.b != 0;
+           tells_glass_times_ = compatible && (p.d & kDisplayTellsGlassTimes) != 0;
+           paces_frames_ = compatible && (p.d & kDisplayPacesFrames) != 0;
++          takes_layers_ = compatible && (p.d & kDisplayTakesLayers) != 0;
++          ++layers_epoch_;
+           // 重新取得显示层后从首帧开始计时，同一层的重复通知保留当前统计。
+           if (showing && !showing_) reset_counts_locked(0);
+           showing_ = showing;
+@@ -631,6 +694,9 @@ class DisplayOut {
+         budget_ = ready_age_ = 0;
+         tells_glass_times_ = false;
+         paces_frames_ = false;
++        takes_layers_ = false;
++        planes_.clear();
++        ++layers_epoch_;
+         frame_swaps_.clear();  // of this app's frames, which no one tells of now
+         sent_.clear();
+         drop = take_fallback_buffers_locked(nullptr);
+@@ -661,6 +727,10 @@ class DisplayOut {
+   std::atomic<int64_t> display_period_ns_{0};  // live physical panel period from kDisplayRefresh (0: unset)
+ 
+   std::mutex lock_;  // all below
++  bool takes_layers_ = false;
++  uint64_t layers_epoch_ = 1;
++  uint32_t plane_keys_ = 0;
++  std::map<uint32_t, Plane> planes_;  // by the key its present was noted with
+   AImageReader* reader_ = nullptr;
+   AImageReader* next_reader_ = nullptr;
+   std::condition_variable image_released_;
+diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
+index d328cd41..f579118d 100644
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -356,6 +356,7 @@ struct SurfaceBlock {
+   uint64_t cpu_gen = 0;                 // advances on CPU write locks and publications
+   bool syncing = false;                 // a CPU lock of it is making its pages current
+   bool written = false;                 // a command buffer wrote it since the pages were last made current
++  uint64_t gpu_writes = 0;              // counts those writes: what kLayers tells a new picture by
+   SurfaceWrites::List writes;  // (queue, seqno) of the buffers that write it, not retired
+ };
+ 
+@@ -727,6 +728,9 @@ class Host {
+             swaps.note(start, ready, copied_at, end);
+           break;
+         }
++        case gpulink::kLayers:
++          rp.result = present_layers(rq);
++          break;
+         case gpulink::kPresent: {
+           std::optional<FrameTrace> frame;
+           if (g_trace_frames) {
+@@ -2647,6 +2651,7 @@ class Host {
+           auto it = surfaces_.find(static_cast<uint32_t>(pair[1]));
+           if (it == surfaces_.end() || it->second.offset != pair[0]) continue;
+           it->second.written = true;
++          ++it->second.gpu_writes;
+           surface_writes_.add(it->second.writes, words[0], words[1]);
+         }
+         return kIOReturnSuccess;
+@@ -3985,6 +3990,61 @@ class Host {
+     return kIOReturnSuccess;
+   }
+ 
++  // A swap of several planes (gpulink::kLayers): each that changed is drawn into the window in
++  // turn, stretched over it, and goes to the display with where it belongs. A present waits for
++  // its picture, so their images come in this order.
++  int32_t present_layers(const gpulink::Request& rq) {
++    constexpr unsigned kMax = gpulink::layers::kMax;
++    const unsigned count = static_cast<unsigned>(rq.in[0] & 0xffffffffu);
++    const uint32_t swap = static_cast<uint32_t>(rq.in[0] >> 32);
++    if (rq.scalars_in != gpulink::kScalars || !count || count > kMax) return kIOReturnBadArgument;
++    if (!display_out_ || !display_out_->takes_layers()) return kIOReturnUnsupported;
++    std::lock_guard<std::mutex> one(layers_lock_);
++    LayerShown now[kMax] = {};
++    for (unsigned i = 0; i < count; ++i) {
++      const uint64_t* in = &rq.in[gpulink::layers::kFirst + i * gpulink::layers::kScalarsEach];
++      if (!in[0] || in[0] > UINT32_MAX) return kIOReturnBadArgument;
++      now[i] = {static_cast<uint32_t>(in[0]), in[1], in[2], 0, 0, false};
++      std::lock_guard<std::mutex> hold(surface_lock_);
++      auto it = surfaces_.find(now[i].surface);
++      if (it != surfaces_.end()) {
++        now[i].cpu_gen = it->second.cpu_gen;
++        now[i].gpu_writes = it->second.gpu_writes;
++        now[i].known = true;
++      }
++    }
++    const uint64_t epoch = display_out_->layers_epoch();
++    // Another present since (a single surface's), a lost display or a layer more or less: all anew.
++    const bool all = epoch != layers_epoch_ || count != layers_count_ || present_ids_ != layers_present_;
++    bool changed[kMax] = {};
++    int last = -1;
++    for (unsigned i = 0; i < count; ++i) {
++      const LayerShown& a = now[i];
++      const LayerShown& b = layers_[i];
++      changed[i] = all || !a.known || !b.known || a.surface != b.surface || a.src != b.src || a.dst != b.dst ||
++                   a.cpu_gen != b.cpu_gen || a.gpu_writes != b.gpu_writes;
++      if (changed[i]) last = static_cast<int>(i);
++    }
++    layers_count_ = 0;  // nothing is known to be there until all of this is
++    for (unsigned i = 0; i < count; ++i) {
++      if (!changed[i]) continue;
++      const bool commit = static_cast<int>(i) == last;
++      const uint32_t key = commit && swap ? swap : display_out_->plane_key();
++      display_out_->note_plane(key, {commit ? swap : 0, i | count << 8 | (commit ? 1u << 16 : 0), now[i].src, now[i].dst});
++      uint64_t copied = 0;
++      const int32_t r = present(now[i].surface, &copied, commit ? rq.in[1] : 0, commit ? rq.in[2] : 0,
++                                hide_epoch_.load(std::memory_order_relaxed), key, commit ? rq.in[3] : 0);
++      // Not drawn in time counts as refused: the surface may not be read any more once this returns.
++      if (r != kIOReturnSuccess || !copied) return kIOReturnUnsupported;
++    }
++    if (last < 0) display_out_->shown_now(swap);
++    for (unsigned i = 0; i < count; ++i) layers_[i] = now[i];
++    layers_count_ = count;
++    layers_epoch_ = epoch;
++    layers_present_ = present_ids_;
++    return kIOReturnSuccess;
++  }
++
+   // The display shows no surface, where it showed one. `why` for the log, null for none.
+   bool present_none(const char* why, uint64_t releasing = 0, FrameTrace* frame = nullptr) {
+     std::lock_guard<std::mutex> hold(present_lock_);
+@@ -4196,6 +4256,16 @@ class Host {
+   uint32_t surfaces_refused_ = 0, surface_downloads_refused_ = 0, surface_waits_out_ = 0;
+ 
+   DisplayOut* display_out_ = nullptr;  // --display: where presented surfaces go
++  // What present_layers last left on the display. Under layers_lock_.
++  struct LayerShown {
++    uint32_t surface;
++    uint64_t src, dst, cpu_gen, gpu_writes;
++    bool known;
++  };
++  std::mutex layers_lock_;
++  LayerShown layers_[gpulink::layers::kMax] = {};
++  unsigned layers_count_ = 0;
++  uint64_t layers_epoch_ = 0, layers_present_ = 0;
+   static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
+   static constexpr uint64_t kSwapWaitMaxMs = 60000;  // the most of a swap's wait a present adds to it
+   static constexpr int kHiddenPresentWaitMs = 500;  // paces backgrounded-app presents to ~2 Hz while keeping panel-link fallback alive
+diff --git a/kernel/display_link.h b/kernel/display_link.h
+index eb372570..f453b140 100644
+--- a/kernel/display_link.h
++++ b/kernel/display_link.h
+@@ -59,6 +59,18 @@
+ //              iOS by it (kernel/iokit.cpp, the display's frame info). A frame the compositor
+ //              never took (a later one replaced it first) gets no answer.
+ //
++// Layers (to an app that says it takes them, kDisplayTakesLayers): a swap of several planes is
++// sent as one frame per plane, which the app shows as layers of their own in one transaction,
++// so the display hardware puts them together. Just ahead of each such frame go
++//   layer:     'IDLY', index | count << 8 | commit << 16, src x | y << 16, src w | h << 16, 0.
++//              Index 0 is the bottom one; layers from `count` up hide. The source rectangle is in
++//              65535ths of the frame's buffer, which holds the plane stretched to fill it.
++//              `commit` ends the swap: the app applies the frames it kept, this one with them.
++//   its place: 'IDLP', dst x | y << 16, dst w | h << 16, 0, 0: where on the panel, in the
++//              pixels of the buffer (which is the panel's size).
++// A plane that did not change is not sent again. A frame with neither ahead of it is the whole
++// picture, and the other layers hide.
++//
+ // Plain C, so the app's native side, the relay and the host all include it.
+ #pragma once
+ #include <stdint.h>
+@@ -81,6 +93,8 @@ enum {
+   kDisplaySlack = 0x4c534449,       // 'IDSL'
+   kDisplayOnGlass = 0x54504449,   // 'IDPT'
+   kDisplayFrameTime = 0x4d544449,  // 'IDTM'
++  kDisplayLayer = 0x594c4449,      // 'IDLY'
++  kDisplayLayerPlace = 0x504c4449, // 'IDLP'
+ };
+ 
+ enum {
+@@ -93,10 +107,35 @@ enum {
+   kDisplayShowingHidden = 1u << 0,    // of 'IDSH''s last word, as the two after it
+   kDisplayTellsGlassTimes = 1u << 1,
+   kDisplayPacesFrames = 1u << 2,
++  kDisplayTakesLayers = 1u << 3,
+ };
+ 
+ enum { kDisplayVersion = 1 };
+ 
++enum { kDisplayMaxLayers = 4, kDisplayLayerWhole = 65535 };
++
++// Two 16-bit values as a word of a packet, the first in the low half.
++static inline uint32_t display_pair(uint32_t lo, uint32_t hi) {
++  return (lo > 0xffffu ? 0xffffu : lo) | (hi > 0xffffu ? 0xffffu : hi) << 16;
++}
++
++// The part `at`, `length` of `whole`, as display_pair of its start and length in 65535ths. A
++// zero length, or a whole of 0, is all of it.
++static inline uint32_t display_part_start(uint32_t at, uint32_t length, uint32_t whole) {
++  if (!length || !whole || at >= whole) return 0;
++  return (uint32_t)(((uint64_t)at * kDisplayLayerWhole + whole / 2) / whole);
++}
++static inline uint32_t display_part_length(uint32_t at, uint32_t length, uint32_t whole) {
++  if (!length || !whole || at >= whole) return kDisplayLayerWhole;
++  if (length > whole - at) length = whole - at;
++  return (uint32_t)(((uint64_t)length * kDisplayLayerWhole + whole / 2) / whole);
++}
++
++// 65535ths of `size` pixels, to the nearest.
++static inline int32_t display_of(uint32_t part, int32_t size) {
++  return (int32_t)(((uint64_t)part * (uint32_t)size + kDisplayLayerWhole / 2) / kDisplayLayerWhole);
++}
++
+ enum {
+   kDisplayRefreshMinHz = 30,
+   kDisplayRefreshMaxHz = 480,
+diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
+index 9f930bc9..5c76ed30 100644
+--- a/kernel/gpu.cpp
++++ b/kernel/gpu.cpp
+@@ -1232,6 +1232,18 @@ bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t
+   return shown;
+ }
+ 
++bool present_layers(const gpulink::layers::Layer* layers, unsigned count, uint64_t since_ns,
++                    uint64_t period_ns, uint32_t swap, uint64_t not_before_ns) {
++  static_assert(gpulink::layers::kFirst + gpulink::layers::kMax * gpulink::layers::kScalarsEach == gpulink::kScalars);
++  if (!count || count > gpulink::layers::kMax) return false;
++  gpulink::layers::Layer l[gpulink::layers::kMax] = {};
++  for (unsigned i = 0; i < count; ++i) l[i] = layers[i];
++  return display_call(gpulink::kLayers,
++                      {count | uint64_t{swap} << 32, since_ns, period_ns, not_before_ns,
++                       l[0].surface, l[0].src, l[0].dst, l[1].surface, l[1].src, l[1].dst,
++                       l[2].surface, l[2].src, l[2].dst, l[3].surface, l[3].src, l[3].dst}) == 0;
++}
++
+ int shown(int* link, Shown* out, int max, uint32_t timeout_ms, unsigned feedback) {
+   if (g_host.empty()) return -1;
+   if (*link < 0) *link = dial();
+diff --git a/kernel/gpu.h b/kernel/gpu.h
+index aed80935..45333f0c 100644
+--- a/kernel/gpu.h
++++ b/kernel/gpu.h
+@@ -124,6 +124,13 @@ int shown(int* link, Shown* out, int max, uint32_t timeout_ms, unsigned feedback
+ // kFrameThread). Nothing where there is no host.
+ void frame_thread(bool compositor = false);
+ 
++// The planes a swap may have (--display-layers): 1, the whole frame alone.
++inline int g_max_layers = 1;
++// Shows `count` planes as layers of their own (kernel/gpu_link.h's kLayers), the rest as
++// present_surface's. False where the host or its display cannot.
++bool present_layers(const gpulink::layers::Layer* layers, unsigned count, uint64_t since_ns,
++                    uint64_t period_ns, uint32_t swap, uint64_t not_before_ns = 0);
++
+ // The single-layer case with no outstanding release from the previous swap. `swap` and
+ // `not_before_ns` as present_surface's.
+ gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t period_ns,
+diff --git a/kernel/gpu_link.h b/kernel/gpu_link.h
+index cf5f8fe2..3e722617 100644
+--- a/kernel/gpu_link.h
++++ b/kernel/gpu_link.h
+@@ -136,7 +136,24 @@ enum Op : uint32_t {
+   // A CPU published surface in[0] while still writing it. Invalidate a clean
+   // device copy only; this is not a lock or a request for the GPU's pixels.
+   kSurfacePublish = 20,
++
++  // A swap of several planes, each shown as a layer of its own (kernel/display_link.h's 'IDLY'),
++  // bottom first. The caller has waited for the planes' pictures. in[0] is the count (at most
++  // kDisplayMaxLayers) | the swap's id << 32, in[1..3] as kPresent's in[1], in[2] and in[4],
++  // then three scalars a layer, up to in[15]: the surface's id; its source rectangle
++  // (display_pair of x, y | display_pair of w, h << 32, in 65535ths of the surface); its place
++  // on the panel (the same, in pixels). Returns once every plane that changed is in the
++  // display's own buffers, so the surfaces may be drawn into again. kIOReturnUnsupported where
++  // the host or its display cannot (an older one too): the caller puts the planes together.
++  kLayers = 21,
++};
++namespace layers {
++inline constexpr unsigned kMax = 4, kScalarsEach = 3, kFirst = 4;
++struct Layer {
++  uint32_t surface;
++  uint64_t src, dst;
+ };
++}  // namespace layers
+ inline constexpr unsigned kSurfacePolling = 1u;
+ inline constexpr unsigned kTimeline = 1u, kTransit = 2u;
+ inline constexpr unsigned kShownMax = (kScalars - 1) / 3;
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index e10850f7..921a10ad 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -41,6 +41,7 @@
+ #include "carplay_touch.h"
+ #include "commpage.h"
+ #include "device_id.h"
++#include "display_link.h"
+ #include "frame_pace.h"
+ #include "frame_phase.h"
+ #include "gen/island_phones.inc"
+@@ -1204,6 +1205,23 @@ void sync_display_timing() {
+         set_prop(*va, "PreciseSyncRate", make_num(rate16, 32));
+       }
+     }
++    if (identity::phone() && gpu::g_max_layers > 1 && gpu::present()) {
++      // The phone's firmware says one full-frame plane (fwprep's framebufferLayers). With more,
++      // QuartzCore gives video, Metal layers and the like planes of their own, which go to the
++      // host's display as layers. It is told not to turn or mirror them: no layer of ours does.
++      Value layers;
++      layers.t = Value::kDict;
++      set_prop(layers, "MaxNumLayers", make_num(gpu::g_max_layers, 32));
++      Value no;
++      no.t = Value::kBool;
++      no.b = false;
++      set_prop(layers, "FullFrameRequired", std::move(no));
++      set_prop(n.props, "IOMFBNumLayers", std::move(layers));
++      Value yes;
++      yes.t = Value::kBool;
++      yes.b = true;
++      set_prop(n.props, "IOMFBDisableFlip", yes);
++    }
+     if (identity::mac()) {
+       Value layers;
+       layers.t = Value::kDict;
+@@ -2785,6 +2803,7 @@ struct SwapLayer {
+   std::shared_ptr<void> held;
+   bool ycbcr = false;        // the surface is YCbCr the scaler reads: a video's frames
+   bool presentable = false;  // valid_picture_layout() held when the layer was pinned
++  uint8_t index = 0;         // which of the four planes it is, the bottom one 0
+ };
+ struct Swap {
+   uint32_t id = 0;
+@@ -2934,7 +2953,15 @@ class Composer {
+   static bool composes(const Swap& swap) {
+     for (const SwapLayer& l : swap.layers)
+       if (l.ycbcr) return true;
+-    return false;
++    return planes(swap);
++  }
++
++  // Whether `swap`'s picture is its planes' and not its one surface's (--display-layers).
++  static bool planes(const Swap& swap) {
++    if (gpu::g_max_layers <= 1 || !identity::phone() || swap.layers.empty()) return false;
++    if (swap.layers.size() > 1) return true;
++    const SwapLayer& l = swap.layers.front();
++    return l.dst[2] && l.dst[3] && (l.dst[0] || l.dst[1] || l.dst[2] < kPanelWidth || l.dst[3] < kPanelHeight);
+   }
+ 
+   // The surface to show for `swap`: its own where it is one, 0 where there is nothing to show.
+@@ -3033,6 +3060,56 @@ class Composer {
+ };
+ Composer g_composer;
+ 
++// Shows `swap`'s planes as layers of the host's display, with no composing here. False where a
++// plane is one the host cannot show (a video's YCbCr, a surface the CPU drew) or it cannot.
++bool present_planes(const Swap& swap, uint64_t period_ns) {
++  gpulink::layers::Layer out[gpulink::layers::kMax] = {};
++  unsigned n = 0;
++  for (const SwapLayer& l : swap.layers) {
++    iosurface::Props lp;
++    void* base = nullptr;
++    if (!l.presentable || n >= gpulink::layers::kMax || !iosurface::hold(l.surface, &lp, &base)) return false;
++    const uint32_t w = static_cast<uint32_t>(lp.width), h = static_cast<uint32_t>(lp.height);
++    iosurface::unhold(l.surface);
++    const uint32_t dw = l.dst[2] ? l.dst[2] : kPanelWidth, dh = l.dst[3] ? l.dst[3] : kPanelHeight;
++    out[n].surface = l.surface;
++    out[n].src = display_pair(display_part_start(l.src[0], l.src[2], w), display_part_start(l.src[1], l.src[3], h)) |
++                 uint64_t{display_pair(display_part_length(l.src[0], l.src[2], w),
++                                       display_part_length(l.src[1], l.src[3], h))} << 32;
++    out[n].dst = display_pair(l.dst[2] ? l.dst[0] : 0, l.dst[3] ? l.dst[1] : 0) |
++                 uint64_t{display_pair(dw, dh)} << 32;
++    ++n;
++  }
++  return n && gpu::present_layers(out, n, swap.queued_ns, period_ns, swap.id);
++}
++
++// The planes on the panel, for a swap that leaves out the ones it does not change: a phone's
++// swap names at 0x14c the planes it updates (a removed one among them, with no surface). Which
++// of the two iOS does is not known yet, so a plane a swap names no surface for is gone only
++// where its bit says it was updated, or where the swap has no bits at all.
++struct Planes {
++  std::mutex lock;
++  int pid = 0;
++  bool have[4] = {};
++  SwapLayer layer[4];
++  void clear() {  // lock held
++    for (int l = 0; l < 4; ++l) have[l] = false, layer[l] = {};
++  }
++} g_planes;
++
++// Makes `swap`'s layers all that are on the panel once it is shown.
++void keep_planes(Swap& swap, uint32_t updated) {
++  std::lock_guard<std::mutex> hold(g_planes.lock);
++  if (g_planes.pid != getpid() || !(updated & 0xf)) g_planes.clear();
++  g_planes.pid = getpid();
++  for (int l = 0; l < 4; ++l)
++    if (updated & (1u << l)) g_planes.have[l] = false, g_planes.layer[l] = {};
++  for (const SwapLayer& l : swap.layers) g_planes.have[l.index] = true, g_planes.layer[l.index] = l;
++  swap.layers.clear();
++  for (int l = 0; l < 4; ++l)
++    if (g_planes.have[l]) swap.layers.push_back(g_planes.layer[l]);
++}
++
+ std::mutex g_swaps_lock;
+ std::condition_variable g_swaps_changed;
+ std::deque<Swap> g_swaps;
+@@ -3131,9 +3208,15 @@ void* show_swaps(void*) {
+       // copy's reading of a surface the GPU draws waits for, may wait for them.)
+       for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+       shown.clear();
+-      // A composed picture is the CPU's, in a surface of the composer's own the GPU never drew:
+-      // the host's display has no texture of it, so it goes by the panel link.
+-      if (uint32_t composed_surface = g_composer.shown(swap)) present(swap.id, composed_surface);
++      if (Composer::planes(swap) && present_planes(swap, period_ns)) {
++        // The host's display shows them, so a later panel link picture hides them first.
++        g_front_on_host.store(true);
++        if (frame_info_untold()) frame_info_tell(swap.id, 0, 0);
++      } else if (uint32_t composed_surface = g_composer.shown(swap)) {
++        // A composed picture is the CPU's, in a surface of the composer's own the GPU never
++        // drew: the host's display has no texture of it, so it goes by the panel link.
++        present(swap.id, composed_surface);
++      }
+       copied = true;
+     } else {
+       // A previous surface still on the glass must be released first.
+@@ -3188,6 +3271,10 @@ void release_swaps(std::vector<Swap>& swaps) {
+ // The panel is turned off: queued eventless swaps are dropped (nothing would see them),
+ // evented ones still run, then it shows no surface.
+ void swaps_blank() {
++  {
++    std::lock_guard<std::mutex> hold(g_planes.lock);
++    g_planes.clear();
++  }
+   std::vector<Swap> dropped;
+   bool pushed = false;
+   {
+@@ -6864,6 +6951,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+               if (!ids[l + 1]) continue;
+               if (mac && l == 1) continue;
+               SwapLayer layer{ids[l + 1], {}, {}, nullptr, false};
++              layer.index = static_cast<uint8_t>(l);
+               memcpy(layer.src, inband.data() + 0xac + delta + 0x10 * l, 16);
+               memcpy(layer.dst, inband.data() + 0x10c + delta + 0x10 * l, 16);
+               iosurface::Props lp;
+@@ -6876,6 +6964,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+               }
+               swap.layers.push_back(layer);
+             }
++          if (gpu::g_max_layers > 1 && identity::phone() && inband.size() >= 0x150 + delta) {
++            uint32_t updated = 0;
++            memcpy(&updated, inband.data() + 0x14c + delta, sizeof updated);
++            if (log_on(Log::kFrames))
++              logf("framebuffer: swap %u updates planes %#x, names %u %u %u %u", swap.id, updated, ids[1], ids[2],
++                   ids[3], ids[4]);
++            keep_planes(swap, updated);
++            // Where no plane named is the whole frame, the lowest kept one stands for the swap.
++            if (!swap.surface && !swap.layers.empty()) swap.surface = swap.layers.front().surface;
++          }
+           if (inband.size() >= 0x2d0 + delta) {
+             for (int slot = 0; slot < 5; ++slot) {
+               uint32_t ports[2];
+diff --git a/kernel/main.cpp b/kernel/main.cpp
+index 436f765f..997dd705 100644
+--- a/kernel/main.cpp
++++ b/kernel/main.cpp
+@@ -29,6 +29,7 @@
+ #include "fileport.h"
+ #include "sensors.h"
+ #include "gpu.h"
++#include <algorithm>
+ #include "home_cores.h"
+ #include "hostlink.h"
+ #include "identity.h"
+@@ -247,6 +248,8 @@ int main(int argc, char** argv) {
+     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
+     else if (!strcmp(argv[i], "--gpu-only") && i + 1 < argc) gpu::allow_only(argv[++i]);
+     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
++    else if (!strcmp(argv[i], "--display-layers") && i + 1 < argc)
++      gpu::g_max_layers = std::clamp(atoi(argv[++i]), 1, static_cast<int>(gpulink::layers::kMax));
+     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
+     else if (!strcmp(argv[i], "--casefold-volume") && !fold_volume && i + 1 < argc) fold_volume = argv[++i];
+     else if (!strcmp(argv[i], "--sileo")) sileo_enabled = true;

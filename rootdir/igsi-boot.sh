@@ -275,6 +275,9 @@ kernel)
             case $f in *.lost) ;; *) [ ! -e $f ] || mv -f $f $f.lost ;; esac
         done
     fi
+    # iOS's planes as layers of SurfaceFlinger's, for the display hardware to put together: the
+    # iPhone's, with an ikernel built with patches/idroid/display-layers.patch.
+    [ -n "$S" ] || ! grep -qF -e --display-layers $B/ikernel || args="$args --display-layers 4"
     # More ikernel options, an argument a line, as the app's ikernel.args: for measurements.
     set --
     if [ -f $H/ikernel.args ]; then
