@@ -122,3 +122,10 @@ sources of the graphics libraries. If you update the binaries, update these link
 
 GPL-3.0-or-later, see [`LICENSE`](LICENSE). iDroid is GPL-3.0; its notices are in
 `prebuilt/NOTICES.iDroid.txt`.
+
+## Tuning iDroid
+
+`/data/igsi/ikernel.args` (`/data/igsi/<system>/` for the others) adds options to `ikernel`, one
+argument a line, at its next start: iDroid's `--adaptive-phase`, `--home-cores`,
+`--rcv-spin`, `--log frames` (its `docs/development.md`). Delete the file to return to the
+defaults. Our changes to iDroid's source are in [`patches/idroid`](patches/idroid/README.md).
