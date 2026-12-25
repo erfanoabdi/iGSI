@@ -14,3 +14,4 @@ wifi-join.patch
 display-layers.patch
 zero-copy.patch
 bluetooth-sco.patch
+camera-surfaces.patch

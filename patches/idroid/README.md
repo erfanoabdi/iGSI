@@ -140,8 +140,20 @@ iPhone's factory ask for surfaces too, and `ikernel` answer it without the macOS
 `igsi-codecs` (`codecs/surface.h`) is the other end.
 
 It removes the two copies through the socket. One CPU copy stays, from the codec's buffer into
-the surface: this is not zero copy. The camera still goes through its socket: its guest half is
-upstream's prebuilt provider (`guest/camera`), which would need the same request.
+the surface: this is not zero copy. The camera has the same in `camera-surfaces.patch`.
+
+## camera-surfaces.patch: camera frames straight into iOS's surfaces
+
+The guest's camera provider (`guest/camera`) opens `/dev/idroid-camera-surfaces`, a second
+connection to `igsi-camera`, and names each pool buffer's IOSurface to `ikernel` there, which
+passes the surfaces' RAM on as for the video decoder. `igsi-camera` (`camera/surfaces.h`) writes
+the picture into it. One CPU copy stays (four before: convert, send, receive, copy or scale);
+scaling a rotated picture, or one whose chroma is not NV12, takes two. BGRA outputs, buffers
+outside the surface RAM and any mix of old and new parts get the frame's bytes as before.
+
+`ISP.mediacapture` is built on a Mac, in the patched source: `scripts/build-camera.sh` (built here
+with Xcode 26.6; unpatched, it imports and exports what upstream's does). `ikernel`, the provider
+and `igsi-camera` belong together for the gain, not for working. Untested on a device.
 
 ## modem.patch: an iPhone's modem
 

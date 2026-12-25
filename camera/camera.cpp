@@ -7,7 +7,8 @@
 //   igsi-camera --capabilities FILE     write the lenses, for "fwprep camera"
 //
 // A connection's first byte says what it is: 5 back, 6 back at its widest zoom, 7 front,
-// 8 and 9 an encoder (encoder.cpp), 10 the back camera's zoom.
+// 8 and 9 an encoder (encoder.cpp), 10 the back camera's zoom, 11 the surfaces of the current
+// stream's frames (surfaces.h).
 #define LOG_TAG "igsi-camera"
 
 #include <camera/NdkCameraManager.h>
@@ -40,12 +41,13 @@
 #include "frames.h"
 #include "io.h"
 #include "services.h"
+#include "surfaces.h"
 
 using namespace igsi;
 
 namespace {
 
-constexpr int kBack = 5, kWide = 6, kFront = 7, kAvc = 8, kHevc = 9, kZoom = 10;
+constexpr int kBack = 5, kWide = 6, kFront = 7, kAvc = 8, kHevc = 9, kZoom = 10, kSurfaces = 11;
 constexpr int kClearPoint = 2, kShutter = 1;
 constexpr int kLimit = 5;  // timed retries, and hardware errors, without a frame in between
 
@@ -338,10 +340,24 @@ struct Stream {
     int shots = 0;  // shutters not yet fired: no session, or the focus is moving
     int64_t shots_deadline = 0;
 
-    Stream(int fd, int lens) : fd(fd), lens(lens) {}
-    ~Stream() { release(); }
+    // The surface connection (surfaces.h): set once, closed with the stream.
+    std::atomic<int> channel{-1};
+    std::atomic<bool> channel_lost{false};
+    codecs::Surfaces surfaces;  // write
+    bool said_layout = false;   // write
+    int said_width = 0, said_height = 0;  // write: the first surface of each new size
+    int surface_frames = 0, byte_frames = 0, surfaces_written = 0;  // write
 
-    void cut() { shutdown(fd, SHUT_RDWR); }
+    Stream(int fd, int lens) : fd(fd), lens(lens) {}
+    ~Stream() {
+        release();
+        if (channel >= 0) close(channel);
+    }
+
+    void cut() {
+        shutdown(fd, SHUT_RDWR);
+        if (channel >= 0) shutdown(channel, SHUT_RDWR);
+    }
 
     void detach_torch() {
         if (torch_fd >= 0) close(torch_fd);
@@ -371,6 +387,50 @@ struct Stream {
     }
 };
 
+// A frame for a guest with a surface connection (surfaces.h). s.write is held. Deletes `image`.
+void send_to_surfaces(Stream& s, Reader& r, AImage* image, const Picture& p, int tag, int64_t ts) {
+    const int channel = s.channel;
+    uint8_t header[9] = {static_cast<uint8_t>(tag + 2)};
+    memcpy(header + 1, &ts, sizeof(ts));
+    if (!write_full(s.fd, header, sizeof(header))) {
+        AImage_delete(image);
+        return s.cut();
+    }
+    r.frame.resize(9 + static_cast<size_t>(p.width) * p.height * 3 / 2);
+    if (!s.said_layout) {
+        s.said_layout = true;
+        ALOGI("surfaces: camera %dx%d, pixel strides %d/%d, v-u %td, rotation %d", p.width,
+              p.height, p.y_pixel, p.u_pixel, p.v - p.u, p.rotation);
+    }
+    bool converted = false, payload = false;
+    int size[2] = {};
+    const bool usable = exchange_surfaces(channel, s.surfaces, p, r.frame, converted, payload,
+                                          s.surfaces_written, size);
+    if (size[0] && (size[0] != s.said_width || size[1] != s.said_height)) {
+        s.said_width = size[0];
+        s.said_height = size[1];
+        ALOGI("surfaces: %dx%d from %dx%d", size[0], size[1], p.width, p.height);
+    }
+    if (!usable) {
+        // Frames go through the stream from the next one on.
+        ALOGW("surface connection lost");
+        s.channel_lost = true;
+        shutdown(channel, SHUT_RDWR);
+        // This frame too: iOS waits for a still until it comes.
+        payload = true;
+    }
+    if (payload && !converted) {
+        to_nv12(&r.frame[9], p.width, p.height, p.rotation, p.y, p.y_row, p.y_pixel, p.u, p.u_row,
+                p.u_pixel, p.v, p.v_row, p.v_pixel);
+    }
+    AImage_delete(image);  // the camera's again while the guest reads
+    (payload ? s.byte_frames : s.surface_frames)++;
+    // The verdict, then the pixels where asked for: packed[8] is the verdict's place.
+    const uint8_t verdict = payload;
+    r.frame[8] = verdict;
+    if (!write_full(s.fd, &r.frame[8], payload ? r.frame.size() - 8 : 1)) s.cut();
+}
+
 // Runs on the reader's own thread.
 void on_image(void* context, AImageReader* reader) {
     Reader& r = *static_cast<Reader*>(context);
@@ -399,20 +459,28 @@ void on_image(void* context, AImageReader* reader) {
     const bool told = !s.sent_preview.empty();
     lock.unlock();
     if (ok && told) {
-        r.frame.resize(9 + static_cast<size_t>(w) * h * 3 / 2);
         // A shutter with no still stream takes a preview frame.
         int tag = r.still ? 1 : 0;
         if (!r.still && s.preview_shots > 0) {
             s.preview_shots--;
             tag = 1;
         }
-        r.frame[0] = tag;
-        memcpy(&r.frame[1], &ts, sizeof(ts));
-        to_nv12(&r.frame[9], w, h, s.rotation, data[0], row[0], pixel[0], data[1], row[1],
-                pixel[1], data[2], row[2], pixel[2]);
-        AImage_delete(image);  // the camera's again while the guest reads
-        lock.lock();
-        if (!write_full(s.fd, r.frame.data(), r.frame.size())) s.cut();
+        if (s.channel >= 0 && !s.channel_lost) {
+            const Picture p{data[0], data[1], data[2], row[0], pixel[0], row[1], pixel[1],
+                            row[2],  pixel[2], w,      h,      s.rotation};
+            lock.lock();
+            send_to_surfaces(s, r, image, p, tag, ts);
+        } else {
+            r.frame.resize(9 + static_cast<size_t>(w) * h * 3 / 2);
+            r.frame[0] = tag;
+            memcpy(&r.frame[1], &ts, sizeof(ts));
+            to_nv12(&r.frame[9], w, h, s.rotation, data[0], row[0], pixel[0], data[1], row[1],
+                    pixel[1], data[2], row[2], pixel[2]);
+            AImage_delete(image);  // the camera's again while the guest reads
+            lock.lock();
+            s.byte_frames++;
+            if (!write_full(s.fd, r.frame.data(), r.frame.size())) s.cut();
+        }
         s.retries = 0;
         s.errors = 0;
         s.wakes = 0;
@@ -864,7 +932,22 @@ void serve_stream(int fd, int lens) {
         g_current = nullptr;
         end_zoom_peers();
     }
-    ALOGI("stream ended");
+    ALOGI("stream ended: %d frames into surfaces only (%d surfaces written), %d with their bytes",
+          s.surface_frames, s.surfaces_written, s.byte_frames);
+}
+
+// The second connection of the current stream's guest (surfaces.h). True: the stream owns it.
+bool attach_surfaces(int fd) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (g_current == nullptr || g_current->channel >= 0) return false;
+    // A guest that stops answering must not hold the stream's frames for good.
+    timeval timeout{2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    const uint8_t hello = 1;
+    if (!write_full(fd, &hello, 1)) return false;
+    g_current->channel = fd;
+    return true;
 }
 
 // Host to guest: the back camera's largest zoom (float32 LE). Guest to host: [1, factor].
@@ -910,7 +993,9 @@ void serve(int fd) {
     uint8_t mode = 0;
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) == 0 && peer.uid == getuid() &&
         read_full(fd, &mode, 1)) {
-        if (mode == kAvc || mode == kHevc) {
+        if (mode == kSurfaces) {
+            if (attach_surfaces(fd)) return;
+        } else if (mode == kAvc || mode == kHevc) {
             serve_encoder(fd, mode == kHevc);
         } else if (mode == kZoom) {
             serve_zoom(fd);
