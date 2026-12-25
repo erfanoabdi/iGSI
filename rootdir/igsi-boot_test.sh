@@ -146,6 +146,25 @@ done
 # The graphics driver's record is the one new name.
 [ "$(ls -A "$t/data" | grep -v '^gpu-driver$')" = "$listed" ] || fail "iOS: new names in /data/igsi: $(ls -A "$t/data")"
 
+# init starts services with umask 077, and iOS goes by a file's mode. What a boot unpacks is for
+# all to read, also where an earlier image left a directory closed.
+if ! stat -c %a / >/dev/null 2>&1; then  # macOS's stat
+    stub "$t/bin/stat" <<'EOF'
+#!/bin/sh
+exec /usr/bin/stat -f %Lp "$3"
+EOF
+fi
+metal=$t/data/root/System/Library/Extensions/reims-graphics.bundle
+chmod 700 $metal $metal/_CodeSignature
+(umask 077; run "" >/dev/null)
+closed=$(for f in $(tar -tf "$here/../prebuilt/guest.tar"); do
+    while :; do
+        [ -z "$(find "$t/data/root/$f" -prune ! -perm -004)" ] || echo "$f"
+        case $f in (*/*) f=${f%/*} ;; (*) break ;; esac
+    done
+done | sort -u)
+[ -z "$closed" ] || fail "iOS: closed to iOS's users: $closed"
+
 while read s w h; do
     data "$t/data/$s" $w $h
     before=$(sums "$t/data") own=$(sums "$t/data/$s")
