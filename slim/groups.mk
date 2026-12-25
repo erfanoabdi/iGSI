@@ -36,8 +36,9 @@ IGSI_SLIM_mainline := \
     com.android.uwb \
     com.android.webapp \
 
-# Software codecs, extractors and transcoding. Sound is PCM and does not use them; a camera
-# or video feature would.
+# Software codecs, extractors and transcoding. Sound is PCM and does not use them. Neither does
+# iOS's video (codecs/): it takes only the vendor's hardware codecs, with libmediandk and
+# mediaserver from the system image, which no group may drop.
 IGSI_SLIM_media := \
     com.android.media \
     com.android.media.swcodec \

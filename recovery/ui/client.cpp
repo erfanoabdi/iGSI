@@ -139,17 +139,22 @@ void Setup::start(const std::string& dir, const std::string& bin, const std::str
 }
 
 void Setup::stop() {
+    if (mPid <= 0 && mFd < 0) return;
+    if (mPid > 0) kill(mPid, SIGTERM);
+    // What it says until it ends is still read: it may just be done. Putting the new root in
+    // its place is not cut short.
+    for (int i = 0; mFd >= 0 && (i < 50 || finishing()); i++) {
+        poll();
+        if (mFd >= 0) usleep(100000);
+    }
     if (mPid > 0) {
-        kill(mPid, SIGTERM);
-        for (int i = 0; i < 50 && waitpid(mPid, nullptr, WNOHANG) == 0; i++) usleep(100000);
-        if (waitpid(mPid, nullptr, WNOHANG) == 0) {
-            kill(mPid, SIGKILL);
-            waitpid(mPid, nullptr, 0);
-        }
+        kill(mPid, SIGKILL);
+        waitpid(mPid, nullptr, 0);
         mPid = -1;
     }
     if (mFd >= 0) close(mFd);
     mFd = -1;
+    if (!done) error.clear();  // stopped, not failed
 }
 
 void Setup::poll() {

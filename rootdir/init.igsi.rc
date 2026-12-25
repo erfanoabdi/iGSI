@@ -87,14 +87,6 @@ on property:igsi.adb=unset
 on property:persist.igsi.adb=*
     setprop igsi.adb ${persist.igsi.adb}
 
-# Root only where chosen (Recovery). Lineage refuses "adb root" without its Settings switch, but an
-# adbd started with service.adb.root=1 keeps root. Above the start below, so that it is set first.
-on property:persist.igsi.adb.root=1
-    setprop service.adb.root 1
-
-on property:persist.igsi.adb.root=0
-    setprop service.adb.root 0
-
 on property:igsi.adb=1
     setprop sys.usb.config adb
     start adbd

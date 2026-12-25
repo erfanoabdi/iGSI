@@ -47,6 +47,10 @@ int main() {
     EXPECT(compassCalibration(-1, 0.35f, &degrees) == 4);
     EXPECT(compassCalibration(3, 2.0f, &degrees) == 0);
 
+    EXPECT(proximityNear(0, 5) && !proximityNear(5, 5));
+    EXPECT(proximityNear(0, 1) && !proximityNear(1, 1) && !proximityNear(5, 1));
+    EXPECT(proximityNear(3, 0.1f) && !proximityNear(6, 0.1f));
+
     float xyz[3];
     lightXyz(100, xyz);
     EXPECT(xyz[1] == 100 && fabsf(xyz[0] - 95.0f) < 0.2f && fabsf(xyz[2] - 108.8f) < 0.2f);

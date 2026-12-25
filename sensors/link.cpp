@@ -38,7 +38,9 @@ namespace {
 using namespace igsi::motion;
 
 // hostlink.h's sensors, and the Compass app's.
-enum { kAccel = 1, kGyro, kMag, kMotion, kOrientation, kLight, kCompass, kSnapshot, kStreams };
+// (8, proximity, is added by patches/idroid/proximity.patch: an unpatched ikernel never asks.)
+enum { kAccel = 1, kGyro, kMag, kMotion, kOrientation, kLight, kCompass, kProximity, kSnapshot,
+       kStreams };
 constexpr int kWake = 100, kAccept = 101;  // looper idents beside the streams' own
 constexpr int kFastestUs = 5000;           // faster needs a permission; iOS asks 10000 at most
 constexpr int kSnapshotUs = 20000;
@@ -114,6 +116,7 @@ Value gRate, gAcceleration;                           // device motion
 Value gCompassRate, gCompassAccel, gCompassField, gCompassCalibrated;
 int gHeld;                                            // the orientation sent last
 bool gFirstAttitude;
+bool gNear;                                           // what proximity said last
 Snapshot gSnapshot;
 bool gSnapshotNorth;
 int64_t gSnapshotUntil;                               // ms; 0: nobody reads it
@@ -153,6 +156,22 @@ void enable(int index, const ASensor* s, uint32_t us) {
     stream.on[stream.count++] = s;
 }
 
+// A record after the time it happened: events are stamped on CLOCK_BOOTTIME, the link takes
+// CLOCK_MONOTONIC, which stops while the device sleeps.
+template <typename R>
+void send(int64_t boottime, const R& record) {
+    const uint64_t at = boottime - (clockNs(CLOCK_BOOTTIME) - clockNs(CLOCK_MONOTONIC));
+    struct __attribute__((packed)) {
+        TimeRecord time;
+        R record;
+    } out = {{magic("IDTM"), uint32_t(at), uint32_t(at >> 32), {}}, record};
+    gSend(&out, sizeof out);
+}
+
+void sample(int64_t at, uint32_t id, float x, float y, float z) {
+    send(at, SampleRecord{magic("IDSN"), id, {x, y, z}});
+}
+
 // Turns a stream's sensors on at `us`, or all off with 0.
 void apply(int index, uint32_t us) {
     Stream& stream = gStreams[index];
@@ -163,6 +182,11 @@ void apply(int index, uint32_t us) {
     if (index == kMotion) gRate = gAcceleration = {}, gFirstAttitude = true;
     if (index == kCompass) gCompassRate = gCompassAccel = gCompassField = gCompassCalibrated = {};
     if (index == kOrientation) gHeld = 0;
+    // Off while something was near: iOS must not be left believing it.
+    if (index == kProximity && !us && gNear) {
+        gNear = false;
+        sample(clockNs(CLOCK_BOOTTIME), kProximity, 0, 0, 0);
+    }
     if (index == kSnapshot) gSnapshot = {}, gSnapshot.heading = gSnapshot.headingError = -1;
     if (!us) return;
     if (!stream.queue) {
@@ -199,6 +223,9 @@ void apply(int index, uint32_t us) {
         case kLight:
             enable(index, sensor({ASENSOR_TYPE_LIGHT}), std::max(us, 50000u));
             break;
+        case kProximity:
+            enable(index, sensor({ASENSOR_TYPE_PROXIMITY}), us);
+            break;
         case kCompass: {
             const ASensor* attitude = sensor(
                     {ASENSOR_TYPE_ROTATION_VECTOR, ASENSOR_TYPE_GEOMAGNETIC_ROTATION_VECTOR});
@@ -233,25 +260,12 @@ void applyAll() {
         memcpy(wanted, gWanted, sizeof wanted);
         screen = gScreen;
     }
-    for (int i = kAccel; i < kSnapshot; i++) apply(i, screen ? wanted[i] : 0);
+    // Proximity stays on with the panel off: iOS turns it off itself because something is near.
+    for (int i = kAccel; i < kSnapshot; i++) {
+        apply(i, screen || i == kProximity ? wanted[i] : 0);
+    }
     if (!screen) gSnapshotUntil = 0;
     apply(kSnapshot, gSnapshotUntil ? kSnapshotUs : 0);
-}
-
-// A record after the time it happened: events are stamped on CLOCK_BOOTTIME, the link takes
-// CLOCK_MONOTONIC, which stops while the device sleeps.
-template <typename R>
-void send(int64_t boottime, const R& record) {
-    const uint64_t at = boottime - (clockNs(CLOCK_BOOTTIME) - clockNs(CLOCK_MONOTONIC));
-    struct __attribute__((packed)) {
-        TimeRecord time;
-        R record;
-    } out = {{magic("IDTM"), uint32_t(at), uint32_t(at >> 32), {}}, record};
-    gSend(&out, sizeof out);
-}
-
-void sample(int64_t at, uint32_t id, float x, float y, float z) {
-    send(at, SampleRecord{magic("IDSN"), id, {x, y, z}});
 }
 
 void deviceMotion(const ASensorEvent& e) {
@@ -360,6 +374,9 @@ void event(int index, const ASensorEvent& e) {
             return sample(e.timestamp, kLight, v[0], v[1], v[2]);
         case kCompass:
             return compass(e);
+        case kProximity:
+            gNear = proximityNear(e.distance, ASensor_getResolution(gStreams[index].on[0]));
+            return sample(e.timestamp, kProximity, gNear, 0, 0);
         case kSnapshot:
             return snapshot(e);
     }

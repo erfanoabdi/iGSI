@@ -25,6 +25,7 @@ cc_binary {
         "libbinder",
         "liblog",
         "libutils",
+        "process_info_service_aidl-cpp",
     ],
     static_libs: ["audio-permission-aidl-cpp"],
     system_ext_specific: true,
