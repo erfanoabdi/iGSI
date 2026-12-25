@@ -13,6 +13,7 @@
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -79,6 +80,11 @@ void volumeLink(const std::string& path) {
 
 constexpr int kTargetMs = 25;   // cushion before playing: absorbs a 21.3 ms guest IO cycle
 constexpr int kMaxLagMs = 120;  // older samples are dropped beyond this
+// The phone's output takes a while to start from standby (650 ms seen on the test phone). What
+// iOS sends meanwhile is kept, or the start of every sound is lost, and a short one altogether.
+// The lag allowed above applies once this much has been played.
+constexpr int kBacklogMs = 1500;
+constexpr int kSettleMs = 1000;
 constexpr int kIdleMs = 500;    // silence after which the stream stops
 
 // Samples between the socket and AAudio's callback.
@@ -87,7 +93,8 @@ struct Speaker {
     std::vector<float> ring;
     size_t head = 0, count = 0;  // in samples
     int channels = 2;
-    size_t target = 0;
+    size_t target = 0, lag = 0, settle = 0;  // in samples
+    size_t pulled = 0;                       // since the stream started
     bool primed = false;
     float gain = -1;
     std::atomic<bool> disconnected{false};
@@ -98,7 +105,8 @@ struct Speaker {
     void push(const float* data, size_t n) {
         std::lock_guard<std::mutex> hold(lock);
         for (size_t i = 0; i < n; i++) {
-            if (count == ring.size()) {  // too far behind: keep only the cushion
+            // Too far behind: keep only the cushion.
+            if (count == ring.size() || (pulled >= settle && count >= lag)) {
                 const size_t drop = count - target;
                 head = (head + drop) % ring.size();
                 count -= drop;
@@ -114,6 +122,7 @@ struct Speaker {
         std::lock_guard<std::mutex> hold(lock);
         if (gain < 0) gain = want;
         const float step = (want - gain) / std::max<size_t>(n, 1);  // ramp: no clicks
+        pulled += n;
         if (!primed && count >= target) primed = true;
         for (size_t i = 0; i < n; i++) {
             gain += step;
@@ -137,7 +146,7 @@ struct Speaker {
         ALOGI("played %zu ms, peak %.3f, %zu gaps, %zu ms dropped, volume %.2f",
               played * 1000 / channels / rate, peak, gaps, dropped * 1000 / channels / rate,
               gVolume.load());
-        played = dropped = gaps = 0;
+        pulled = played = dropped = gaps = 0;
         peak = 0;
     }
 
@@ -193,7 +202,9 @@ void playFrom(int fd) {
     Speaker speaker;
     speaker.channels = channels;
     speaker.target = static_cast<size_t>(rate) * kTargetMs / 1000 * channels;
-    speaker.ring.resize(static_cast<size_t>(rate) * kMaxLagMs / 1000 * channels);
+    speaker.lag = static_cast<size_t>(rate) * kMaxLagMs / 1000 * channels;
+    speaker.settle = static_cast<size_t>(rate) * kSettleMs / 1000 * channels;
+    speaker.ring.resize(static_cast<size_t>(rate) * kBacklogMs / 1000 * channels);
     AAudioStream* stream = nullptr;
     bool playing = false;
     int64_t last = 0;
@@ -304,6 +315,8 @@ void serveMic(int demand, const std::string& pcmPath) {
     AAudioStream* mic = nullptr;
     int pcm = -1, fade = 0;
     int64_t last = 0;
+    size_t recorded = 0;  // frames, and the loudest of them, for the log
+    int peak = 0;
     read(demand, requests, sizeof requests);  // what piled up while nobody listened
     for (;;) {
         if (last == 0) {
@@ -326,7 +339,9 @@ void serveMic(int demand, const std::string& pcmPath) {
                 mic = nullptr;
                 close(pcm);
                 pcm = -1;
-                ALOGI("microphone closed");
+                ALOGI("microphone closed: %zu ms, peak %.3f", recorded / 48, peak / 32768.0f);
+                recorded = 0;
+                peak = 0;
             }
             continue;
         }
@@ -358,7 +373,9 @@ void serveMic(int demand, const std::string& pcmPath) {
             usleep(5000);
             continue;
         }
+        recorded += n;
         for (int i = 0; i < n; i++) {
+            peak = std::max(peak, abs(samples[i]));
             // iOS applies its own gain to a digital microphone: leave it headroom.
             int v = samples[i] / 8;
             if (fade + i < 48) v = v * (fade + i) / 48;
