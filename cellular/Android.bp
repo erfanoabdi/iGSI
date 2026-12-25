@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// igsi-cellular: the SIM cards' status for iOS, and mobile data, from the radio HAL.
+// igsi-cellular: the SIM cards' status and mobile data for iOS, and the modem it drives, from the
+// radio HAL.
 // prebuilt/idroid-cellular is iDroid's daemon in iOS, unmodified from the release APK
 // (assets/cellular; GPL-3.0, source guest/cellular of the commit in ../README.md).
 cc_binary {
@@ -25,9 +26,11 @@ cc_binary {
         "android.hardware.radio-V4-ndk",
         "android.hardware.radio.config-V4-ndk",
         "android.hardware.radio.data-V4-ndk",
+        "android.hardware.radio.messaging-V4-ndk",
         "android.hardware.radio.modem-V4-ndk",
         "android.hardware.radio.network-V4-ndk",
         "android.hardware.radio.sim-V4-ndk",
+        "android.hardware.radio.voice-V4-ndk",
         "dnsresolver_aidl_interface-V17-cpp",
     ],
     shared_libs: [

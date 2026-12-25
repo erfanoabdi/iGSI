@@ -26,6 +26,13 @@ struct Device {
     std::string imei, svn;
 };
 
+// An answer that says only whether.
+struct Done {};
+
+struct Operator {
+    std::string longName, numeric;
+};
+
 struct Slot {
     Replies replies;
     sp<IRadio> radio;
@@ -60,8 +67,23 @@ struct Response : stubs::HidlResponse {
         return ok(i, v);
     }
     Return<void> getOperatorResponse(const RadioResponseInfo& i, const hidl_string& longName,
-                                     const hidl_string&, const hidl_string&) override {
-        return ok(i, std::string(longName));
+                                     const hidl_string&, const hidl_string& numeric) override {
+        return ok(i, Operator{longName, numeric});
+    }
+    Return<void> getCurrentCallsResponse(const RadioResponseInfo& i,
+                                         const hidl_vec<Call>& v) override {
+        return ok(i, std::vector<Call>(v));
+    }
+    Return<void> dialResponse(const RadioResponseInfo& i) override { return ok(i, Done{}); }
+    Return<void> acceptCallResponse(const RadioResponseInfo& i) override { return ok(i, Done{}); }
+    Return<void> hangupConnectionResponse(const RadioResponseInfo& i) override {
+        return ok(i, Done{});
+    }
+    Return<void> sendSmsResponse(const RadioResponseInfo& i, const SendSmsResult& v) override {
+        return ok(i, v);
+    }
+    Return<void> acknowledgeLastIncomingGsmSmsResponse(const RadioResponseInfo& i) override {
+        return ok(i, Done{});
     }
     Return<void> getIMSIForAppResponse(const RadioResponseInfo& i, const hidl_string& v) override {
         return ok(i, std::string(v).substr(0, 6));
@@ -90,19 +112,46 @@ struct Response : stubs::HidlResponse {
 
 struct Indication : stubs::HidlIndication {
     Slot* slot;
-    explicit Indication(Slot* s) : slot(s) {}
+    const Events* events;
+    int number;
+    Indication(Slot* s, const Events* e, int n) : slot(s), events(e), number(n) {}
     void onType(RadioIndicationType type) override {
         if (type == RadioIndicationType::UNSOLICITED_ACK_EXP) slot->radio->responseAcknowledgement();
     }
+    Return<void> networkStateChanged(RadioIndicationType type) override {
+        onType(type);
+        events->changed();
+        return Void();
+    }
+    Return<void> callStateChanged(RadioIndicationType type) override {
+        onType(type);
+        events->changed();
+        return Void();
+    }
+    Return<void> newSms(RadioIndicationType type, const hidl_vec<uint8_t>& pdu) override {
+        onType(type);
+        events->sms(number, std::vector<uint8_t>(pdu));
+        return Void();
+    }
 };
 
+std::string hex(const uint8_t* from, const uint8_t* to) {
+    std::string out;
+    for (; from != to; ++from) {
+        out += "0123456789ABCDEF"[*from >> 4];
+        out += "0123456789ABCDEF"[*from & 15];
+    }
+    return out;
+}
+
 template <class T>
-bool get(Slot& s, int32_t serial, const Return<void>& sent, T* out) {
+bool get(Slot& s, int32_t serial, const Return<void>& sent, T* out,
+         std::chrono::seconds timeout = std::chrono::seconds(5)) {
     if (!sent.isOk()) {
         s.replies.drop(serial);
         return false;
     }
-    auto r = s.replies.take(serial);
+    auto r = s.replies.take(serial, timeout);
     if (!r || r->error != 0 || !std::any_cast<T>(&r->value)) return false;
     *out = std::move(*std::any_cast<T>(&r->value));
     return true;
@@ -110,14 +159,14 @@ bool get(Slot& s, int32_t serial, const Return<void>& sent, T* out) {
 
 class HidlRadio : public Radio {
   public:
-    bool open() {
+    bool open(const Events* events) {
         for (int i = 0; i < kSims; i++) {
             auto s = std::make_unique<Slot>();
             // The first is waited for; a second may be declared by a phone that has one card.
             const std::string name = "slot" + std::to_string(i + 1);
             s->radio = i ? IRadio::tryGetService(name) : IRadio::getService(name);
             if (s->radio == nullptr) break;
-            if (!s->radio->setResponseFunctions(new Response(s.get()), new Indication(s.get()))
+            if (!s->radio->setResponseFunctions(new Response(s.get()), new Indication(s.get(), events, i))
                          .isOk()) {
                 s.release();  // the HAL may hold the callbacks, and they this
                 break;
@@ -157,6 +206,7 @@ class HidlRadio : public Radio {
         if (!get(s, n, s.radio->getIccCardStatus(n), &card)) return false;
         if (card.cardState != CardState::PRESENT) return true;
         out->present = true;
+        calls(s, &out->calls);
 
         VoiceRegStateResult voice;
         DataRegStateResult data;
@@ -184,10 +234,72 @@ class HidlRadio : public Radio {
             if (strength.tdScdma.rscp <= 120) v.tdscdma = 120 - strength.tdScdma.rscp;
             v.lte = strength.lte.rsrp;
             out->bars = bars(out->rat, v);
+            if (strength.lte.rsrp > 0 && strength.lte.rsrp < 200) out->rsrp = -strength.lte.rsrp;
+            if (strength.lte.rsrq > 0 && strength.lte.rsrq < 40) out->rsrq = -strength.lte.rsrq;
+            const int asu = out->rat == 14 || out->rat == 19 ? strength.lte.signalStrength
+                                                             : strength.gw.signalStrength;
+            if (asu >= 0 && asu <= 31) out->rssi = 2 * asu - 113;
         }
         n = s.replies.next();
-        get(s, n, s.radio->getOperator(n), &out->carrier);
+        Operator op;
+        if (get(s, n, s.radio->getOperator(n), &op)) {
+            out->carrier = op.longName;
+            parseNumeric(op.numeric, &out->mcc, &out->mnc);
+        }
         return true;
+    }
+
+    bool sendSms(int slot, const std::vector<uint8_t>& pdu, uint16_t* ref) override {
+        Slot& s = *slots_[slot];
+        // The service centre's address (empty: the card's own), then the TPDU.
+        if (pdu.empty() || 1u + pdu[0] >= pdu.size()) return false;
+        const uint8_t* tpdu = pdu.data() + 1 + pdu[0];
+        GsmSmsMessage m;
+        if (pdu[0]) m.smscPdu = hex(pdu.data(), tpdu);
+        m.pdu = hex(tpdu, pdu.data() + pdu.size());
+        const int32_t n = s.replies.next();
+        SendSmsResult result;
+        if (!get(s, n, s.radio->sendSms(n, m), &result, std::chrono::seconds(60))) return false;
+        *ref = result.messageRef;
+        return true;
+    }
+
+    bool ackSms(int slot, bool stored) override {
+        Slot& s = *slots_[slot];
+        const int32_t n = s.replies.next();
+        Done done;
+        return get(s, n,
+                   s.radio->acknowledgeLastIncomingGsmSms(
+                           n, stored, SmsAcknowledgeFailCause::UNSPECIFIED_ERROR),
+                   &done);
+    }
+
+    bool dial(int slot, const std::string& number, int* index) override {
+        Slot& s = *slots_[slot];
+        Dial d = {};
+        d.address = number;
+        const int32_t n = s.replies.next();
+        Done done;
+        if (!get(s, n, s.radio->dial(n, d), &done)) return false;
+        std::vector<igsi::modem::Call> now;
+        calls(s, &now);
+        for (const auto& c : now)
+            if (!c.incoming && (c.state == 2 || c.state == 3)) *index = c.index;
+        return true;
+    }
+
+    bool answerCall(int slot) override {
+        Slot& s = *slots_[slot];
+        const int32_t n = s.replies.next();
+        Done done;
+        return get(s, n, s.radio->acceptCall(n), &done);
+    }
+
+    bool hangup(int slot, int index) override {
+        Slot& s = *slots_[slot];
+        const int32_t n = s.replies.next();
+        Done done;
+        return get(s, n, s.radio->hangup(n, index), &done);
     }
 
     bool canData(int) const override { return true; }
@@ -274,17 +386,28 @@ class HidlRadio : public Radio {
     }
 
   private:
+    void calls(Slot& s, std::vector<igsi::modem::Call>* out) {
+        std::vector<Call> calls;
+        const int32_t n = s.replies.next();
+        if (!get(s, n, s.radio->getCurrentCalls(n), &calls)) return;
+        for (const Call& c : calls) {
+            if (!c.isVoice) continue;
+            out->push_back({static_cast<uint8_t>(c.index), static_cast<uint8_t>(c.state), c.isMT,
+                            c.number});
+        }
+    }
+
     std::vector<std::unique_ptr<Slot>> slots_;
 };
 
 }  // namespace
 
-std::unique_ptr<Radio> hidlRadio() {
+std::unique_ptr<Radio> hidlRadio(const Events* events) {
     ::android::hardware::configureRpcThreadpool(2, false /* callerWillJoin */);
     // Without this no thread takes the HAL's answers.
     ::android::hardware::ProcessState::self()->startThreadPool();
     auto r = std::make_unique<HidlRadio>();
-    if (!r->open()) return nullptr;
+    if (!r->open(events)) return nullptr;
     return r;
 }
 

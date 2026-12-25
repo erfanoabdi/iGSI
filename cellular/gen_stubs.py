@@ -12,7 +12,8 @@ import pathlib
 import re
 import sys
 
-AIDL = {"sim": "Sim", "network": "Network", "modem": "Modem", "data": "Data"}
+AIDL = {"sim": "Sim", "network": "Network", "modem": "Modem", "data": "Data",
+        "voice": "Voice", "messaging": "Messaging"}
 HEAD = "// SPDX-License-Identifier: GPL-3.0-or-later\n// Made by gen_stubs.py; do not edit.\n#pragma once\n"
 
 

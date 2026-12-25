@@ -14,8 +14,28 @@ tmp = pathlib.Path(tempfile.mkdtemp())
 (tmp / "log").mkdir()
 (tmp / "log/log.h").write_text("#include <stdio.h>\n" + "".join(
     f'#define ALOG{k}(...) (fprintf(stderr, __VA_ARGS__), fputc(10, stderr))\n' for k in "IWE"))
-(tmp / "main.cpp").write_text('#include <unistd.h>\n#include "server.h"\n'
-                              "int main() { igsi::modem::start(); pause(); }\n")
+(tmp / "main.cpp").write_text(r"""
+#include <unistd.h>
+#include "server.h"
+using namespace igsi::modem;
+struct Fake : Backend {
+    bool sendSms(int, const std::vector<uint8_t>&, uint16_t* ref) override {
+        sleep(1);
+        *ref = 7;
+        return true;
+    }
+};
+int main() {
+    static Fake fake;
+    setBackend(&fake);
+    start();
+    sleep(2);
+    Phone phone;
+    phone.slots[0].known = phone.slots[1].known = true;
+    setPhone(phone);
+    pause();
+}
+""")
 subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                 "-pthread", f'-DIGSI_MODEM_ROOT="{tmp}"', f"-I{tmp}", f"-I{here}",
                 str(here / "server.cpp"), str(tmp / "main.cpp"), "-o", str(tmp / "modem")], check=True)
@@ -96,6 +116,24 @@ try:
     start = client(name)
     send(start, 3, 7, scalars=(1,), wanted=16)
     assert answer(start)[0] == 0
+    # A send takes the radio a while: the reads go on meanwhile, and its answer comes after.
+    reader = client(name)
+
+    def frame():
+        send(reader, METHOD, 3, scalars=(0x1000, 4096), wanted=16, capacity=4096)
+        result, _, data = answer(reader)
+        assert result == 0
+        return data
+
+    # TLV 1: format 6 (GSM/WCDMA), a PDU of 3 bytes.
+    tlvs = bytes([1, 6, 0, 6, 3, 0, 0, 0x11, 0x22])
+    body = bytes([0, 5, 1, 0, 1, 0, 0x20, 0, len(tlvs), 0]) + tlvs
+    message = bytes([1, len(body) + 2, 0]) + body
+    send(writer, METHOD, 2, message, scalars=(0, 0))
+    assert answer(writer) == (0, (), b"")
+    data = frame()
+    assert data[4] == 5 and data[9:11] == bytes([0x20, 0]), data.hex()
+    assert data.endswith(bytes([1, 2, 0, 7, 0])), data.hex()
     print("ok")
 finally:
     daemon.kill()

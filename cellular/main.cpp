@@ -4,7 +4,11 @@
 // CellularLink.java asks TelephonyManager, and sends the same record to ikernel (through
 // igsi-battery, battery/relay.h) for guest/cellular's daemon to show in iOS's status bar. With
 // mobile data turned on it also connects, while there is no Wi-Fi: netd's default network is
-// then the SIM card's, and iOS uses it as any other. iOS itself has no modem: no calls, no SMS.
+// then the SIM card's, and iOS uses it as any other.
+//
+// It is also the modem iOS's CommCenter drives (modem/): registration, messages and calls go
+// between it and the radio HAL. iOS cannot read a SIM card's files yet, so it does not use a
+// card for those, and there is no sound in a call.
 //
 //   persist.igsi.cellular.roaming=1  ... while roaming too
 //   persist.igsi.cellular.slot=2     ... over the second SIM card, not the first
@@ -27,6 +31,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 
@@ -158,29 +163,43 @@ int main(int argc, char** argv) {
     sigemptyset(&stop);
     sigaddset(&stop, SIGTERM);
     sigaddset(&stop, SIGINT);
+    sigaddset(&stop, SIGUSR1);  // the HAL has something new: look now
     sigprocmask(SIG_BLOCK, &stop, nullptr);
 
-    if (!print) igsi::modem::start();
+    static const Events events = {
+            [] { kill(getpid(), SIGUSR1); },
+            [](int slot, std::vector<uint8_t> pdu) {
+                igsi::modem::incomingSms(slot, std::move(pdu));
+            },
+    };
     if (!print) netDown("");  // what a run that was killed left; before waiting for the HAL
     ABinderProcess_setThreadPoolMaxThreadCount(2);
     ABinderProcess_startThreadPool();
-    std::unique_ptr<Radio> radio = aidlRadio();
+    std::unique_ptr<Radio> radio = aidlRadio(&events);
     const char* kind = "AIDL";
     if (!radio) {
-        radio = hidlRadio();
+        radio = hidlRadio(&events);
         kind = "HIDL";
     }
     if (!radio) {
         ALOGE("no radio HAL");
+        if (!print) igsi::modem::start();
+        sigdelset(&stop, SIGUSR1);
         int signal;
         sigwait(&stop, &signal);  // ending would only have init start us again
         return 0;
     }
     ALOGI("radio HAL %s, %d slot(s)", kind, radio->slots());
+    if (!print) {
+        igsi::modem::setBackend(radio.get());
+        igsi::modem::start();
+    }
 
     const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     bool powered[kSims] = {};
     SimState sims[kSims];
+    bool known[kSims] = {};
+    igsi::modem::Phone last_phone;
     Data data;
     if (!print) data.endLeftover(*radio);
     Record last = {};
@@ -198,13 +217,26 @@ int main(int argc, char** argv) {
             if (s.present && !powered[i]) powered[i] = radio->powerOn(i);
             if (got) {
                 sims[i] = s;
+                known[i] = true;
                 silent = 0;
             } else if (++silent > 12) {
                 data.stop(*radio);
                 return 1;  // a HAL that died: init starts us again
             }
         }
-        if (!print) data.step(*radio, sims);
+        if (!print) {
+            data.step(*radio, sims);
+            igsi::modem::Phone phone;
+            for (int i = 0; i < radio->slots(); i++) {
+                const SimState& s = sims[i];
+                phone.slots[i] = {known[i], s.present, s.registered, s.dataRegistered, s.roaming,
+                                  s.rat,    s.mcc,     s.mnc,        s.carrier,        s.rssi,
+                                  s.rsrp,   s.rsrq,    s.calls};
+            }
+            // A phone with one slot has no card in the other.
+            for (int i = radio->slots(); i < kSims; i++) phone.slots[i].known = true;
+            if (phone != last_phone) igsi::modem::setPhone(last_phone = phone);
+        }
         if (!print && !identified) {
             identified = true;
             for (int i = 0; i < radio->slots(); i++) {
@@ -242,7 +274,8 @@ int main(int argc, char** argv) {
         }
 
         const timespec wait = {kPeriod, 0};
-        if (sigtimedwait(&stop, nullptr, &wait) > 0) break;
+        const int signal = sigtimedwait(&stop, nullptr, &wait);
+        if (signal > 0 && signal != SIGUSR1) break;
     }
     data.stop(*radio);
     Record none = {};

@@ -5,6 +5,7 @@
 #include <any>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -12,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "modem/phone.h"
 #include "pure.h"
 
 namespace igsi::cellular {
@@ -24,9 +26,19 @@ struct SimState {
     int rat = 0;  // the HAL's RadioTechnology
     uint8_t bars = 0;
     std::string carrier;
+    // For the modem iOS sees (modem/phone.h).
+    uint16_t mcc = 0, mnc = 0;
+    int rssi = 0, rsrp = 0, rsrq = 0;  // dBm, dBm, dB; 0: not known
+    std::vector<igsi::modem::Call> calls;
 };
 
-class Radio {
+// What the HAL says unasked. Called on its threads.
+struct Events {
+    std::function<void()> changed;  // calls or the network
+    std::function<void(int slot, std::vector<uint8_t> pdu)> sms;
+};
+
+class Radio : public igsi::modem::Backend {
   public:
     virtual ~Radio() = default;
     virtual int slots() const = 0;
@@ -48,9 +60,17 @@ class Radio {
     virtual void stopData(int, int /* cid */) {}
 };
 
-// Null where the phone has no such HAL.
-std::unique_ptr<Radio> aidlRadio();
-std::unique_ptr<Radio> hidlRadio();
+// The network's number as getOperator gives it: MCC (3 digits), then MNC.
+inline void parseNumeric(const std::string& s, uint16_t* mcc, uint16_t* mnc) {
+    if (s.size() < 5 || s.size() > 6 || s.find_first_not_of("0123456789") != std::string::npos)
+        return;
+    *mcc = atoi(s.substr(0, 3).c_str());
+    *mnc = atoi(s.substr(3).c_str());
+}
+
+// Null where the phone has no such HAL. `events` lives as long.
+std::unique_ptr<Radio> aidlRadio(const Events* events);
+std::unique_ptr<Radio> hidlRadio(const Events* events);
 
 // Turns the HAL's callbacks back into calls that return: by the request's serial number.
 class Replies {

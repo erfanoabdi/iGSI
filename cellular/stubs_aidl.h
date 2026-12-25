@@ -9,6 +9,10 @@
 #include <aidl/android/hardware/radio/modem/BnRadioModemIndication.h>
 #include <aidl/android/hardware/radio/data/BnRadioDataResponse.h>
 #include <aidl/android/hardware/radio/data/BnRadioDataIndication.h>
+#include <aidl/android/hardware/radio/voice/BnRadioVoiceResponse.h>
+#include <aidl/android/hardware/radio/voice/BnRadioVoiceIndication.h>
+#include <aidl/android/hardware/radio/messaging/BnRadioMessagingResponse.h>
+#include <aidl/android/hardware/radio/messaging/BnRadioMessagingIndication.h>
 
 namespace igsi::stubs {
 
@@ -207,6 +211,108 @@ class DataIndication : public ::aidl::android::hardware::radio::data::BnRadioDat
     ::ndk::ScopedAStatus pcoData(::aidl::android::hardware::radio::RadioIndicationType in_type, const ::aidl::android::hardware::radio::data::PcoDataInfo&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus unthrottleApn(::aidl::android::hardware::radio::RadioIndicationType in_type, const ::aidl::android::hardware::radio::data::DataProfileInfo&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
     ::ndk::ScopedAStatus slicingConfigChanged(::aidl::android::hardware::radio::RadioIndicationType in_type, const ::aidl::android::hardware::radio::data::SlicingConfig&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+};
+
+class VoiceResponse : public ::aidl::android::hardware::radio::voice::BnRadioVoiceResponse {
+  public:
+    virtual void onInfo(const ::aidl::android::hardware::radio::RadioResponseInfo&) {}
+    ::ndk::ScopedAStatus acceptCallResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus acknowledgeRequest(int32_t) override { return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus cancelPendingUssdResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus conferenceResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus dialResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus emergencyDialResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus exitEmergencyCallbackModeResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus explicitCallTransferResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getCallForwardStatusResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const std::vector<::aidl::android::hardware::radio::voice::CallForwardInfo>&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getCallWaitingResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, bool, int32_t) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getClipResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, ::aidl::android::hardware::radio::voice::ClipStatus) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getClirResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, int32_t, int32_t) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getCurrentCallsResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const std::vector<::aidl::android::hardware::radio::voice::Call>&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getLastCallFailCauseResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const ::aidl::android::hardware::radio::voice::LastCallFailCauseInfo&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getMuteResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, bool) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getPreferredVoicePrivacyResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, bool) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getTtyModeResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, ::aidl::android::hardware::radio::voice::TtyMode) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus handleStkCallSetupRequestFromSimResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus hangupConnectionResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus hangupForegroundResumeBackgroundResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus hangupWaitingOrBackgroundResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus isVoNrEnabledResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, bool) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus rejectCallResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendBurstDtmfResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendCdmaFeatureCodeResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendDtmfResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendUssdResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus separateConnectionResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setCallForwardResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setCallWaitingResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setClirResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setMuteResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setPreferredVoicePrivacyResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setTtyModeResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setVoNrEnabledResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus startDtmfResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus stopDtmfResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus switchWaitingOrHoldingAndActiveResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+};
+
+class VoiceIndication : public ::aidl::android::hardware::radio::voice::BnRadioVoiceIndication {
+  public:
+    virtual void onType(::aidl::android::hardware::radio::RadioIndicationType) {}
+    ::ndk::ScopedAStatus callRing(::aidl::android::hardware::radio::RadioIndicationType in_type, bool, const ::aidl::android::hardware::radio::voice::CdmaSignalInfoRecord&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus callStateChanged(::aidl::android::hardware::radio::RadioIndicationType in_type) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus cdmaCallWaiting(::aidl::android::hardware::radio::RadioIndicationType in_type, const ::aidl::android::hardware::radio::voice::CdmaCallWaiting&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus cdmaInfoRec(::aidl::android::hardware::radio::RadioIndicationType in_type, const std::vector<::aidl::android::hardware::radio::voice::CdmaInformationRecord>&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus cdmaOtaProvisionStatus(::aidl::android::hardware::radio::RadioIndicationType in_type, ::aidl::android::hardware::radio::voice::CdmaOtaProvisionStatus) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus currentEmergencyNumberList(::aidl::android::hardware::radio::RadioIndicationType in_type, const std::vector<::aidl::android::hardware::radio::voice::EmergencyNumber>&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus enterEmergencyCallbackMode(::aidl::android::hardware::radio::RadioIndicationType in_type) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus exitEmergencyCallbackMode(::aidl::android::hardware::radio::RadioIndicationType in_type) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus indicateRingbackTone(::aidl::android::hardware::radio::RadioIndicationType in_type, bool) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus onSupplementaryServiceIndication(::aidl::android::hardware::radio::RadioIndicationType in_type, const ::aidl::android::hardware::radio::voice::StkCcUnsolSsResult&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus onUssd(::aidl::android::hardware::radio::RadioIndicationType in_type, ::aidl::android::hardware::radio::voice::UssdModeType, const std::string&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus resendIncallMute(::aidl::android::hardware::radio::RadioIndicationType in_type) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus srvccStateNotify(::aidl::android::hardware::radio::RadioIndicationType in_type, ::aidl::android::hardware::radio::voice::SrvccState) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus stkCallControlAlphaNotify(::aidl::android::hardware::radio::RadioIndicationType in_type, const std::string&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus stkCallSetup(::aidl::android::hardware::radio::RadioIndicationType in_type, int64_t) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+};
+
+class MessagingResponse : public ::aidl::android::hardware::radio::messaging::BnRadioMessagingResponse {
+  public:
+    virtual void onInfo(const ::aidl::android::hardware::radio::RadioResponseInfo&) {}
+    ::ndk::ScopedAStatus acknowledgeIncomingGsmSmsWithPduResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus acknowledgeLastIncomingCdmaSmsResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus acknowledgeLastIncomingGsmSmsResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus acknowledgeRequest(int32_t) override { return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus deleteSmsOnRuimResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus deleteSmsOnSimResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getCdmaBroadcastConfigResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const std::vector<::aidl::android::hardware::radio::messaging::CdmaBroadcastSmsConfigInfo>&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getGsmBroadcastConfigResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const std::vector<::aidl::android::hardware::radio::messaging::GsmBroadcastSmsConfigInfo>&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus getSmscAddressResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const std::string&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus reportSmsMemoryStatusResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendCdmaSmsExpectMoreResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const ::aidl::android::hardware::radio::messaging::SendSmsResult&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendCdmaSmsResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const ::aidl::android::hardware::radio::messaging::SendSmsResult&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendImsSmsResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const ::aidl::android::hardware::radio::messaging::SendSmsResult&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendSmsExpectMoreResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const ::aidl::android::hardware::radio::messaging::SendSmsResult&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus sendSmsResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, const ::aidl::android::hardware::radio::messaging::SendSmsResult&) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setCdmaBroadcastActivationResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setCdmaBroadcastConfigResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setGsmBroadcastActivationResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setGsmBroadcastConfigResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus setSmscAddressResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus writeSmsToRuimResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, int32_t) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus writeSmsToSimResponse(const ::aidl::android::hardware::radio::RadioResponseInfo& in_info, int32_t) override { onInfo(in_info); return ::ndk::ScopedAStatus::ok(); }
+};
+
+class MessagingIndication : public ::aidl::android::hardware::radio::messaging::BnRadioMessagingIndication {
+  public:
+    virtual void onType(::aidl::android::hardware::radio::RadioIndicationType) {}
+    ::ndk::ScopedAStatus cdmaNewSms(::aidl::android::hardware::radio::RadioIndicationType in_type, const ::aidl::android::hardware::radio::messaging::CdmaSmsMessage&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus cdmaRuimSmsStorageFull(::aidl::android::hardware::radio::RadioIndicationType in_type) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus newBroadcastSms(::aidl::android::hardware::radio::RadioIndicationType in_type, const std::vector<uint8_t>&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus newSms(::aidl::android::hardware::radio::RadioIndicationType in_type, const std::vector<uint8_t>&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus newSmsOnSim(::aidl::android::hardware::radio::RadioIndicationType in_type, int32_t) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus newSmsStatusReport(::aidl::android::hardware::radio::RadioIndicationType in_type, const std::vector<uint8_t>&) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
+    ::ndk::ScopedAStatus simSmsStorageFull(::aidl::android::hardware::radio::RadioIndicationType in_type) override { onType(in_type); return ::ndk::ScopedAStatus::ok(); }
 };
 
 }  // namespace igsi::stubs
