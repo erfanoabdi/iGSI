@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -131,17 +132,56 @@ void setBrightness(float slider) {
     if (status != NO_ERROR) ALOGW("brightness %.2f: error %d", level, status);
 }
 
+std::mutex gPowerLock;
+bool gPowered = true, gLowPower = false;  // guarded by gPowerLock
+
+// android::hardware::graphics::composer's PowerMode: OFF, DOZE, ON. SurfaceFlinger makes DOZE
+// ON where the panel has none.
+int powerMode() {
+    return !gPowered ? 0 : gLowPower ? 1 : 2;
+}
+
 void setPanelPower(bool on) {
-    static bool powered = true;
-    static std::mutex lock;
-    std::lock_guard<std::mutex> hold(lock);
-    if (on == powered) return;
-    powered = on;
+    std::lock_guard<std::mutex> hold(gPowerLock);
+    if (on == gPowered) return;
+    gPowered = on;
     igsi_link_set_powered(on);
     __system_property_set("igsi.screen", on ? "1" : "0");  // igsi-location
-    SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
+    SurfaceComposerClient::setDisplayPowerMode(gDisplay, powerMode());
     igsi::extdisplay::screen(on);  // last: the phone's own does not wait for it
     ALOGI("panel %s", on ? "on" : "off");
+}
+
+// The panel's low-power mode, for iOS's Always-On display. The panel stays on.
+void setLowPower(bool low) {
+    std::lock_guard<std::mutex> hold(gPowerLock);
+    if (low == gLowPower) return;
+    gLowPower = low;
+    if (!gPowered) return;
+    SurfaceComposerClient::setDisplayPowerMode(gDisplay, powerMode());
+    ALOGI("panel %s", low ? "in low power" : "on");
+}
+
+// igsi-ambient (ambient/guest) keeps a file there while iOS shows its Always-On display.
+// persist.igsi.always_on.doze=0 leaves the panel as it is: some draw nothing in that mode.
+void watchAlwaysOn() {
+    constexpr char kDir[] = "/data/igsi/root/private/var/idroid";
+    constexpr char kFile[] = "/data/igsi/root/private/var/idroid/always-on";
+    for (;; sleep(5)) {
+        const int fd = inotify_init1(IN_CLOEXEC);
+        // iOS makes the directory in its first boot.
+        if (fd >= 0 && inotify_add_watch(fd, kDir, IN_CREATE | IN_DELETE | IN_MOVE |
+                                                           IN_DELETE_SELF | IN_MOVE_SELF) >= 0) {
+            alignas(inotify_event) char events[4096];
+            do {
+                char doze[PROP_VALUE_MAX] = "";
+                __system_property_get("persist.igsi.always_on.doze", doze);
+                setLowPower(access(kFile, F_OK) == 0 && strcmp(doze, "0") != 0);
+            } while (access(kDir, F_OK) == 0 && read(fd, events, sizeof events) > 0);
+        }
+        if (fd >= 0) close(fd);
+        setLowPower(false);
+    }
 }
 
 bool openScreen(int32_t z) {
@@ -369,6 +409,7 @@ void panelLink(const char* path) {
             gLink = -1;
             close(fd);
         }
+        setLowPower(false);
         setPanelPower(true);  // never left dark with nobody to say otherwise
         igsi::sensors::closed();
         igsi::input::closed();
@@ -720,6 +761,7 @@ int main(int argc, char** argv) {
     std::thread([ends] {
         int sig;
         sigwait(&ends, &sig);
+        setLowPower(false);
         setPanelPower(true);
         _exit(0);
     }).detach();
@@ -728,5 +770,6 @@ int main(int argc, char** argv) {
                        [] { return gPictureSize.load(); });
     igsi::extdisplay::start(gClient, gRoot);
     std::thread(panelLink, path).detach();
+    if (is("")) std::thread(watchAlwaysOn).detach();
     inputLoop();
 }
