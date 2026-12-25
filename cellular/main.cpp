@@ -186,8 +186,7 @@ int main(int argc, char** argv) {
     int silent = 0;
 
     while (true) {
-        const bool on = print || enabled();
-        for (int i = 0; on && i < radio->slots(); i++) {
+        for (int i = 0; i < radio->slots(); i++) {
             SimState s;
             const bool got = radio->read(i, &s);
             // Only for a card, which is seen with the radio off too, when the rest may fail.
@@ -205,7 +204,7 @@ int main(int argc, char** argv) {
         Record r = {};
         r.magic = igsi::kSimRecord;
         int out = 0;
-        for (int i = 0; on && i < radio->slots(); i++) {
+        for (int i = 0; i < radio->slots(); i++) {
             if (!sims[i].present) continue;  // the first card there is goes first
             Sim& sim = r.sims[out++];
             sim.status = sims[i].registered ? kStatusConnected : kStatusNoService;
