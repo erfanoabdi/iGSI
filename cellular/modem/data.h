@@ -105,8 +105,13 @@ class DataService {
     }
 
     DataWish wish() const {
-        DataWish w = wish_;
-        w.held = !holds_.empty();
+        DataWish w = wish_;  // the switch and the count
+        if (holds_.empty()) return w;
+        const Hold& newest = holds_.back();
+        w.held = true;
+        w.slot = newest.slot;
+        w.roaming = newest.roaming;
+        w.apn = newest.apn;
         return w;
     }
 
@@ -126,6 +131,7 @@ class DataService {
         int channel;
         uint8_t client;
         int slot;
+        bool roaming;
         IosApn apn;
         Message request;
         bool connected = false;
@@ -207,10 +213,8 @@ class DataService {
             refused(r.tlvs, kCallManager, 0);
             return true;
         }
-        wish_.slot = c.slot;
-        wish_.roaming = s.roaming;
-        wish_.apn = apn;
-        holds_.push_back({++handle_, ++wish_.seq, c.channel, request.client, c.slot, apn, request});
+        holds_.push_back({++handle_, ++wish_.seq, c.channel, request.client, c.slot, s.roaming, apn,
+                          request});
         return false;
     }
 
@@ -380,9 +384,9 @@ class DataService {
 
     // TLV 0x10: how many, then technology (0 3GPP, 1 3GPP2), radio and service options of each.
     Bytes available(const Phone& phone) const {
-        const Slot& s = phone.slots[wish_.held || !holds_.empty() ? wish_.slot
-                                    : phone.slots[0].present     ? 0
-                                                                 : 1];
+        const Slot& s = phone.slots[!holds_.empty()          ? holds_.back().slot
+                                    : phone.slots[0].present ? 0
+                                                             : 1];
         uint32_t technology = 0, radio = 0;
         switch (s.rat) {
             case 1: case 2: case 16: radio = 2; break;                          // GERAN

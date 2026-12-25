@@ -377,9 +377,11 @@ class Server {
             } else if (DataService::handles(m.service)) {
                 std::vector<Told> more;
                 const bool answered = data_.answer(number, m, phone_, &r, &more);
+                // The response first, then what follows from it.
+                if (answered) ch.to_ios.push_back(frame(r));
                 tell(more);
                 publishWish(data_.wish());
-                if (!answered) continue;
+                continue;
             } else if (Services::handles(m.service)) {
                 Action action;
                 if (!services_.answer(number, m, phone_, &r, &action)) {

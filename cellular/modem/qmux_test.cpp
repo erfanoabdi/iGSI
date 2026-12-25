@@ -227,6 +227,10 @@ static void pins() {
     o.pin = {true, 2, -1};
     t = s.completed(unblock, a, o).tlvs;
     assert(get16(&find(t, 0x02)[2]) == 3 && find(t, 0x10).empty());
+    // Another error says nothing of the tries, whatever number comes with it.
+    assert(!s.answer(1, verify, phone, &r, &a));
+    o.pin = {true, 2, 0};
+    assert(find(s.completed(verify, a, o).tlvs, 0x10).empty() && status()[26] == 3);
     // No answer at all: an error, and the slot is free again.
     assert(!s.answer(1, verify, phone, &r, &a));
     o.pin = {};

@@ -484,6 +484,9 @@ class Services {
         int& count = unblock ? t.puk : t.pin;
         const int retries = p.answered && p.retries >= 0 && p.retries < 0xff ? p.retries : -1;
         uint16_t error = kQmiGeneral;
+        // Only a wrong PIN or PUK says something of the tries: with another error, or none at
+        // all, some radios give 0.
+        const bool wrong = p.error == 3 || p.error == 5;
         if (!p.answered) {
             count = -1;  // a try may have been made
         } else if (p.error == 0) {
@@ -491,7 +494,7 @@ class Services {
             if (unblock) t.pin = -1;
             error = 0;
         } else {
-            count = retries;
+            count = wrong ? retries : -1;
             if (p.error == 3 /* PASSWORD_INCORRECT */)
                 error = retries ? kQmiIncorrectPin : unblock ? kQmiPinAlwaysBlocked : kQmiPinBlocked;
             else if (p.error == 5 /* SIM_PUK2 */)
@@ -499,7 +502,7 @@ class Services {
         }
         result(b, error);
         // Only what the HAL said; the other count as far as it is known.
-        if (retries >= 0) {
+        if (retries >= 0 && (wrong || (!p.error && retries))) {
             const uint8_t pin = unblock ? (t.pin < 0 ? (p.error ? 0 : 3) : t.pin) : retries;
             const uint8_t puk = unblock ? retries : (t.puk < 0 ? 10 : t.puk);
             tlv(b, 0x10, {pin, puk});

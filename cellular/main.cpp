@@ -161,6 +161,7 @@ struct Data {
         } else if (wanted) {
             asked = iosApn[want];
         }
+        if (!GetProperty("persist.igsi.cellular.apn", "").empty()) asked.reset();  // apnFor's
 
         if (up && (!wanted || want != slot || (other && !wish.held) ||
                    (asked && !sameApn(*asked, apn)) || !radio.dataAlive(slot, call.cid)))
@@ -196,6 +197,8 @@ struct Data {
                     ALOGI("mobile data on %s", call.ifname.c_str());
                     published = true;
                     retry = kRetryMin;
+                } else if (otherNetworkUp()) {
+                    netDown(call.ifname);  // Wi-Fi came back meanwhile: the call stays
                 } else {
                     end(radio);
                     later();
