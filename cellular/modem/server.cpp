@@ -22,6 +22,7 @@
 
 #include <deque>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -69,6 +70,14 @@ struct Channel {
     Bytes from_ios;            // of a frame not yet whole
     std::deque<int> readers;   // connections whose read waits
 };
+
+std::mutex g_identity_lock;
+Identity g_identity;
+
+Identity identity() {
+    std::lock_guard lock(g_identity_lock);
+    return g_identity;
+}
 
 class Server {
   public:
@@ -215,6 +224,8 @@ class Server {
             Message r;
             if (m.service == kCtl) {
                 r = control_.answer(m);
+            } else if (m.service == kDms) {
+                r = device_.answer(m, identity());
             } else {
                 r = m;
                 r.tlvs.clear();
@@ -228,6 +239,7 @@ class Server {
     std::map<int, Client> clients_;
     std::map<std::string, Channel> channels_;
     Control control_;
+    DeviceManagement device_;
 };
 
 int listen_in_root() {
@@ -246,6 +258,11 @@ int listen_in_root() {
 }
 
 }  // namespace
+
+void setIdentity(const Identity& identity) {
+    std::lock_guard lock(g_identity_lock);
+    g_identity = identity;
+}
 
 void start() {
     std::thread([] {

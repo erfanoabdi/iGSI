@@ -22,6 +22,10 @@ using ::android::hardware::Return;
 using ::android::hardware::Void;
 using namespace ::android::hardware::radio::V1_0;
 
+struct Device {
+    std::string imei, svn;
+};
+
 struct Slot {
     Replies replies;
     sp<IRadio> radio;
@@ -61,6 +65,15 @@ struct Response : stubs::HidlResponse {
     }
     Return<void> getIMSIForAppResponse(const RadioResponseInfo& i, const hidl_string& v) override {
         return ok(i, std::string(v).substr(0, 6));
+    }
+    Return<void> getBasebandVersionResponse(const RadioResponseInfo& i,
+                                            const hidl_string& v) override {
+        return ok(i, std::string(v));
+    }
+    Return<void> getDeviceIdentityResponse(const RadioResponseInfo& i, const hidl_string& imei,
+                                           const hidl_string& imeisv, const hidl_string&,
+                                           const hidl_string&) override {
+        return ok(i, Device{imei, imeisv});
     }
     Return<void> setupDataCallResponse(const RadioResponseInfo& i,
                                        const SetupDataCallResult& v) override {
@@ -122,6 +135,18 @@ class HidlRadio : public Radio {
         const auto sent = s.radio->setRadioPower(serial, true);
         auto r = s.replies.take(serial);
         return sent.isOk() && r && r->error == 0;
+    }
+
+    bool identity(int slot, std::string* firmware, std::string* imei, std::string* svn) override {
+        Slot& s = *slots_[slot];
+        int32_t n = s.replies.next();
+        get(s, n, s.radio->getBasebandVersion(n), firmware);
+        Device device;
+        n = s.replies.next();
+        get(s, n, s.radio->getDeviceIdentity(n), &device);
+        *imei = device.imei;
+        *svn = device.svn;
+        return !firmware->empty() && !imei->empty();
     }
 
     bool read(int slot, SimState* out) override {

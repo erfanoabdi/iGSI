@@ -13,7 +13,7 @@ using Bytes = std::vector<uint8_t>;
 
 constexpr uint8_t kCtl = 0, kWds = 1, kDms = 2, kNas = 3, kWms = 5, kVoice = 9, kUim = 11;
 // Error numbers of QMI's result TLV.
-constexpr uint16_t kQmiInvalidArgument = 48, kQmiInvalidCommand = 71;
+constexpr uint16_t kQmiInvalidArgument = 48, kQmiInvalidCommand = 71, kQmiInformationUnavailable = 74;
 
 struct Message {
     uint8_t service = 0, client = 0;

@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 
+#include "dms.h"
 #include "qmux.h"
 
 using namespace igsi::modem;
@@ -25,5 +26,21 @@ int main() {
     assert(parse(dms, &m) == 13);
     assert(m.transaction == 0x1234 && m.id == 0x25 && m.tlvs.empty());
     assert(parse(Bytes{2, 0, 0}, &m) == -1);
+    // Each client gets the IMEI of the SIM it bound to (made-up numbers).
+    Identity identity{"FW1", {"000000000000001", "000000000000002"}, {"01", "02"}};
+    DeviceManagement device;
+    auto ask = [&](uint16_t id, Bytes tlvs = {}) {
+        Message request;
+        request.service = kDms;
+        request.client = 4;
+        request.id = id;
+        request.tlvs = tlvs;
+        return device.answer(request, identity).tlvs;
+    };
+    assert(find(ask(0x25), 0x11).back() == '1');
+    assert(find(ask(0x54, {1, 4, 0, 2, 0, 0, 0}), 0x02) == (Bytes{0, 0, 0, 0}));
+    assert(find(ask(0x25), 0x11).back() == '2');
+    assert(find(ask(0x23), 0x01) == (Bytes{'F', 'W', '1'}));
+    assert(find(ask(0x24), 0x02)[0] == 1);
     printf("ok\n");
 }

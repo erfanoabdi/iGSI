@@ -29,6 +29,7 @@ using radio::data::DataRequestReason;
 using radio::data::IRadioData;
 using radio::data::PdpProtocolType;
 using radio::data::SetupDataCallResult;
+using radio::modem::ImeiInfo;
 using radio::modem::IRadioModem;
 using radio::network::IRadioNetwork;
 using radio::network::RegState;
@@ -97,7 +98,26 @@ struct NetworkResponse : Response<stubs::NetworkResponse, IRadioNetwork> {
     }
 };
 
-using ModemResponse = Response<stubs::ModemResponse, IRadioModem>;
+// getDeviceIdentity's, for the HALs before getImei.
+struct Device {
+    std::string imei, svn;
+};
+
+struct ModemResponse : Response<stubs::ModemResponse, IRadioModem> {
+    ScopedAStatus getBasebandVersionResponse(const RadioResponseInfo& i,
+                                             const std::string& v) override {
+        return ok(i, v);
+    }
+    ScopedAStatus getImeiResponse(const RadioResponseInfo& i,
+                                  const std::optional<ImeiInfo>& v) override {
+        return ok(i, v ? Device{v->imei, v->svn} : Device{});
+    }
+    ScopedAStatus getDeviceIdentityResponse(const RadioResponseInfo& i, const std::string& imei,
+                                            const std::string& imeisv, const std::string&,
+                                            const std::string&) override {
+        return ok(i, Device{imei, imeisv});
+    }
+};
 
 struct DataResponse : Response<stubs::DataResponse, IRadioData> {
     ScopedAStatus setupDataCallResponse(const RadioResponseInfo& i,
@@ -187,6 +207,21 @@ class AidlRadio : public Radio {
         const auto sent = s.modem->setRadioPower(serial, true, false, false);
         auto r = s.replies.take(serial);
         return sent.isOk() && r && r->error == 0;
+    }
+
+    bool identity(int slot, std::string* firmware, std::string* imei, std::string* svn) override {
+        Slot& s = *slots_[slot];
+        int32_t n = s.replies.next();
+        get(s, n, s.modem->getBasebandVersion(n), firmware);
+        Device device;
+        n = s.replies.next();
+        if (!get(s, n, s.modem->getImei(n), &device)) {
+            n = s.replies.next();
+            get(s, n, s.modem->getDeviceIdentity(n), &device);
+        }
+        *imei = device.imei;
+        *svn = device.svn;
+        return !firmware->empty() && !imei->empty();
     }
 
     bool read(int slot, SimState* out) override {
