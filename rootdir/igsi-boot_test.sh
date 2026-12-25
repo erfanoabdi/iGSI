@@ -38,6 +38,11 @@ echo "$p \$*" | sed "s|$t/system_ext|/system_ext|g; s|$t/data|/data/igsi|g" >>"$
 EOF
 done
 
+stub "$t/system_ext/bin/igsi-cellular-prepare" <<EOF
+#!/bin/sh
+exec sh "$here/../cellular/prepare.sh" "\$@"
+EOF
+
 # As the release (one iOS at the top) leaves it.
 data() {  # data DIR [WIDTH HEIGHT]
     mkdir -p "$1/root/sbin" "$1/root/usr/share/zoneinfo.default/Europe" "$1/root/private/etc" \

@@ -81,6 +81,8 @@ prepare() {
             done
             echo '</dict></dict></plist>'
         } >$jobs/dev.igsi.commcenter.plist
+        # The SIM cards in the status bar, where turned on (cellular/).
+        /system_ext/bin/igsi-cellular-prepare $H/root
         # -lockscreen yes: the power key locks iOS only with its lock screen on.
         $B/fwprep job -root $H/root -island-fill no -lockscreen yes -packages
         ;;
@@ -194,6 +196,11 @@ kernel)
     # As the app does where no camera is set up; the iPhone's is left as it was.
     [ -z "$S" ] || [ -f $H/root/System/Library/MediaCapture/ISP.mediacapture ] ||
         args="$args --gpu-not cameracaptured"
+    # igsi-location learns whether iOS wants fixes, from an ikernel with that patch.
+    case $S in
+    "" | pad) grep -q -e --location-wanted-socket $B/ikernel &&
+        args="$args --location-wanted-socket $LOG/location.sock" ;;
+    esac
     $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
         --battery-socket $LOG/battery.sock \
         --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args \

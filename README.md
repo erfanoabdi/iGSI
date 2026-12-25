@@ -13,7 +13,8 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth, SIM.
+it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet: camera,
+Bluetooth.
 
 ## Required patch
 
@@ -59,6 +60,34 @@ The first boot opens iGSI Recovery: join Wi-Fi and install iOS, or another of iD
 only iOS has been run on a device). Later boots go straight to the system in use.
 Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
+## SIM cards
+
+Off by default, and untested on hardware. As root:
+
+    setprop persist.igsi.cellular 1          # signal and carrier in iOS's status bar (next iOS start)
+    setprop persist.igsi.cellular.data 1     # mobile data while there is no Wi-Fi
+
+With two SIM cards mobile data also needs `persist.igsi.cellular.slot` (1 or 2). It stays off while
+roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
+([`cellular/main.cpp`](cellular/main.cpp)). iOS and its apps may use a lot of data by themselves.
+A SIM card locked by a PIN stays locked: nothing here asks for it. Turned off again, the radio
+stays on until the phone restarts, and a text message sent to the phone meanwhile may be lost.
+
+iOS has no modem here: there are **no calls, not even emergency calls, and no SMS**, and Settings
+and apps find no SIM card. Mobile data needs an AIDL radio HAL (with HIDL only the status bar
+works) and an APN that gives an IPv4 address.
+
+## Location
+
+The phone's GPS as iOS's location, untested on hardware. The receiver runs only while iOS asks for
+the location and its screen is on. The `ikernel` in `prebuilt/` cannot say when that is (it needs
+[`patches/idroid/location.patch`](patches/idroid/location.patch)), so with it location is off unless
+you choose, as root, to have the receiver on whenever the screen is:
+
+    setprop persist.igsi.location 1          # 0: never
+
+There is no network location: the first position can take minutes, outdoors.
+
 ## ADB
 
 **Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
@@ -73,6 +102,8 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `recovery/` | setup and recovery screens, Wi-Fi, firmware download ([README](recovery/README.md)) |
 | `display/` | puts iOS's picture on the screen; touch, keys, brightness |
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
+| `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
+| `location/` | the phone's GNSS receiver as iOS's location |
 | `haptics/` | iOS's haptics on the vibrator HAL |
 | `sensors/` | motion and light sensors for iOS, through AOSP's sensor service |
 | `perf/` | power HAL hints |
@@ -82,7 +113,7 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 
 ## Source of iDroid's binaries
 
-The binaries in `prebuilt/` are unmodified and were built by the iDroid project from
+The binaries in `prebuilt/` and `cellular/prebuilt/` are unmodified and were built by the iDroid project from
 [this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
 [`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact
 sources of the graphics libraries. If you update the binaries, update these links with them.

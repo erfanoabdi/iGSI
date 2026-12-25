@@ -7,7 +7,9 @@
 // (persist.igsi.system, recovery/ui/systems.h) says what they mean: a TV takes remote keys,
 // a watch's crown is turned by the volume keys.
 //
-// The sensors iOS asks for go the same way (sensors/).
+// The sensors iOS asks for go the same way (sensors/), as do external keyboards, mice,
+// trackpads, pens and controllers, and a Mac's cursor comes back (input/).
+// An external screen mirrors the phone's (extdisplay/).
 //
 //   igsi-display [--socket PATH] [--z N]
 //   igsi-display --print-mode      the iOS display mode for this screen
@@ -51,6 +53,10 @@
 #include <utils/String16.h>
 #include <utils/String8.h>
 
+#include "cursor.h"
+#include "extdisplay.h"
+#include "external.h"
+#include "layout.h"
 #include "link.h"
 #include "sensors.h"
 
@@ -69,7 +75,9 @@ constexpr uint32_t magic(const char (&s)[5]) {
 }
 constexpr uint32_t kFrame = magic("IDFB"), kPower = magic("IDPW"), kTouch = magic("IDTC"),
                    kTime = magic("IDTM"), kKey = magic("IDKY"), kNoPictures = magic("IDNP"),
-                   kSensorRate = magic("IDSR"), kWheel = magic("IDCR"), kKeyboardKey = magic("IDKK");
+                   kSensorRate = magic("IDSR"), kWheel = magic("IDCR"),
+                   kCursorOptIn = magic("IDCU"), kCursorImage = magic("IDCB"),
+                   kCursorPos = magic("IDCP"), kLeds = magic("IDKL"), kMotors = magic("IDGV");
 // A client record: 20 bytes, all but the time's of five words.
 struct Record {
     uint32_t magic, a, b, c, d;
@@ -95,7 +103,13 @@ std::atomic<uint64_t> gPictureSize{0};  // width << 32 | height of iOS's picture
 std::atomic<bool> gShown{false};
 
 void onPicture(uint32_t width, uint32_t height) {
-    gPictureSize = uint64_t(width) << 32 | height;
+    const uint64_t size = uint64_t(width) << 32 | height;
+    if (gPictureSize.exchange(size) != size) {
+        ARect r;
+        igsi_fit(width, height, gWidth, gHeight, &r);
+        igsi::extdisplay::picture(Rect(r.left, r.top, r.right, r.bottom),
+                                  igsi_rotated(width, height, gWidth, gHeight));
+    }
     if (gShown.exchange(true)) return;
     Transaction().show(gRoot).apply();
     // Something else draws now: ends the running boot animation, for this boot only.
@@ -124,7 +138,9 @@ void setPanelPower(bool on) {
     if (on == powered) return;
     powered = on;
     igsi_link_set_powered(on);
+    __system_property_set("igsi.screen", on ? "1" : "0");  // igsi-location
     SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
+    igsi::extdisplay::screen(on);  // last: the phone's own does not wait for it
     ALOGI("panel %s", on ? "on" : "off");
 }
 
@@ -254,8 +270,8 @@ uint32_t sendRecords(const Record* r, size_t count, uint32_t only = 0) {
     return gConnection;
 }
 
-// The sensors' records (sensors/), lengths of their own.
-void sendSensors(const void* records, size_t size) {
+// The sensors' and the external devices' records (sensors/, input/), lengths of their own.
+void sendVariable(const void* records, size_t size) {
     std::lock_guard<std::mutex> hold(gLinkLock);
     if (gLink >= 0 && send(gLink, records, size, MSG_NOSIGNAL) != ssize_t(size)) {
         shutdown(gLink, SHUT_RDWR);
@@ -296,6 +312,8 @@ int connectLink(const char* path) {
 
 void panelLink(const char* path) {
     std::vector<uint8_t> pixels;
+    igsi::input::Cursor cursor;
+    cursor.start(gClient, gRoot, gWidth, gHeight);
     for (;;) {
         // The guest serves it once its display is up.
         const int fd = connectLink(path);
@@ -314,6 +332,11 @@ void panelLink(const char* path) {
         // The GPU's host shows its own pictures (display link): do not copy them here too.
         const Record none{kNoPictures, 1, 0, 0, 0};
         sendRecords(&none, 1);
+        if (is("mac")) {
+            const Record cursors{kCursorOptIn, 1, 0, 0, 0};
+            sendRecords(&cursors, 1);
+        }
+        igsi::input::connected();
         uint32_t h[4];
         while (receive(fd, h, sizeof h)) {
             if (h[0] == kPower) {
@@ -327,9 +350,18 @@ void panelLink(const char* path) {
                 showPicture(pixels.data(), h[1], h[2]);
             } else if (h[0] == kSensorRate) {
                 igsi::sensors::rate(h[1], h[2]);
+            } else if (h[0] == kCursorImage) {
+                if (!h[1] || !h[2] || h[1] > 1024 || h[2] > 1024) break;
+                pixels.resize(size_t(h[1]) * h[2] * 4);
+                if (!receive(fd, pixels.data(), pixels.size())) break;
+                cursor.image(pixels.data(), h[1], h[2]);
+            } else if (h[0] == kCursorPos) {
+                cursor.position(h[1], h[2], h[3]);
+            } else if (h[0] == kLeds || h[0] == kMotors) {
+                igsi::input::feedback(h);
             }
-            // Anything else is a header for a peripheral this does not have. Cursors and
-            // colour matrices have payloads or more words, but are only sent on request.
+            // Anything else is a header for a peripheral this does not have. Colour
+            // matrices have payloads, but are only sent on request.
         }
         ALOGI("panel link closed");
         {
@@ -339,6 +371,8 @@ void panelLink(const char* path) {
         }
         setPanelPower(true);  // never left dark with nobody to say otherwise
         igsi::sensors::closed();
+        igsi::input::closed();
+        cursor.hide();
         usleep(500000);
     }
 }
@@ -385,6 +419,10 @@ std::vector<Device> openInput() {
         Device d;
         d.fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (d.fd < 0) continue;
+        if (igsi::input::claims(d.fd, gSystem)) {  // input/'s, with hotplug
+            close(d.fd);
+            continue;
+        }
         const int clock = CLOCK_MONOTONIC;  // the clock 'IDTM' is in
         ioctl(d.fd, EVIOCSCLOCKID, &clock);
         uint8_t abs[(ABS_MAX + 8) / 8] = {}, props[(INPUT_PROP_MAX + 8) / 8] = {};
@@ -434,12 +472,11 @@ void tvTouch(Finger& f, float sx, float sy, uint64_t nanos) {
 
 // A Mac's login window wants a password typed, and there is no keyboard: Volume Up held for
 // two seconds types the one iDroid's install sets ("darwin", tools/fwprep/macos.go), and Return.
-// Needs ikernel's --keyboard 0 (igsi-boot).
+// As the app types on a Mac: 'IDKK' would need its slot announced ('IDKB') by this link.
 void typePassword() {
     // HID keyboard usages of d, a, r, w, i, n, Return.
     for (uint32_t usage : {0x07, 0x04, 0x15, 0x1A, 0x0C, 0x11, 0x28}) {
-        const Record r[2] = {{kKeyboardKey, 0, 0x07, usage, 1}, {kKeyboardKey, 0, 0x07, usage, 0}};
-        sendRecords(r, 2);
+        tapKey(0x07, usage);
         usleep(30000);
     }
 }
@@ -622,6 +659,13 @@ int printMacPanel() {
     int h = std::min(mode.resolution.getWidth(), mode.resolution.getHeight());
     if (w < 1280 || h < 720) w = 1920, h = 1080;
     if (w > 2560) h = int(lround(h * (2560.0 / w))), w = 2560;
+    // A screen plugged in by now: the Mac gets its shape, as in iDroid (pickBootDisplay).
+    int externalWidth, externalHeight;
+    if (igsi::extdisplay::size(&externalWidth, &externalHeight)) {
+        const auto panel = igsi::extdisplay::macPanel(externalWidth, externalHeight);
+        printf("%dx%d@%d\n", panel.width, panel.height, panel.ppi);
+        return 0;
+    }
     char density[PROP_VALUE_MAX] = "";
     __system_property_get("ro.sf.lcd_density", density);
     int ppi = atoi(density);
@@ -651,6 +695,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--print-refresh")) return printRefresh();
     if (argc == 2 && !strcmp(argv[1], "--print-mac-panel")) return printMacPanel();
     __system_property_get("persist.igsi.system", gSystem);
+    __system_property_set("igsi.screen", "1");  // whatever an earlier run left
     const char* path = kSocket;
     int32_t z = kLayerZ;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -673,7 +718,10 @@ int main(int argc, char** argv) {
         setPanelPower(true);
         _exit(0);
     }).detach();
-    igsi::sensors::start(gWidth, gHeight, sendSensors);
+    igsi::sensors::start(gWidth, gHeight, sendVariable);
+    igsi::input::start(gSystem, gWidth, gHeight, sendVariable,
+                       [] { return gPictureSize.load(); });
+    igsi::extdisplay::start(gClient, gRoot);
     std::thread(panelLink, path).detach();
     inputLoop();
 }

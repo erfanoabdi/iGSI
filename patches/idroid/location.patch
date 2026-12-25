@@ -1,0 +1,394 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 1c60b14d..129867e2 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -406,6 +406,9 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
+   `locationd` can use the receiver. It resumes from the latest Android fix two seconds after
+   the last receiver disconnects, allowing a short reconnect. Apps still ask `locationd`,
+   which answers as the user allowed each of them.
++  A host that drives the positioning hardware itself can learn from `--location-wanted-socket`
++  whether iOS wants fixes: `idroid-location` writes that to `net.idroid.location.wanted` from
++  the Location Services switch and SystemStatus's location domain.
+ - **Mobile signal (`CellularLink.java`).** iOS has no baseband here. Where the user turns this on,
+   the phone's SIM cards (signal bars, carrier, network type) go over the battery link while
+   iDroid is in front, and `idroid-cellular` (`guest/cellular`) waits for each report in
+diff --git a/guest/location/entitlements.plist b/guest/location/entitlements.plist
+index a6c093ef..3aa99580 100644
+--- a/guest/location/entitlements.plist
++++ b/guest/location/entitlements.plist
+@@ -14,5 +14,7 @@
+   <key>com.apple.locationd.preauthorized</key><true/>
+   <key>com.apple.private.externalaccessory.showallaccessories</key><true/>
+   <key>dev.idroid.location.read</key><true/>
++  <key>com.apple.systemstatus.domains</key>
++  <array><string>location</string></array>
+ </dict>
+ </plist>
+diff --git a/guest/location/idroid-location.m b/guest/location/idroid-location.m
+index 25152333..22f4a396 100644
+--- a/guest/location/idroid-location.m
++++ b/guest/location/idroid-location.m
+@@ -21,6 +21,12 @@
+ // boot, may be from somewhere the phone has since left, and is not where it is now. A fix
+ // stays simulated while no newer one comes, except while a receiver is connected.
+ // Coordinates go to no log.
++//
++// It also says whether iOS wants fixes now (sysctl net.idroid.location.wanted, for a host
++// that runs its positioning hardware only then): no while Location Services are switched
++// off, and otherwise whether SystemStatus's location domain (the status bar's arrow) names
++// anyone. The domain is believed only once it has named someone: until then nothing is said,
++// and the host decides for itself.
+ #import <CoreLocation/CoreLocation.h>
+ #import <ExternalAccessory/ExternalAccessory.h>
+ #import <Foundation/Foundation.h>
+@@ -178,6 +184,55 @@ static void update_receivers(NSArray<EAAccessory*>* accessories) {
+   }
+ }
+ 
++// SystemStatus's location domain, from iOS 27.2.1's Objective-C runtime.
++@interface STLocationStatusDomainLocationAttribution : NSObject
++@property(nonatomic, readonly) NSInteger locationState;
++@end
++@interface STLocationStatusDomainData : NSObject
++@property(nonatomic, readonly) NSArray<STLocationStatusDomainLocationAttribution*>* attributions;
++@end
++@interface STLocationStatusDomain : NSObject
++@property(nonatomic, readonly) STLocationStatusDomainData* data;
++- (void)observeDataWithBlock:(void (^)(void))block;  // its arguments are not used here
++@end
++
++static STLocationStatusDomain* location_domain;
++
++static void report_wanted(void) {
++  static int said = -1;
++  static BOOL domain_works = NO;
++  int wanted = -1;
++  if (access(kEnabledMark, F_OK) == 0 && ![CLLocationManager locationServicesEnabled]) {
++    wanted = 0;
++  } else {
++    BOOL active = NO;
++    for (STLocationStatusDomainLocationAttribution* a in location_domain.data.attributions) {
++      // 0 is taken to be no use of the location.
++      if (a.locationState != 0) active = YES;
++    }
++    if (active) domain_works = YES;
++    if (domain_works) wanted = active;
++    else if (said == 0) wanted = 1;  // switched on again: not to stay off
++  }
++  if (wanted < 0 || wanted == said) return;
++  if (sysctlbyname("net.idroid.location.wanted", NULL, NULL, &wanted, sizeof wanted) != 0) return;
++  NSLog(@"idroid-location: iOS %s fixes", wanted ? "wants" : "does not want");
++  said = wanted;
++}
++
++static void watch_wanted(void) {
++  dlopen("/System/Library/PrivateFrameworks/SystemStatus.framework/SystemStatus", RTLD_NOW);
++  location_domain = [NSClassFromString(@"STLocationStatusDomain") new];
++  if (![location_domain respondsToSelector:@selector(observeDataWithBlock:)]) location_domain = nil;
++  [location_domain observeDataWithBlock:^{
++    dispatch_async(dispatch_get_main_queue(), ^{ report_wanted(); });
++  }];
++  // The Location Services switch has no notification here.
++  [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(__unused NSTimer* timer) {
++    report_wanted();
++  }];
++}
++
+ static void watch_fixes(void) {
+   uint32_t wait_gen = 0;
+   BOOL said_waiting = NO;
+@@ -223,6 +278,7 @@ int main(void) {
+         update_receivers(manager.connectedAccessories);
+       }];
+     }
++    watch_wanted();
+     [manager registerForLocalNotifications];
+     update_receivers(manager.connectedAccessories);
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ watch_fixes(); });
+diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
+index e44ab09f..184bffb1 100644
+--- a/kernel/bsd_sysctl.cpp
++++ b/kernel/bsd_sysctl.cpp
+@@ -372,6 +372,7 @@ struct Dyn { char name[96]; uint8_t val[256]; uint32_t len; bool set; };
+ constexpr int kDynBase = 0x2000;  // OIDs {kDynBase + index} for these
+ constexpr char kIfCountName[] = "net.link.generic.system.ifcount";
+ constexpr int kIfCountOid[] = {4, 18, 0, 1, 1};  // Darwin net/if_mib.h
++constexpr int kLocationWantedOid = 0x1ff8;  // net.idroid.location.wanted (write only)
+ constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait, bypassing g_dyn)
+ constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dyn)
+ constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
+@@ -447,6 +448,7 @@ Sys cellular_value(const uint64_t* a) {
+ 
+ constexpr char kLocationName[] = "net.idroid.location";
+ constexpr char kLocationWaitName[] = "net.idroid.location.wait";
++constexpr char kLocationWantedName[] = "net.idroid.location.wanted";
+ 
+ pthread_mutex_t g_location_reader_mu = PTHREAD_MUTEX_INITIALIZER;
+ char g_location_reader_checked[sizeof g_exe_path];
+@@ -477,6 +479,18 @@ bool location_reader() {
+   return g_location_reader_allowed;
+ }
+ 
++// net.idroid.location.wanted: guest/location says whether iOS wants fixes now (int 1 or 0),
++// for a host that runs its positioning hardware only then (hostlink.h's location socket).
++Sys location_wanted_value(const uint64_t* a) {
++  if (!location_reader()) return Sys::fail(d::EPERM_);
++  int32_t wanted = 0;
++  if (!a[4] || a[5] != sizeof wanted) return Sys::fail(d::EINVAL_);
++  if (!copy_in(&wanted, a[4], sizeof wanted)) return Sys::fail(d::EFAULT_);
++  if (wanted != 0 && wanted != 1) return Sys::fail(d::EINVAL_);
++  sensors::set_location_wanted(wanted);
++  return Sys::ok();
++}
++
+ // net.idroid.location: the host's last location fix (kernel/sensors.h) for guest/location,
+ // read only, and only by a program entitled to it (EPERM for any other: an app gets where
+ // it is from locationd, as the user lets it). The value: u32 count of fixes, u32 0, i64 age
+@@ -805,6 +819,10 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+       int oid = kLocationWaitOid;
+       return reply_oid(&oid, sizeof oid);
+     }
++    if (nl == sizeof(kLocationWantedName) - 1 && !memcmp(nm, kLocationWantedName, nl)) {
++      int oid = kLocationWantedOid;
++      return reply_oid(&oid, sizeof oid);
++    }
+     const Entry* e = by_name(nm, nl);
+     ILOG(kTrap, "  name2oid %.*s", static_cast<int>(nl), nm);
+     if (!e && nl < sizeof g_dyn[0].name) {
+@@ -843,6 +861,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+   if (n == 1 && name[0] == kCellularOid) return cellular_value(a);
+   if (n == 1 && name[0] == kLocationOid) return location_value(a, false, c.th);
+   if (n == 1 && name[0] == kLocationWaitOid) return location_value(a, true, c.th);
++  if (n == 1 && name[0] == kLocationWantedOid) return location_wanted_value(a);
+   if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
+     Dyn& dv = g_dyn[name[0] - kDynBase];
+     if (a[4]) {
+@@ -898,6 +917,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
+     return location_value(a, false, c.th);
+   if (a[1] == sizeof(kLocationWaitName) - 1 && !memcmp(nm, kLocationWaitName, a[1]))
+     return location_value(a, true, c.th);
++  if (a[1] == sizeof(kLocationWantedName) - 1 && !memcmp(nm, kLocationWantedName, a[1]))
++    return location_wanted_value(a);
+   const Entry* e = by_name(nm, a[1]);
+   if (!e) {
+     Dyn* dv = dyn_find(nm, a[1]);
+diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
+index 45e2b1de..8e6ae9ca 100644
+--- a/kernel/hostlink.cpp
++++ b/kernel/hostlink.cpp
+@@ -862,6 +862,61 @@ void* battery_main(void*) {
+   return nullptr;
+ }
+ 
++// ---- whether iOS wants location fixes (hostlink.h) ----
++
++std::mutex g_wanted_fds_lock;
++int g_wanted_listener = -1;
++int g_wanted_client = -1;
++
++void* wanted_main(void*) {
++  constexpr uint32_t kMagic = 0x574c4449;  // 'IDLW'
++  const int ls = g_wanted_listener;
++  const uid_t uid = getuid();
++  while (true) {
++    pollfd ready{ls, POLLIN, 0};
++    if (poll(&ready, 1, -1) < 0) {
++      if (errno == EINTR) continue;
++      break;
++    }
++    int fd;
++    {
++      std::lock_guard<std::mutex> hold(g_wanted_fds_lock);
++      fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
++      if (fd < 0) {
++        if (errno == EINTR || errno == EAGAIN) continue;
++        break;
++      }
++      g_wanted_client = fd;
++    }
++    ucred peer{};
++    socklen_t len = sizeof peer;
++    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.uid == uid) {
++      int32_t told = -2;  // nothing yet
++      while (true) {
++        const int32_t wanted = sensors::location_wanted();
++        if (wanted != told) {
++          uint8_t out[8];
++          memcpy(out, &kMagic, 4);
++          memcpy(out + 4, &wanted, 4);
++          if (send(fd, out, sizeof out, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof out) break;
++          told = wanted;
++        }
++        // The client writes nothing: readable means it has gone.
++        pollfd gone{fd, POLLIN, 0};
++        const int n = poll(&gone, 1, 1000);
++        if (n > 0 || (n < 0 && errno != EINTR)) break;
++      }
++    }
++    std::lock_guard<std::mutex> hold(g_wanted_fds_lock);
++    close(fd);
++    g_wanted_client = -1;
++  }
++  std::lock_guard<std::mutex> hold(g_wanted_fds_lock);
++  close(ls);
++  g_wanted_listener = -1;
++  return nullptr;
++}
++
+ // ---- Wi-Fi ----
+ 
+ std::mutex g_wifi_fds_lock;
+@@ -1620,6 +1675,37 @@ void battery_after_fork(bool child) {
+   g_battery_fds_lock.unlock();
+ }
+ 
++bool serve_location_wanted(const char* path) {
++  int fd = listen_unix(path, "location");
++  if (fd < 0) return false;
++  pthread_t t;
++  pthread_attr_t attr;
++  pthread_attr_init(&attr);
++  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++  g_wanted_listener = fd;
++  int err = create_host_thread(&t, &attr, wanted_main, nullptr);
++  pthread_attr_destroy(&attr);
++  if (err != 0) {
++    logf("ikernel: location link: cannot start listener: errno %d", err);
++    close(fd);
++    g_wanted_listener = -1;
++    unlink(path);
++    return false;
++  }
++  return true;
++}
++
++void location_wanted_before_fork() { g_wanted_fds_lock.lock(); }
++
++void location_wanted_after_fork(bool child) {
++  if (child) {
++    if (g_wanted_client >= 0) close(g_wanted_client);
++    if (g_wanted_listener >= 0) close(g_wanted_listener);
++    g_wanted_client = g_wanted_listener = -1;
++  }
++  g_wanted_fds_lock.unlock();
++}
++
+ void serve_wifi_client(int fd) {
+   int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+   std::atomic<bool> local_stop{false};
+diff --git a/kernel/hostlink.h b/kernel/hostlink.h
+index 2ca3338b..720779d8 100644
+--- a/kernel/hostlink.h
++++ b/kernel/hostlink.h
+@@ -125,6 +125,11 @@
+ //   (kernel/cellular.h, 128 bytes).
+ // An ikernel that does not know a record's magic ends the connection; the app connects again.
+ //
++// A host that drives the positioning hardware itself may also listen on --location-wanted-socket
++// (served from the first process, one client at a time, peer UID checked). ikernel writes, when
++// it connects and on every change: u32 'IDLW', i32 whether iOS wants fixes now (1 or 0; -1: iOS
++// has not said), as idroid-location writes it to net.idroid.location.wanted. It reads nothing.
++//
+ // The camera LED torch uses a second Unix socket in the Android app's private directory
+ // (--torch-socket, served from the first process). Client (Android's TorchLink) to server,
+ // 16-byte status records: u32 'IDTS', u32 flags (bit 0 available, bit 1 on, bit 2 has flash,
+@@ -205,6 +210,9 @@ void set_input_sink(InputSink sink);
+ bool serve_battery(const char* path);
+ void battery_before_fork();
+ void battery_after_fork(bool child);
++bool serve_location_wanted(const char* path);
++void location_wanted_before_fork();
++void location_wanted_after_fork(bool child);
+ 
+ // Serves the torch link from the first process. Status goes to and requests come from
+ // kernel/torch.h.
+diff --git a/kernel/main.cpp b/kernel/main.cpp
+index efc00331..e9a6a78b 100644
+--- a/kernel/main.cpp
++++ b/kernel/main.cpp
+@@ -118,6 +118,7 @@ int main(int argc, char** argv) {
+   const char* scratch = nullptr;
+   const char* fold_volume = nullptr;
+   const char* battery_socket = nullptr;
++  const char* wanted_socket = nullptr;
+   const char* torch_socket = nullptr;
+   const char* wifi_socket = nullptr;
+   int first_pid = -1;
+@@ -191,6 +192,7 @@ int main(int argc, char** argv) {
+     else if (!strcmp(argv[i], "--carplay")) g_carplay = true;
+     else if (!strcmp(argv[i], "--carplay-bluetooth")) bluetooth::wireless_iap = true;
+     else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
++    else if (!strcmp(argv[i], "--location-wanted-socket") && i + 1 < argc) wanted_socket = argv[++i];
+     else if (!strcmp(argv[i], "--touch-rotate") && i + 1 < argc) {
+       const int deg = atoi(argv[++i]);
+       if (deg == 0 || deg == 90 || deg == 180 || deg == 270) iokit::g_touch_rotate = deg;
+@@ -378,6 +380,7 @@ int main(int argc, char** argv) {
+   if (wait_battery) battery::enable();
+   const bool wait_wifi = wifi_socket && hostlink::serve_wifi(wifi_socket);
+   if (torch_socket) hostlink::serve_torch(torch_socket);
++  if (wanted_socket) hostlink::serve_location_wanted(wanted_socket);
+   iokit::init();
+   // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1
+   // makes dyld point stdin/stdout/stderr at /dev/null.
+diff --git a/kernel/proc.cpp b/kernel/proc.cpp
+index b60df29c..87f20c7e 100644
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -88,6 +88,7 @@ pid_t fork_guest() {
+   mig::before_fork();
+   battery::before_fork();
+   hostlink::battery_before_fork();
++  hostlink::location_wanted_before_fork();
+   hostlink::volume_before_fork();
+   torch::before_fork();
+   hostlink::torch_before_fork();
+@@ -137,6 +138,7 @@ pid_t fork_guest() {
+   hostlink::torch_after_fork(child == 0);
+   torch::after_fork(child == 0);
+   hostlink::volume_after_fork(child == 0);
++  hostlink::location_wanted_after_fork(child == 0);
+   hostlink::battery_after_fork(child == 0);
+   battery::after_fork(child == 0);
+   mig::after_fork(child == 0);
+diff --git a/kernel/sensors.cpp b/kernel/sensors.cpp
+index d9245ced..b6f62276 100644
+--- a/kernel/sensors.cpp
++++ b/kernel/sensors.cpp
+@@ -20,6 +20,7 @@ struct Shared {
+   std::atomic<uint32_t> fix_wake{0};
+   Fix fix{};
+   int64_t fix_at_ns = 0;  // CLOCK_BOOTTIME, when Android made the fix
++  std::atomic<int32_t> wanted{-1};
+ };
+ Shared* g_shared = nullptr;
+ 
+@@ -57,6 +58,14 @@ void report_location(const Report& r) {
+   if (first) logf("ikernel: location: first fix (accuracy %.0f m)", f.horizontal_accuracy);
+ }
+ 
++void set_location_wanted(int32_t wanted) {
++  if (g_shared) g_shared->wanted.store(wanted, std::memory_order_release);
++}
++
++int32_t location_wanted() {
++  return g_shared ? g_shared->wanted.load(std::memory_order_acquire) : -1;
++}
++
+ bool location(Fix* out, uint32_t* generation, int64_t* age_ms) {
+   if (!g_shared) return false;
+   shm::Hold hold(g_shared->lock);
+diff --git a/kernel/sensors.h b/kernel/sensors.h
+index c9a2e0bf..5adc3e8d 100644
+--- a/kernel/sensors.h
++++ b/kernel/sensors.h
+@@ -50,6 +50,10 @@ void report_location(const Report& r);
+ // before the first.
+ bool location(Fix* out, uint32_t* generation, int64_t* age_ms);
+ 
++// Whether iOS wants fixes now: 1, 0, or -1 while idroid-location has not said.
++void set_location_wanted(int32_t wanted);
++int32_t location_wanted();
++
+ // Wait for a newer fix or this reader's interruption. A finite timeout
+ // retains its original deadline across unrelated readers' signal wakes.
+ bool wait_location(uint32_t seen_generation, int timeout_ms, Fix* out, uint32_t* generation,

@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// igsi-display's external input devices and a Mac's pointer. core.cpp is derived from
+// iDroid's app (GPL-3.0, https://github.com/tiann/idroid).
+cc_library_static {
+    name: "libigsi_input",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: [
+        "core.cpp",
+        "cursor.cpp",
+        "external.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    include_dirs: ["device/igsi/display"],  // link.h
+    export_include_dirs: ["."],
+    shared_libs: [
+        "libandroid",
+        "libbinder",
+        "libgui",
+        "liblog",
+        "libnativewindow",
+        "libui",
+        "libutils",
+    ],
+}
+
+cc_test_host {
+    name: "igsi_input_test",
+    gtest: false,
+    srcs: [
+        "core.cpp",
+        "core_test.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}
