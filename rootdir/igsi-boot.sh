@@ -3,6 +3,11 @@
 # Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 # igsi-boot gpu|kernel: runs one of iDroid's two processes, as init.igsi.rc starts it.
 # igsi-boot y DIR NAME: what its own watcher of the guest's restart note runs.
+# toybox inotifyd's (below): a file moved into $2, named $3. Nothing else here is for it.
+if [ "$1" = y ]; then
+    [ "$3" != reboot-request ] || { rm -f "$2/$3" && setprop igsi.ended "reboot:0:$$"; }
+    exit
+fi
 D=/data/igsi
 B=/system_ext/bin/igsi
 LOG=$D/tmp
@@ -316,9 +321,5 @@ kernel)
         --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args "$@" \
         /sbin/launchd >$LOG/ikernel.log 2>&1
     ended kernel $?
-    ;;
-y)
-    # toybox inotifyd's: a file moved into $2, named $3.
-    [ "$3" != reboot-request ] || { rm -f "$2/$3" && setprop igsi.ended "reboot:0:$$"; }
     ;;
 esac
