@@ -282,6 +282,9 @@ Open:
 - The buffer to send is read on the window's thread as the present is carried out, not stored with
   the present as it is encoded.
 
+Not used with a bundled Mesa driver (`IDROID_VULKAN_DRIVER_NAME`, set by `igsi-gpuhost`): the
+path was never run with one.
+
 ## bluetooth-sco.patch: a headset's voice link
 
 With `--bluetooth-hci` the commands and features bluetoothd reads are the virtual controller's,

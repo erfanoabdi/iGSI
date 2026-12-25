@@ -47,6 +47,12 @@ public:
     // Whether a key (KEY_*) is held now, or was pressed since the devices were opened.
     bool held(int code) const;
     bool everPressed(int code) const;
+    // Whether it was pressed since the last asking.
+    bool takePress(int code) {
+        const bool pressed = everPressed(code);
+        if (pressed) mPressed[code / 8] &= ~(1 << (code % 8));
+        return pressed;
+    }
 
 private:
     static constexpr int kMaxDevices = 32, kMaxSlots = 16;

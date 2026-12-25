@@ -218,4 +218,35 @@ void confirm(const std::string& title, const std::string& message, const std::st
     button(box, "Cancel", [dim] { lv_obj_delete_async(dim); }, false);
 }
 
+void sheet(const std::string& title, const std::vector<Choice>& choices) {
+    static lv_obj_t* open = nullptr;
+    if (open) {
+        lv_obj_delete_async(open);
+        open = nullptr;
+        return;
+    }
+    lv_obj_t* dim = lv_obj_create(lv_layer_top());
+    open = dim;
+    plain(dim);
+    lv_obj_add_flag(dim, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(dim, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(dim, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(dim, LV_OPA_40, 0);
+    lv_obj_t* box = column(dim, 8);
+    lv_obj_set_width(box, pt(300));
+    lv_obj_center(box);
+    lv_obj_set_style_bg_color(box, lv_color_hex(kCard), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(box, pt(14), 0);
+    lv_obj_set_style_pad_all(box, pt(18), 0);
+    paragraph(box, title, gFonts.bold, kText);
+    for (const auto& c : choices) {
+        button(box, c.label, [chosen = c.chosen] {
+            sheet("", {});
+            chosen();
+        });
+    }
+    button(box, "Cancel", [] { sheet("", {}); }, false);
+}
+
 }  // namespace ui

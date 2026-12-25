@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "lvgl.h"
 
@@ -46,5 +47,12 @@ void onClick(lv_obj_t* obj, std::function<void()> f);
 // A question over the current screen, with a destructive answer and Cancel.
 void confirm(const std::string& title, const std::string& message, const std::string& action,
              std::function<void()> onYes);
+// Choices over whatever screen is up, with Cancel; they stay when the screen under them
+// changes. Called while one is up, it only takes it away.
+struct Choice {
+    std::string label;
+    std::function<void()> chosen;
+};
+void sheet(const std::string& title, const std::vector<Choice>& choices);
 
 }  // namespace ui
