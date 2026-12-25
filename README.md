@@ -13,8 +13,7 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet:
-camera.
+it has not been tried on real hardware. Not supported yet: camera.
 
 ## Required patch
 
@@ -96,6 +95,15 @@ turn it off, as root, from the next start of iOS:
 
     setprop persist.igsi.bluetooth 0
 
+## Sleep
+
+With iOS's screen off the phone suspends, as it does under Android, and wakes for the power key and
+iOS's alarms and timers. Untested on hardware. It stays awake on a charger, with adb connected, with
+a Bluetooth device connected, and while there is sound or a download. Notifications wait until it
+wakes. An alarm set by an app other than Clock keeps it awake for good. To turn it off, as root:
+
+    setprop persist.igsi.sleep 0
+
 ## ADB
 
 **Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
@@ -116,6 +124,7 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `haptics/` | iOS's haptics on the vibrator HAL |
 | `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
 | `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
+| `sleep/` | suspends the phone while iOS's screen is off |
 | `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
