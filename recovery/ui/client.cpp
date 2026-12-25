@@ -109,6 +109,7 @@ void Setup::start(const std::string& dir, const std::string& bin, const std::str
     error.clear();
     retry.clear();
     step.clear();
+    have = total = stepDone = stepTotal = 0;  // not the last run's, perhaps another system's
     speed = 0;
     mSampleTime = 0;
     mBuffer.clear();

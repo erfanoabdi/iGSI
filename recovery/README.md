@@ -26,6 +26,7 @@ landscape picture is turned a quarter on a screen held upright; a TV takes a swi
 a tap as Select, a held finger as Home, Volume Down as Back and Volume Up as Play/Pause; a
 watch's crown is turned by the volume keys and pressed by a tap below the picture; on a Mac,
 Volume Up held for two seconds types the login password, `darwin`.
+A watch is told it runs on its battery, or a phone on a cable would leave it in Nightstand mode.
 
 The menu: Wi-Fi; the systems; software update (the firmware this build pins) and reinstall;
 storage (delete downloads, clear caches, erase the system in use, and only that); the phone's
@@ -45,7 +46,8 @@ never run on a device), else hopes that the interface is there already.
 
 ## Testing on a computer
 
-    cd recovery/setup && go test .        # Linux only: download, resume, checksums, reinstall
+    cd recovery/setup && go test .        # Linux only: download, resume, checksums, reinstall,
+                                          # each system, and that ui/systems.h agrees
     rootdir/igsi-boot_test.sh             # what igsi-boot starts for each system, and touches
 
 `setup/build.sh` gives the same `prebuilt/igsi-setup` from the same source, Go and NDK (the one
