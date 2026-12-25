@@ -5,11 +5,14 @@
 //   igsi-power [--boost] [--hint] [--load-up] [--mode N]... [--proc NAME]... [--active SECONDS]
 //
 // Always sets the INTERACTIVE mode, as PowerManagerService does. The rest applies while the
-// screen is being touched and a second after it:
+// screen is being touched and, for what iOS goes on animating, a while after it (--hold, 3 s):
 //   --boost    the INTERACTION and DISPLAY_UPDATE_IMMINENT boosts, repeated
 //   --hint     an ADPF session for gpuhost's and iOS's UI threads, reporting late frames
 //   --load-up  the session's CPU_LOAD_UP and GPU_LOAD_UP hints (needs --hint)
 //   --mode N   holds the Mode numbered N (Mode.aidl)
+//   --uclamp N the scheduler's own request, on any vendor: N of 1024 as the least utilisation
+//              of gpuhost's, the compositor's and iOS's foreground threads, so that their CPUs
+//              are fast from the first frame
 // A HIDL HAL takes INTERACTIVE, INTERACTION and a few modes (LAUNCH, SUSTAINED_PERFORMANCE,
 // EXPENSIVE_RENDERING...); what it has no hint for is not sent, and it has no sessions.
 // --active SECONDS counts as touched for that long and then exits: for measurements.
@@ -18,12 +21,16 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/sched.h>
+#include <linux/sched/types.h>
 #include <poll.h>
 #include <powermanager/PowerHalController.h>
 #include <powermanager/PowerHalLoader.h>
 #include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -139,9 +146,38 @@ static std::vector<int32_t> threads(const std::vector<std::string>& names, int32
     return tids;
 }
 
+// iOS's processes run as ikernel's user; its foreground ones are not niced down.
+static std::vector<int32_t> guestThreads(uid_t guest) {
+    std::vector<int32_t> tids;
+    DIR* dir = opendir("/proc");
+    if (!dir) return tids;
+    while (dirent* e = readdir(dir)) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        std::string proc = std::string("/proc/") + e->d_name;
+        struct stat st;
+        if (stat(proc.c_str(), &st) != 0 || st.st_uid != guest) continue;
+        const int32_t pid = atoi(e->d_name);
+        errno = 0;
+        if (getpriority(PRIO_PROCESS, pid) <= 0 && errno == 0) tids.push_back(pid);
+    }
+    closedir(dir);
+    return tids;
+}
+
+// The least utilisation the scheduler is to count a thread with; -1: the default again.
+static void uclamp(const std::vector<int32_t>& tids, int min) {
+    sched_attr attr = {};
+    attr.size = sizeof(attr);
+    attr.sched_flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN;
+    attr.sched_util_min = min;
+    for (int32_t tid : tids) syscall(__NR_sched_setattr, tid, &attr, 0);
+}
+
 int main(int argc, char** argv) {
     bool boost = false, hint = false, loadUp = false;
     double forced = 0;
+    int64_t hold = 3000000000LL;
+    int clamp = 0;
     std::vector<Mode> modes;
     std::vector<std::string> names = {"gpuhost", "backboardd", "SpringBoard"};
     for (int i = 1; i < argc; i++) {
@@ -152,6 +188,8 @@ int main(int argc, char** argv) {
         else if (a == "--load-up") loadUp = true;
         else if (a == "--mode") modes.push_back(static_cast<Mode>(atoi(v))), i++;
         else if (a == "--proc") names.push_back(v), i++;
+        else if (a == "--hold") hold = atoi(v) * 1000000LL, i++;
+        else if (a == "--uclamp") clamp = atoi(v), i++;
         else if (a == "--active") forced = atof(v), i++;
         else return fprintf(stderr, "unknown option %s\n", argv[i]), 2;
     }
@@ -169,13 +207,14 @@ int main(int argc, char** argv) {
     signal(SIGHUP, [](int) { gStop = 1; });
 
     // Ask for half the fastest rate the HAL wants to hear about, and report missing it
-    // twice over: the way to say "go faster" that every HAL with sessions understands.
+    // by half: the way to say "go faster" that every HAL with sessions understands.
     int64_t rate = 0;
     const bool sessions = hint && power.aidl && power.aidl->getHintSessionPreferredRate(&rate).isOk();
     const int64_t target = 8000000;
 
     std::vector<pollfd> touch = touchscreens();
     std::vector<std::shared_ptr<IPowerHintSession>> running;
+    std::vector<int32_t> clamped;
     const int64_t started = now_ns();
     int64_t touched = 0;
     bool active = false;
@@ -187,28 +226,49 @@ int main(int argc, char** argv) {
             while (read(p.fd, ev, sizeof(ev)) > 0) touched = now_ns();
         }
         const bool was = active;
-        active = forced || (touched && now_ns() - touched < 1000000000LL);
+        active = forced || (touched && now_ns() - touched < hold);
         if (active != was) {
             for (Mode m : modes) power.setMode("mode", m, active);
         }
         if (active && !was && sessions) {
-            int32_t tgid = 0, uid = 0;
-            std::vector<int32_t> tids = threads(names, &tgid, &uid);
-            // HALs bound a session's threads (to 31 here): as many sessions as it takes.
-            for (size_t i = 0; i < tids.size(); i += 31) {
-                std::vector<int32_t> part(tids.begin() + i,
-                                          tids.begin() + std::min(i + 31, tids.size()));
-                std::shared_ptr<IPowerHintSession> session;
-                check("createHintSession",
-                      power.aidl->createHintSession(tgid, uid, part, target, &session));
-                if (!session) break;
-                if (loadUp) {
-                    check("CPU_LOAD_UP", session->sendHint(SessionHint::CPU_LOAD_UP));
-                    check("GPU_LOAD_UP", session->sendHint(SessionHint::GPU_LOAD_UP));
+            // A session is one process's threads.
+            for (const std::string& name : names) {
+                int32_t tgid = 0, uid = 0;
+                std::vector<int32_t> tids = threads({name}, &tgid, &uid);
+                // HALs bound a session's threads (to 31 here): as many sessions as it takes.
+                for (size_t i = 0; i < tids.size(); i += 31) {
+                    std::vector<int32_t> part(tids.begin() + i,
+                                              tids.begin() + std::min(i + 31, tids.size()));
+                    std::shared_ptr<IPowerHintSession> session;
+                    check("createHintSession",
+                          power.aidl->createHintSession(tgid, uid, part, target, &session));
+                    if (!session) break;
+                    if (loadUp) {
+                        check("CPU_LOAD_UP", session->sendHint(SessionHint::CPU_LOAD_UP));
+                        check("GPU_LOAD_UP", session->sendHint(SessionHint::GPU_LOAD_UP));
+                    }
+                    running.push_back(session);
                 }
-                running.push_back(session);
             }
-            fprintf(stderr, "%zu hint sessions of %zu threads\n", running.size(), tids.size());
+        }
+        if (active && !was && clamp > 0) {
+            // gpuhost's and the compositor's every thread, and iOS's foreground main threads.
+            uid_t guest = 0;
+            for (const std::string& name : names) {
+                int32_t tgid = 0, uid = 0;
+                std::vector<int32_t> tids = threads({name}, &tgid, &uid);
+                if (uid) guest = uid;
+                clamped.insert(clamped.end(), tids.begin(), tids.end());
+            }
+            if (guest) {
+                std::vector<int32_t> tids = guestThreads(guest);
+                clamped.insert(clamped.end(), tids.begin(), tids.end());
+            }
+            uclamp(clamped, clamp);
+        }
+        if (!active && was) {
+            uclamp(clamped, -1);
+            clamped.clear();
         }
         if (active && boost) {
             power.setBoost("INTERACTION", Boost::INTERACTION, 200);
@@ -217,7 +277,7 @@ int main(int argc, char** argv) {
         for (auto& session : active ? running : std::vector<std::shared_ptr<IPowerHintSession>>{}) {
             WorkDuration d;
             d.timeStampNanos = now_ns();
-            d.durationNanos = 2 * target;
+            d.durationNanos = target * 3 / 2;
             reports++;
             if (!session->reportActualWorkDuration({d}).isOk()) failed++;
         }
@@ -227,6 +287,7 @@ int main(int argc, char** argv) {
         }
     }
     for (auto& session : running) session->close();
+    uclamp(clamped, -1);
     for (Mode m : modes) power.setMode("mode", m, false);
     fprintf(stderr, "preferred rate %lld ns, %d reports, %d failed\n",
             static_cast<long long>(rate), reports, failed);
