@@ -42,3 +42,13 @@ cc_test_host {
         "-Werror",
     ],
 }
+
+cc_test_host {
+    name: "igsi_battery_relay_test",
+    gtest: false,
+    srcs: ["relay_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

@@ -31,6 +31,9 @@ PRODUCT_PACKAGES += igsi-battery
 # Wi-Fi's state and nearby networks for iOS (wifilink/).
 PRODUCT_PACKAGES += igsi-wifilink
 
+# The SIM cards in iOS's status bar, and mobile data; off unless turned on (cellular/).
+PRODUCT_PACKAGES += igsi-cellular
+
 # Sound without the framework (audio/): what audioserver waits for, and iOS's speaker,
 # volume and microphone over AAudio.
 PRODUCT_PACKAGES += \
@@ -39,6 +42,9 @@ PRODUCT_PACKAGES += \
 
 # iOS's haptics on the vibrator HAL (haptics/).
 PRODUCT_PACKAGES += igsi-haptics
+
+# The phone's GNSS receiver for iOS (location/).
+PRODUCT_PACKAGES += igsi-location
 
 # The sensors' service, in system_server's place; igsi-display takes iOS what it asks for
 # (sensors/).

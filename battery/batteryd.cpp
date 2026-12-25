@@ -42,6 +42,7 @@
 
 #include "idroid/kernel/battery.h"
 #include "protect.h"
+#include "relay.h"
 
 namespace {
 
@@ -275,6 +276,10 @@ int main(int argc, char** argv) {
     if (guard) return protectLoop();
     if (print) printf("source: %s\n", source);
 
+    // Records of other programs for the same link (relay.h).
+    std::unique_ptr<igsi::Relay> relay;
+    if (!print) relay = std::make_unique<igsi::Relay>();
+
     int link = -1;
     bool sent = false;
     Record last = {kMagic, {}};
@@ -282,6 +287,7 @@ int main(int argc, char** argv) {
         if (!print && link < 0) {
             link = connectLink(path);
             if (link < 0) {
+                relay->receive(-1);  // or its queue fills with what is old by the time we send it
                 usleep(kRetryMs * 1000);
                 continue;
             }
@@ -300,7 +306,10 @@ int main(int argc, char** argv) {
                 fflush(stdout);
                 sent = true;
             } else if (send(link, &record, sizeof(record), MSG_NOSIGNAL) == sizeof(record)) {
-                if (!sent) ALOGI("connected: %d%%, status %d", r.percent, r.status);
+                if (!sent) {
+                    ALOGI("connected: %d%%, status %d", r.percent, r.status);
+                    relay->replay(link);
+                }
                 sent = true;
             } else {
                 close(link);
@@ -311,11 +320,12 @@ int main(int argc, char** argv) {
         }
 
         // ikernel never writes: the link is readable only when its system has ended.
-        pollfd fds[] = {{g_changed, POLLIN, 0}, {link, POLLIN, 0}};
-        poll(fds, 2, g_health ? kHalPollMs : kSysfsPollMs);
+        pollfd fds[] = {{g_changed, POLLIN, 0}, {link, POLLIN, 0},
+                        {relay ? relay->fd() : -1, POLLIN, 0}};
+        poll(fds, 3, g_health ? kHalPollMs : kSysfsPollMs);
         eventfd_t n;
         if (fds[0].revents) eventfd_read(g_changed, &n);
-        if (fds[1].revents) {
+        if (fds[1].revents || (fds[2].revents && !relay->receive(link))) {
             close(link);
             link = -1;
         }
