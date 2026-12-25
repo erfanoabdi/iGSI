@@ -35,11 +35,44 @@ int main() {
     assert(dataSlot({true, true}, 0) == 0);  // the first line, unless one is chosen
     assert(dataSlot({true, true}, 2) == 1 && dataSlot({true, false}, 2) == -1);
 
+    // iOS's data line holds with no connection open.
+    assert(wantedSlot({true, true}, 0, false, 0, -1) == 0);
+    assert(wantedSlot({true, true}, 0, false, 0, 1) == 1);
+    assert(wantedSlot({true, false}, 0, false, 0, 1) == -1);
+    assert(wantedSlot({true, true}, 1, false, 0, 1) == 0);
+    assert(wantedSlot({true, true}, 1, true, 1, 0) == 1);
+    // Until iOS says, data is on; roaming only with the property, or a connection iOS asked
+    // for while roaming.
+    assert(dataAllowed({}, false, false, false, false));
+    assert(!dataAllowed(false, true, true, true, false));
+    assert(!dataAllowed({}, false, false, false, true));
+    assert(!dataAllowed(true, true, false, false, true) && dataAllowed(true, true, true, false, true));
+    assert(!dataAllowed(true, false, true, false, true) && dataAllowed({}, false, false, true, true));
+    Readings r;
+    int rssi = 0, rsrp = 0, rsrq = 0;
+    strengths(14, r, &rssi, &rsrp, &rsrq);
+    assert(rssi == 0 && rsrp == 0 && rsrq == 0);  // nothing known
+    r.signal.lte = 100;
+    r.signal.nr = 80;
+    r.rsrq = 11;
+    r.lteAsu = 20;
+    r.gsmAsu = 10;
+    r.wcdmaAsu = 5;
+    strengths(14, r, &rssi, &rsrp, &rsrq);
+    assert(rsrp == -100 && rsrq == -11 && rssi == -73);
+    strengths(20, r, &rssi, &rsrp, &rsrq);
+    assert(rsrp == -80 && rssi == -103);
+    strengths(16, r, &rssi, &rsrp, &rsrq);
+    assert(rssi == -93);
+    assert(accessNetwork(20) == 6 && accessNetwork(19) == 3 && accessNetwork(16) == 1 &&
+           accessNetwork(3) == 2);
+
     assert(words("").empty() && words("  ").empty());
     assert(words(" 192.0.2.1  192.0.2.2 ") == std::vector<std::string>({"192.0.2.1", "192.0.2.2"}));
+
     DataCall c;
-    assert(setAddresses(words("2001:db8::2/64 192.0.2.2/30"), words("fe80::1 0.0.0.0 192.0.2.1"),
-                        words("2001:db8::53 192.0.2.53 0.0.0.0"), &c));
+    assert(setAddresses({"2001:db8::2/64", "192.0.2.2/30"}, {"fe80::1", "0.0.0.0", "192.0.2.1"},
+                        {"2001:db8::53", "192.0.2.53", "0.0.0.0"}, &c));
     assert(c.address == "192.0.2.2" && c.prefix == 30 && c.gateway == "192.0.2.1");
     assert(c.dns == std::vector<std::string>({"192.0.2.53"}));
     c = {};

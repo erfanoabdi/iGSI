@@ -48,6 +48,11 @@ inline std::vector<uint8_t> unhex(const std::string& s) {
     return out;
 }
 
+// Whether the card's application for the line is unlocked.
+inline bool ready(const SimState& s) {
+    return s.gsmApp >= 0 && s.gsmApp < static_cast<int>(s.apps.size()) && s.apps[s.gsmApp].state == 5;
+}
+
 // The calls last listed, for a list that does not come: one lost reply does not end a call.
 // Given up after a few, so that a call is not held for ever.
 class LastCalls {

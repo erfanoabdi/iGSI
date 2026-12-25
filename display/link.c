@@ -3,6 +3,8 @@
 // iDroid's display link server (kernel/display_link.h) for a native host: the app's
 // app/jni/display.c (github.com/tiann/idroid) without Java, its view, the hardware cursor,
 // frame pacing and ADPF. The release fences and the glass times are its code as it was.
+// Added: a swap's planes as layers of their own (display_link.h's 'IDLY', which an ikernel and
+// gpuhost with patches/idroid/display-layers.patch send).
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -32,11 +34,12 @@
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "igsi-display", __VA_ARGS__)
 
-enum { kBuffers = 16, kGuestUid = 2900 };
+enum { kBuffers = 32, kGuestUid = 2900 };  // above what the host takes as kept (its sent_)
 struct Buffer {
   uint64_t id;
   AHardwareBuffer* buffer;
   uint32_t width, height;
+  uint64_t used;  // g_uses at its last frame
 };
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -52,10 +55,18 @@ static int g_hidden;                          // the host hid the layer until it
 static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
 static int g_placed_width, g_placed_height, g_visible = -1;  // what the layer was last told
 static struct Buffer g_buffers[kBuffers];
+static uint64_t g_uses;
 static int64_t g_period_ns;                   // the screen's refresh period
 static void (*g_on_frame)(uint32_t width, uint32_t height);
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
+// Layers, guarded by g_lock. g_layer is the bottom one; those above it lie over it, and black
+// under them all. They are made when a host first sends a layer.
+static ASurfaceControl* g_parent;
+static ASurfaceControl* g_black;
+static ASurfaceControl* g_above[kDisplayMaxLayers - 1];
+static int g_layered;                  // layers are on the screen
+static ASurfaceTransaction* g_batch;   // the swap's layers until its last one
 
 static int64_t mono_ns(void) {
   struct timespec ts;
@@ -88,7 +99,7 @@ static int send_released(int fd, uint32_t seq, int fence) {
 static void send_showing(void) {  // g_lock held
   if (g_client < 0) return;
   const uint32_t flags = (g_powered ? 0u : kDisplayShowingHidden) | kDisplayTellsGlassTimes |
-                         kDisplayPacesFrames;
+                         kDisplayPacesFrames | kDisplayTakesLayers;
   struct DisplayPacket p = {kDisplayShowing, g_powered != 0, 1, kDisplayVersion, flags};
   ssize_t sent;
   do sent = send(g_client, &p, sizeof p, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -409,29 +420,128 @@ void igsi_fit(uint32_t width, uint32_t height, int screen_width, int screen_heig
   out->bottom = out->top + fit_height;
 }
 
+// Puts a frame's buffer (and its fence, taken) on `layer`, with its release and, where asked,
+// its time on the glass (g_lock held).
+static void set_buffer(ASurfaceTransaction* t, ASurfaceControl* layer, AHardwareBuffer* buffer, int fence,
+                       uint32_t seq, uint32_t flags) {
+  struct Shown* shown = NULL;
+  if (flags & kDisplayGlassTime) {
+    shown = malloc(sizeof *shown);
+    *shown = (struct Shown){g_generation, seq, 0, -1};
+    if (flags & kDisplayMeasure) {
+      // Our own descriptor: setBuffer takes the original.
+      shown->acquire = fence >= 0 ? fcntl(fence, F_DUPFD_CLOEXEC, 0) : -1;
+      if (fence < 0 || shown->acquire >= 0) shown->submitted = mono_ns();
+    }
+  }
+  struct FrameRelease* frame = malloc(sizeof *frame);
+  *frame = (struct FrameRelease){.generation = g_generation, .seq = seq,
+                                 .forward_fence = (flags & kDisplayReleaseFences) != 0};
+  ASurfaceTransaction_setBufferWithRelease(t, layer, buffer, fence, frame, on_buffer_release);
+  if (shown) ASurfaceTransaction_setOnComplete(t, shown, on_complete);
+}
+
+// What goes ahead of a layer's frame ('IDLY' and 'IDLP').
+struct Plane {
+  uint32_t index, count, commit;
+  uint32_t src_at, src_size;  // display_pair, in 65535ths of the buffer
+  uint32_t dst_at, dst_size;  // display_pair, in the panel's pixels
+  uint32_t width, height;      // the panel's size; 0: the buffer's
+};
+
+static void set_shown(ASurfaceTransaction* t, ASurfaceControl* layer, int shown) {
+  ASurfaceTransaction_setVisibility(t, layer, shown ? ASURFACE_TRANSACTION_VISIBILITY_SHOW
+                                                    : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+}
+
+// Hides what only layers use (g_lock held): the whole picture or nothing is to show.
+static void end_layers(ASurfaceTransaction* t) {
+  if (g_batch) {  // a swap that never ended: its buffers are applied, for their releases, then hidden
+    ASurfaceTransaction_apply(g_batch);
+    ASurfaceTransaction_delete(g_batch);
+    g_batch = NULL;
+    g_layered = 1;
+  }
+  if (!g_layered) return;
+  set_shown(t, g_black, 0);
+  for (int i = 0; i < kDisplayMaxLayers - 1; ++i) set_shown(t, g_above[i], 0);
+  g_layered = 0;
+  g_placed_width = g_placed_height = 0;  // the whole picture takes its place again
+}
+
+static int make_layers(void) {  // g_lock held
+  if (g_black) return 1;
+  for (int i = 0; i < kDisplayMaxLayers - 1; ++i)
+    if (!g_above[i] && !(g_above[i] = ASurfaceControl_create(g_parent, "iDroid GPU layer"))) return 0;
+  g_black = ASurfaceControl_create(g_parent, "iDroid GPU black");
+  if (!g_black) return 0;
+  ASurfaceTransaction* t = ASurfaceTransaction_create();
+  ASurfaceTransaction_setColor(t, g_black, 0, 0, 0, 1, ADATASPACE_SRGB);
+  ASurfaceTransaction_setZOrder(t, g_black, 0);
+  set_shown(t, g_black, 0);
+  ASurfaceTransaction_apply(t);
+  ASurfaceTransaction_delete(t);
+  return 1;
+}
+
+// One layer of a swap into the swap's transaction (g_lock held), which its last one applies.
+static void apply_plane(const struct Plane* p, AHardwareBuffer* buffer, uint32_t width, uint32_t height,
+                        int fence, uint32_t seq, uint32_t flags, int64_t not_before_ns) {
+  if (!g_batch) g_batch = ASurfaceTransaction_create();
+  ASurfaceTransaction* t = g_batch;
+  ASurfaceControl* layer = p->index ? g_above[p->index - 1] : g_layer;
+  if (not_before_ns) ASurfaceTransaction_setDesiredPresentTime(t, not_before_ns);
+  set_buffer(t, layer, buffer, fence, seq, flags);
+
+  const int32_t sx = display_of(p->src_at & 0xffff, (int32_t)width);
+  const int32_t sy = display_of(p->src_at >> 16, (int32_t)height);
+  int32_t sw = display_of(p->src_size & 0xffff, (int32_t)width);
+  int32_t sh = display_of(p->src_size >> 16, (int32_t)height);
+  if (sw < 1) sw = 1;
+  if (sh < 1) sh = 1;
+  const ARect source = {sx, sy, sx + sw, sy + sh};
+  // The panel's place on the screen, and the plane's in it.
+  ARect panel, dest;
+  // A surface's own buffer is of its own size: places are still the panel's.
+  if (p->width && p->height) width = p->width, height = p->height;
+  igsi_fit(width, height, g_screen_width, g_screen_height, &panel);
+  const uint32_t x = p->dst_at & 0xffff, y = p->dst_at >> 16;
+  const uint32_t w = p->dst_size & 0xffff, h = p->dst_size >> 16;
+  dest.left = panel.left + (int32_t)((int64_t)x * (panel.right - panel.left) / width);
+  dest.top = panel.top + (int32_t)((int64_t)y * (panel.bottom - panel.top) / height);
+  dest.right = panel.left + (int32_t)((int64_t)(x + w) * (panel.right - panel.left) / width);
+  dest.bottom = panel.top + (int32_t)((int64_t)(y + h) * (panel.bottom - panel.top) / height);
+  ASurfaceTransaction_setGeometry(t, layer, &source, &dest, 0);
+  // iOS's planes are premultiplied; the bottom one has black under it.
+  ASurfaceTransaction_setBufferTransparency(t, layer, p->index ? ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT
+                                                              : ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+  ASurfaceTransaction_setBufferDataSpace(t, layer, ADATASPACE_SRGB);
+  ASurfaceTransaction_setZOrder(t, layer, (int32_t)p->index + 1);
+  set_shown(t, layer, 1);
+  if (!p->commit) return;
+
+  set_shown(t, g_black, 1);
+  for (uint32_t i = p->count; i < kDisplayMaxLayers; ++i) set_shown(t, i ? g_above[i - 1] : g_layer, 0);
+  ASurfaceTransaction_apply(t);
+  ASurfaceTransaction_delete(t);
+  g_batch = NULL;
+  g_layered = 1;
+  g_on_screen = 1;
+  g_hidden = 0;
+  g_visible = 1;
+  g_frame_width = width, g_frame_height = height;
+}
+
 // Places the layer and shows or hides it (g_lock held), with a new frame where `buffer` is one.
 // Its place goes with the transaction only when it changed: a transaction that is nothing but
 // a buffer is one SurfaceFlinger may latch before the GPU is done (display.c).
 static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq,
                   uint32_t flags, int64_t not_before_ns) {
   ASurfaceTransaction* t = ASurfaceTransaction_create();
+  end_layers(t);
   if (buffer) {
     if (not_before_ns) ASurfaceTransaction_setDesiredPresentTime(t, not_before_ns);
-    struct Shown* shown = NULL;
-    if (flags & kDisplayGlassTime) {
-      shown = malloc(sizeof *shown);
-      *shown = (struct Shown){g_generation, seq, 0, -1};
-      if (flags & kDisplayMeasure) {
-        // Our own descriptor: setBuffer takes the original.
-        shown->acquire = fence >= 0 ? fcntl(fence, F_DUPFD_CLOEXEC, 0) : -1;
-        if (fence < 0 || shown->acquire >= 0) shown->submitted = mono_ns();
-      }
-    }
-    struct FrameRelease* frame = malloc(sizeof *frame);
-    *frame = (struct FrameRelease){.generation = g_generation, .seq = seq,
-                                   .forward_fence = (flags & kDisplayReleaseFences) != 0};
-    ASurfaceTransaction_setBufferWithRelease(t, g_layer, buffer, fence, frame, on_buffer_release);
-    if (shown) ASurfaceTransaction_setOnComplete(t, shown, on_complete);
+    set_buffer(t, g_layer, buffer, fence, seq, flags);
     g_on_screen = 1;
     g_hidden = 0;
     g_frame_width = width, g_frame_height = height;
@@ -484,6 +594,9 @@ static void serve(int fd) {
   // The time sent ahead of a frame ('IDTM'), and the sequence of the frame it is of.
   uint32_t timed_seq = 0;
   int64_t timed_ns = 0;
+  // What was sent ahead of a layer's frame ('IDLY', 'IDLP'): 1 after the first, 2 after both.
+  struct Plane plane = {0};
+  int planed = 0;
   for (;;) {
     struct DisplayPacket p;
     _Alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int) * 4)];
@@ -523,7 +636,11 @@ static void serve(int fd) {
         if (g_buffers[i].buffer && g_buffers[i].id == id) slot = i;
       for (int i = 0; slot < 0 && i < kBuffers; ++i)
         if (!g_buffers[i].buffer) slot = i;
-      if (slot < 0) slot = (int)(id % kBuffers);
+      if (slot < 0) {  // the least recently shown goes
+        slot = 0;
+        for (int i = 1; i < kBuffers; ++i)
+          if (g_buffers[i].used < g_buffers[slot].used) slot = i;
+      }
       if (g_buffers[slot].buffer && g_buffers[slot].id == id) {
         // The same buffer again (the host forgets what this end knows while the panel has no
         // surface): the handle held stays. Both carry the buffer's id, which SurfaceFlinger
@@ -533,14 +650,28 @@ static void serve(int fd) {
         g_buffers[slot].width = p.c, g_buffers[slot].height = p.d;
       } else {
         if (g_buffers[slot].buffer) AHardwareBuffer_release(g_buffers[slot].buffer);
-        g_buffers[slot] = (struct Buffer){id, buffer, p.c, p.d};
+        g_buffers[slot] = (struct Buffer){id, buffer, p.c, p.d, 0};
       }
+      g_buffers[slot].used = ++g_uses;
       pthread_mutex_unlock(&g_lock);
     } else if (p.magic == kDisplayFrameTime) {
       if (fence >= 0) close(fence);
       timed_seq = p.a;
       timed_ns = (int64_t)((uint64_t)p.c << 32 | p.b);
+    } else if (p.magic == kDisplayLayer) {
+      if (fence >= 0) close(fence);
+      plane = (struct Plane){p.a & 0xff, p.a >> 8 & 0xff, p.a >> 16 & 1, p.b, p.c, 0, 0, 0, 0};
+      if (plane.count < 1 || plane.count > kDisplayMaxLayers || plane.index >= plane.count) break;
+      planed = 1;
+    } else if (p.magic == kDisplayLayerPlace) {
+      if (fence >= 0) close(fence);
+      if (planed != 1) break;
+      plane.dst_at = p.a, plane.dst_size = p.b;
+      plane.width = p.c, plane.height = p.d;
+      planed = 2;
     } else if (p.magic == kDisplayFrame) {
+      const int layered = planed == 2;
+      planed = 0;
       if (descriptors != ((p.d & kDisplayAcquireFence) != 0)) {
         if (fence >= 0) close(fence);
         break;
@@ -563,10 +694,17 @@ static void serve(int fd) {
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
       if (b && b->width && b->height) {
         const uint32_t width = b->width, height = b->height;
-        const int resized = !g_on_screen || width != g_frame_width || height != g_frame_height;
-        apply(b->buffer, width, height, fence, p.c, p.d, not_before_ns);
+        b->used = ++g_uses;
+        // Among layers the picture is the panel's size, whatever each layer's buffer is.
+        const uint32_t picture_width = layered && plane.width ? plane.width : width;
+        const uint32_t picture_height = layered && plane.height ? plane.height : height;
+        const int resized = !g_on_screen || picture_width != g_frame_width || picture_height != g_frame_height;
+        if (layered && make_layers())
+          apply_plane(&plane, b->buffer, width, height, fence, p.c, p.d, not_before_ns);
+        else
+          apply(b->buffer, width, height, fence, p.c, p.d, not_before_ns);
         pthread_mutex_unlock(&g_lock);
-        if (resized && g_on_frame) g_on_frame(width, height);
+        if (resized && g_on_frame) g_on_frame(picture_width, picture_height);
       } else {
         const uint32_t generation = g_generation;
         pthread_mutex_unlock(&g_lock);
@@ -621,6 +759,7 @@ int igsi_link_start(ASurfaceControl* parent, int screen_width, int screen_height
   g_screen_width = screen_width, g_screen_height = screen_height;
   g_period_ns = period_ns;
   g_on_frame = on_frame;
+  g_parent = parent;
   g_layer = ASurfaceControl_create(parent, "iDroid GPU");
   if (!g_layer) return -1;
 

@@ -11,5 +11,8 @@ video-surfaces.patch
 modem.patch
 ambient-job.patch
 wifi-join.patch
+display-layers.patch
+zero-copy.patch
 bluetooth-sco.patch
+camera-surfaces.patch
 call-volume.patch

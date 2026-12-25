@@ -20,6 +20,7 @@ cc_binary {
         "libmediandk",
         "libutils",
     ],
+    static_libs: ["libyuv_static"],
     init_rc: ["igsi-camera.rc"],
     system_ext_specific: true,
 }
@@ -32,4 +33,24 @@ cc_test_host {
         "-Wall",
         "-Werror",
     ],
+}
+
+// The frames written into the guest's surfaces (surfaces.h), against ikernel's side of it.
+cc_test_host {
+    name: "igsi_camera_surfaces_test",
+    gtest: false,
+    srcs: ["surfaces_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    static_libs: [
+        "libyuv",
+        "liblog",
+    ],
+    target: {
+        darwin: {
+            enabled: false,
+        },
+    },
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The backlight through the lights HAL (AIDL, else HIDL 2.0), for a screen whose composer HAL
-// has no brightness of its own: most HIDL composers, where Android does the same.
+// The backlight through the lights HAL, for a screen whose composer HAL has no brightness of its
+// own: most HIDL composers, where Android does the same.
 #pragma once
 
 #include <math.h>

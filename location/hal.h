@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The GNSS HAL, as LocationManagerService drives it: AIDL, else HIDL 1.0 to 2.1.
+// The GNSS HAL, as LocationManagerService drives it: AIDL, else HIDL 2.0 or 2.1.
 #pragma once
 
 #include <stdint.h>

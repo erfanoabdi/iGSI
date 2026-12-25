@@ -11,6 +11,9 @@
 // always-on: keeps kAlwaysOn there while iOS shows its Always-On display, for igsi-display to
 // put the panel in its low-power mode.
 //
+// And always: keeps kOrientation saying how iOS's interface is turned, for igsi-display to show
+// it upright on an external screen, as an iPhone does.
+//
 // Written against iOS 27.2's frameworks; all of them are looked up when it runs, and one that
 // is missing only leaves its half out.
 #import <CoreMotion/CoreMotion.h>
@@ -25,9 +28,19 @@
 static const char kDir[] = "/private/var/idroid";
 static const char kHomeReady[] = "/private/var/idroid/home-ready";  // iDroid's installd
 static const char kAlwaysOn[] = "/private/var/idroid/always-on";
+static const char kOrientation[] = "/private/var/idroid/orientation";
 
 @interface SBSTestAutomationService : NSObject
 - (void)setAmbientPresentationState:(long long)state;  // 0 dismissed, 1 presented
+@end
+
+@interface FBSOrientationUpdate : NSObject
+@property(readonly) long long orientation;  // UIInterfaceOrientation
+@end
+
+@interface FBSOrientationObserver : NSObject
+- (long long)activeInterfaceOrientation;
+- (void)setHandler:(void (^)(FBSOrientationUpdate *))handler;
 @end
 
 @interface BLSBacklight : NSObject
@@ -184,9 +197,48 @@ static BOOL externalPower(void) {
 }
 @end
 
+// ---- the interface's orientation ----
+
+// Renamed into place: igsi-display reads it as it changes.
+static void tellOrientation(long long orientation) {
+  if (orientation < 1 || orientation > 4) return;
+  mkdir(kDir, 0755);
+  char next[sizeof kOrientation + 4];
+  snprintf(next, sizeof next, "%s.new", kOrientation);
+  const int fd = open(next, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  const char c = (char)('0' + orientation);
+  if (fd < 0 || write(fd, &c, 1) != 1 || rename(next, kOrientation) != 0)
+    NSLog(@"%s: %s", kOrientation, strerror(errno));
+  if (fd >= 0) close(fd);
+}
+
+@interface Orientation : NSObject
+@end
+@implementation Orientation {
+  FBSOrientationObserver *_observer;
+}
+
+- (BOOL)begin {
+  framework("FrontBoardServices");
+  _observer = [NSClassFromString(@"FBSOrientationObserver") new];
+  if (![_observer respondsToSelector:@selector(setHandler:)] ||
+      ![_observer respondsToSelector:@selector(activeInterfaceOrientation)]) {
+    NSLog(@"no orientation: FrontBoardServices is missing");
+    return NO;
+  }
+  [_observer setHandler:^(FBSOrientationUpdate *update) {
+    const long long orientation = update.orientation;
+    dispatch_async(dispatch_get_main_queue(), ^{ tellOrientation(orientation); });
+  }];
+  tellOrientation(_observer.activeInterfaceOrientation);
+  return YES;
+}
+@end
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     unlink(kAlwaysOn);
+    unlink(kOrientation);
     // Both ends are SpringBoard's: with a new one (a respring), start again, as launchd does.
     __block BOOL started = NO;
     int token;
@@ -203,6 +255,8 @@ int main(int argc, char **argv) {
       if (access(kHomeReady, F_OK) != 0) return;
       dispatch_source_cancel(wait);
       started = YES;
+      Orientation *orientation = [Orientation new];
+      if ([orientation begin]) [parts addObject:orientation];
       for (int i = 1; i < argc; i++) {
         id part = !strcmp(argv[i], "standby")     ? [StandBy new]
                   : !strcmp(argv[i], "always-on") ? [AlwaysOn new]

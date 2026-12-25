@@ -12,7 +12,7 @@ namespace igsi::modem {
 
 using Bytes = std::vector<uint8_t>;
 
-constexpr uint8_t kCtl = 0, kWds = 1, kDms = 2, kNas = 3, kWms = 5, kPds = 6, kVoice = 9, kUim = 11;
+constexpr uint8_t kCtl = 0, kWds = 1, kDms = 2, kNas = 3, kWms = 5, kPds = 6, kVoice = 9, kUim = 11, kDsd = 42;
 constexpr uint8_t kAudio = 0xe1;  // Apple's (audio.h)
 // Error numbers of QMI's result TLV.
 constexpr uint16_t kQmiClientIdsExhausted = 5, kQmiInvalidArgument = 48, kQmiInvalidCommand = 71, kQmiInformationUnavailable = 74;

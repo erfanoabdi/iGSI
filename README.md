@@ -13,7 +13,7 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the hardware it was developed on. Much of
-it has not been tried on real hardware. Not supported yet: camera.
+it has not been tried on real hardware.
 
 ## Required patch
 
@@ -59,20 +59,30 @@ The first boot opens iGSI Recovery: join Wi-Fi and install iOS, or another of iD
 only iOS has been run on a device). Later boots go straight to the system in use.
 Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
-## SIM cards
+## SIM cards, calls and messages
 
-iOS's status bar shows the signal and carrier of a card that is in the phone, and mobile data is
-used while there is no Wi-Fi: **your carrier may charge for it**. Untested on hardware.
+iOS drives a modem of iGSI's own, which asks the phone's radio HAL: registration and signal,
+Settings' modem lines (firmware, IMEI), SIM PIN and PUK, calls, SMS and mobile data. **Apart from
+the modem lines none of this has been tried with a SIM card**. Do not rely
+on it for any call that matters. **There are no emergency calls.** There is no IMS (VoLTE, VoWiFi,
+RCS), so a network without circuit-switched calls gives no calls.
 
-With two SIM cards mobile data uses the first one (`persist.igsi.cellular.slot` picks the other). It stays off while
-roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
-([`cellular/main.cpp`](cellular/main.cpp)). iOS and its apps may use a lot of data by themselves.
-A SIM card locked by a PIN stays locked: nothing here asks for it. Turned off again, the radio
-stays on until the phone restarts, and a text message sent to the phone meanwhile may be lost.
+Mobile data is on until iOS's Cellular Data switch says otherwise, and is used while there is no
+Wi-Fi: **your carrier may charge for it**. It stays off while roaming unless iOS's Data Roaming is
+on (or `persist.igsi.cellular.roaming` is 1). With two SIM cards it uses iOS's data line
+(`persist.igsi.cellular.slot` picks one until iOS says). It needs an APN that gives an IPv4
+address; `persist.igsi.cellular.apn` replaces the carrier's
+([`cellular/main.cpp`](cellular/main.cpp)). A PIN or PUK goes to the card only as typed into iOS.
 
-iOS has no modem here: there are **no calls, not even emergency calls, and no SMS**, and Settings
-and apps find no SIM card. Mobile data needs an AIDL radio HAL (with HIDL only the status bar
-works) and an APN that gives an IPv4 address.
+A call's sound stays in the vendor's audio path (untested); mute and the speaker button are not
+carried.
+
+## Older vendors
+
+The oldest vendor the image's framework compatibility matrices take is FCM level 7 (Android 13).
+HIDL is used only where such a vendor may still have it: Wi-Fi 1.3-1.6, radio 1.5 and 1.6, GNSS
+2.0 and 2.1, Bluetooth and gatekeeper 1.0. Vibrator, lights, power and health are AIDL there.
+The HIDL paths have never run on a phone.
 
 ## Location
 
@@ -85,7 +95,8 @@ There is no network location: the first position can take minutes, outdoors.
 
 iOS's own Bluetooth on the phone's controller, only for the iPhone's iOS. The controller runs and
 scans; not yet seen working in iOS. Where it does not start, Bluetooth is on in
-iOS and finds nothing. Call audio is not carried.
+iOS and finds nothing. A headset's call audio goes over the controller's PCM lines, never tried with
+a headset; voice over HCI is not carried.
 
 ## Sleep
 
@@ -112,20 +123,19 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `location/` | the phone's GNSS receiver as iOS's location |
 | `ambient/` | iOS's Always-On display, StandBy and Action button: changes to the installed iOS, undone when turned off |
 | `bluetooth/` | the phone's Bluetooth controller, through its HCI HAL, for iOS's own stack |
-| `haptics/` | iOS's haptics on the vibrator HAL (AIDL or HIDL) |
+| `haptics/` | iOS's haptics on the vibrator HAL |
 | `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
 | `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
 | `sleep/` | suspends the phone while iOS's screen is off |
-| `perf/` | power HAL hints (AIDL or HIDL) |
-| `hidl/` | HIDL interfaces AOSP has removed, for older vendors; Apache-2.0 ([README](hidl/README.md)) |
+| `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
 | `slim/` | optional removal of unused parts, off by default |
 
 ## Source of iDroid's binaries
 
-`ikernel`, `fwprep`, `gpuhost`, `libreims_vgpu` and `libreims_vgpu_compile` in `prebuilt/`, and `idroid-location` in
-`guest.tar`, are built with the changes in [`patches/idroid/`](patches/idroid/README.md), which says how. The other
+`ikernel`, `fwprep`, `gpuhost`, `libreims_vgpu`, `libreims_vgpu_compile` and the camera provider
+`ISP.mediacapture` in `prebuilt/`, and `idroid-location` in `guest.tar`, are built with the changes in [`patches/idroid/`](patches/idroid/README.md), which says how. The other
 iDroid binaries there and in `cellular/prebuilt/` are unmodified, built by the iDroid project. All are from
 [this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
 [`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact

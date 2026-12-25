@@ -2,11 +2,11 @@
 
 // igsi-battery: the client end of ikernel's battery link (iDroid's kernel/hostlink.h) without
 // the framework. What iDroid's BatteryLink.java takes from Android's BatteryManager comes here
-// from where BatteryService takes it: the health HAL (AIDL, else HIDL 2.x through AOSP's shim),
-// else AOSP's BatteryMonitor on /sys/class/power_supply.
+// from where BatteryService takes it: the health HAL, else AOSP's BatteryMonitor on
+// /sys/class/power_supply.
 //
-//   igsi-battery [--source aidl|hidl|sysfs] SOCKET
-//   igsi-battery [--source aidl|hidl|sysfs] --protect
+//   igsi-battery [--source aidl|sysfs] SOCKET
+//   igsi-battery [--source aidl|sysfs] --protect
 //
 // SOCKET "-" prints the readings instead of sending them. --protect sends nothing: it powers
 // the phone off when the battery is empty or too hot (protect.h), which system_server would.
@@ -23,11 +23,8 @@
 #include <android-base/properties.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
-#include <hwbinder/ProcessState.h>
 #include <batteryservice/BatteryService.h>
-#include <health-shim/shim.h>
 #include <healthd/BatteryMonitor.h>
-#include <hidl/HidlTransportSupport.h>
 #include <log/log.h>
 #include <poll.h>
 #include <stdio.h>
@@ -51,7 +48,6 @@ namespace {
 using aidl::android::hardware::health::BatteryStatus;
 using aidl::android::hardware::health::BnHealthInfoCallback;
 using aidl::android::hardware::health::HealthInfo;
-using aidl::android::hardware::health::HealthShim;
 using aidl::android::hardware::health::IHealth;
 using idroid::battery::Report;
 
@@ -86,26 +82,17 @@ std::shared_ptr<IHealth> aidlHealth() {
     return IHealth::fromBinder(ndk::SpAIBinder(AServiceManager_waitForService(name.c_str())));
 }
 
-std::shared_ptr<IHealth> hidlHealth() {
-    auto hidl = android::hardware::health::V2_0::IHealth::getService();
-    if (hidl == nullptr) return nullptr;
-    return ndk::SharedRefBase::make<HealthShim>(hidl);
-}
-
 const char* openSource(const char* only) {
     auto wanted = [only](const char* s) { return !only || !strcmp(only, s); };
     const char* source = nullptr;
     if (wanted("aidl") && (g_health = aidlHealth())) source = "health AIDL";
-    else if (wanted("hidl") && (g_health = hidlHealth())) source = "health HIDL";
     else if (wanted("sysfs")) {
         g_monitor.init(&g_config);
         return "sysfs";
     }
     if (source) {
         ABinderProcess_setThreadPoolMaxThreadCount(0);
-        ABinderProcess_startThreadPool();
-        android::hardware::configureRpcThreadpool(1, false /* callerWillJoin */);
-        android::hardware::ProcessState::self()->startThreadPool();  // or no callback arrives
+        ABinderProcess_startThreadPool();  // or no callback arrives
         auto status = g_health->registerCallback(ndk::SharedRefBase::make<Changed>());
         if (!status.isOk()) ALOGW("no change callback: %s", status.getDescription().c_str());
     }
@@ -264,7 +251,7 @@ int main(int argc, char** argv) {
         else path = argv[i];
     }
     if (!path && !guard) {
-        fprintf(stderr, "usage: igsi-battery [--source aidl|hidl|sysfs] SOCKET|-|--protect\n");
+        fprintf(stderr, "usage: igsi-battery [--source aidl|sysfs] SOCKET|-|--protect\n");
         return 2;
     }
     const bool print = path && !strcmp(path, "-");

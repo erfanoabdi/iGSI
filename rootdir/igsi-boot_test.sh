@@ -160,6 +160,13 @@ run pad >/dev/null
 hasnt '--bluetooth-hci' pad
 run "" >/dev/null
 has '--bluetooth-hci /data/igsi/tmp/bluetooth.sock' iOS
+# The planes as layers: the iPhone's, with a patched ikernel.
+hasnt '--display-layers' 'iOS with an ikernel without layers'
+echo '# --display-layers' >>"$t/system_ext/bin/igsi/ikernel"
+run pad >/dev/null
+hasnt '--display-layers' pad
+run "" >/dev/null
+has '--display-layers 4' iOS
 # The keychain stays with its key, and goes without it.
 keys=$t/data/root/private/var/Keychains
 mkdir -p "$keys"

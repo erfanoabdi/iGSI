@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,6 +79,35 @@ inline uint8_t bars(int rat, const Signal& s) {
     return 0;
 }
 
+// The strengths iOS's modem is told, from what a HAL read; asu 0 to 31, 99: not known.
+struct Readings {
+    Signal signal;
+    int rsrq = INT_MAX;  // LTE's RSRQ, -dB
+    int gsmAsu = 99, wcdmaAsu = 99, lteAsu = 99;
+};
+
+// dBm, dBm, dB; 0 stays where not known.
+inline void strengths(int rat, const Readings& r, int* rssi, int* rsrp, int* rsrq) {
+    const bool nr = r.signal.nr > 0 && r.signal.nr < 200 && rat == 20;
+    const int power = nr ? r.signal.nr : r.signal.lte;
+    if (power > 0 && power < 200) *rsrp = -power;
+    if (r.rsrq > 0 && r.rsrq < 40) *rsrq = -r.rsrq;
+    const int asu = rat == 14 || rat == 19              ? r.lteAsu
+                    : rat == 1 || rat == 2 || rat == 16 ? r.gsmAsu
+                                                        : r.wcdmaAsu;
+    if (asu >= 0 && asu <= 31) *rssi = 2 * asu - 113;
+}
+
+// The HAL's AccessNetwork for a data call, from the RadioTechnology registered on.
+inline int accessNetwork(int rat) {
+    switch (rat) {
+        case 20: return 6;                  // NGRAN
+        case 14: case 19: return 3;         // EUTRAN
+        case 1: case 2: case 16: return 1;  // GERAN
+        default: return 2;                  // UTRAN
+    }
+}
+
 // The card for mobile data, -1 for none: the one chosen (persist.igsi.cellular.slot, 1 or 2),
 // else the first one there is.
 inline int dataSlot(const bool (&present)[kSims], int chosen) {
@@ -86,6 +116,23 @@ inline int dataSlot(const bool (&present)[kSims], int chosen) {
     for (int i = 0; i < kSims; i++)
         if (present[i]) return i;
     return -1;
+}
+
+// The SIM for mobile data, -1 for none: that of the connection iOS has open, else the one the
+// property names, else iOS's data line, else the first card there is.
+inline int wantedSlot(const bool (&present)[kSims], int chosen, bool held, int heldSlot, int line) {
+    if (held) return heldSlot;
+    if (chosen >= 1 && chosen <= kSims) return dataSlot(present, chosen);
+    if (line >= 0 && line < kSims) return present[line] ? line : -1;
+    return dataSlot(present, 0);
+}
+
+// Whether there may be a data call. iOS's switch (empty: it has not said, and it is on) and its
+// Data Roaming: a connection iOS asked for while roaming says it is on, as the property does.
+inline bool dataAllowed(std::optional<bool> enabled, bool held, bool askedRoaming,
+                        bool roamingProperty, bool roaming) {
+    if (enabled == false) return false;
+    return !roaming || roamingProperty || (held && askedRoaming);
 }
 
 // The name in UTF-8 with a NUL after it, cut between characters where it is too long.
@@ -113,7 +160,7 @@ struct DataCall {
     std::vector<std::string> dns;
 };
 
-// HIDL's lists: one string, with spaces between.
+// The lists of HIDL radio 1.0: one string, with spaces between.
 inline std::vector<std::string> words(const std::string& s) {
     std::vector<std::string> out;
     for (size_t from = 0; (from = s.find_first_not_of(' ', from)) != std::string::npos;) {
@@ -155,6 +202,10 @@ struct Apn {
     int auth = 0;        // ApnAuthType: 0 none, 1 PAP, 2 CHAP, 3 either
     bool ipv6 = false;   // IPV4V6 rather than IP
 };
+
+inline bool sameApn(const Apn& a, const Apn& b) {
+    return a.apn == b.apn && a.user == b.user && a.password == b.password && a.auth == b.auth;
+}
 
 using Attributes = std::map<std::string, std::string>;
 

@@ -1,0 +1,2293 @@
+From: idroid-gsi
+Subject: [PATCH] Zero copy: surfaces' own AHardwareBuffers go to the display
+
+diff --git a/gpu/host/display_out.hpp b/gpu/host/display_out.hpp
+index 2b27a8b9..5eee7ce4 100644
+--- a/gpu/host/display_out.hpp
++++ b/gpu/host/display_out.hpp
+@@ -82,6 +82,11 @@ class DisplayOut {
+ 
+   // Registers the release-signal and admission callbacks used by DisplayPace when throttling swaps.
+   void set_release_callback(DisplayPace::ReleaseFn fn, void* ctx, DisplayPace::AdmitFn admit = nullptr) {
++    {
++      std::lock_guard<std::mutex> hold(lock_);
++      release_fn_ = fn;
++      release_ctx_ = ctx;
++    }
+     pace_.set_release_callback(fn, ctx, admit);
+   }
+ 
+@@ -159,6 +164,44 @@ class DisplayOut {
+     return takes_layers_ && release_fences_ && showing_ && !hidden_by_app_;
+   }
+ 
++  // A surface's own buffer may go to the display as it is (rvg_android_set_scanout), `next` being
++  // the one the surface is drawn into after it, which the screen must be done with: a ticket for
++  // the frame, 0 where not. Two null buffers: whether buffers of the size are shown at all.
++  static uint64_t takes_direct(void* self, uint32_t width, uint32_t height, void* shown, void* next) {
++    DisplayOut& o = *static_cast<DisplayOut*>(self);
++    std::lock_guard<std::mutex> hold(o.lock_);
++    if (!shown) return width == o.width_ && height == o.height_;
++    // The whole picture alone: a layer's surface is drawn into the display's own buffers, as the
++    // kernel takes a swap of several to be done with its surfaces once it returns.
++    if (!(o.link_ >= 0 && o.showing_ && !o.hidden_ && !o.hidden_by_app_ && o.release_fences_ &&
++          o.planes_.empty() && width == o.width_ && height == o.height_))
++      return 0;
++    // Where the app has not released enough, this one is copied: the thread that sends the frame
++    // is the one all GPU work goes through, and never waits.
++    size_t awaited = 0;
++    for (const auto& [b, d] : o.direct_buffers_) awaited += d.awaited;
++    if (o.held_.size() + awaited >= kImages || !o.free_locked(static_cast<AHardwareBuffer*>(next))) {
++      ++o.busy_;
++      return 0;
++    }
++    // The surface was drawn again for this present: where the screen still has this buffer, it
++    // was drawn into while shown, which flickers. Counted for the log.
++    AHardwareBuffer* buffer = static_cast<AHardwareBuffer*>(shown);
++    o.drawn_shown_ += !o.free_locked(buffer);
++    // The frame comes later (show_direct), after its present has been answered: it is counted
++    // here, with what is known of the present now.
++    Direct& d = o.direct_buffers_[buffer];
++    if (d.fence >= 0) close(d.fence);
++    d = {++o.direct_presents_, mono_ns(), 0, true, -1};
++    return d.ticket;
++  }
++
++  // The frame of the present `takes_direct` gave `ticket`, in the surface's own buffer, written
++  // once `fence` (taken; -1: none) has signalled. Null: that frame does not come.
++  static bool show_direct(void* self, uint64_t ticket, void* hardware_buffer, uint32_t, uint32_t, int32_t fence) {
++    return static_cast<DisplayOut*>(self)->direct_frame(ticket, static_cast<AHardwareBuffer*>(hardware_buffer), fence);
++  }
++
+   // Changes whenever the display no longer holds the layers sent: all go again then.
+   uint64_t layers_epoch() {
+     std::lock_guard<std::mutex> hold(lock_);
+@@ -257,6 +300,7 @@ class DisplayOut {
+       if (replaced) {
+         discard = reader_;
+         reader_ = next;
++        drop_buffers_locked();
+         held_.clear();  // AImageReader_delete also deletes each acquired image.
+         retired_ = false;
+         sync_gate_locked();
+@@ -293,6 +337,147 @@ class DisplayOut {
+     frames_ = presented_ = released_ = dropped_ = waited_ = 0;
+   }
+ 
++  // A frame the app has: an image of the window's, or a surface's own buffer.
++  struct Held {
++    AImage* image;
++    AHardwareBuffer* buffer;
++    void release(int fence) const {
++      if (image) {
++        AImage_deleteAsync(image, fence);
++        return;
++      }
++      AHardwareBuffer_release(buffer);
++      if (fence >= 0) close(fence);
++    }
++  };
++
++  // The swap whose present made a frame queued at `queued_ns`, and where it goes (lock_ held);
++  // false where the frame is to be dropped: whose layer it is cannot be told.
++  struct Of {
++    uint32_t swap = 0;
++    uint64_t not_before_ns = 0;
++    bool sure = false;
++    bool layer = false;
++    Plane plane = {};
++  };
++  bool present_of_locked(int64_t queued_ns, Of* of) {
++    of->swap = presents_.image(queued_ns, mono_ns(), &of->not_before_ns, &of->sure);
++    if (auto it = planes_.find(of->swap); of->swap && it != planes_.end()) {
++      of->plane = it->second;
++      planes_.erase(it);
++      of->layer = true;
++      of->swap = of->plane.swap;
++    } else if (!planes_.empty() && (!of->swap || (of->swap & kPlaneKey))) {
++      // Shown as the whole picture it would be wrong.
++      return false;
++    }
++    return true;
++  }
++
++  bool direct_frame(uint64_t ticket, AHardwareBuffer* buffer, int fence) {
++    std::lock_guard<std::mutex> hold(lock_);
++    Direct* own = nullptr;
++    for (auto& [b, d] : direct_buffers_)
++      if (d.ticket == ticket) own = &d;
++    Of of;
++    if (!buffer || !present_of_locked(own ? own->queued_ns : mono_ns(), &of) || link_ < 0 || !showing_ || hidden_) {
++      if (own) own->awaited = false;  // never on the screen
++      if (fence >= 0) close(fence);
++      image_released_.notify_all();
++      ++dropped_;
++      return false;
++    }
++    const uint64_t id = buffer_id_locked(nullptr, buffer);
++    // The app keeps the buffers it was sent; past a few, those of surfaces long gone, all are
++    // sent again as they come (display/link.c lets the least used go).
++    if (sent_.size() >= kDirectForget && !sent_.count(id)) sent_.clear();
++    AHardwareBuffer_acquire(buffer);
++    ++direct_;  // counted before the line the frame may write
++    if (!id) {
++      AHardwareBuffer_release(buffer);
++      if (fence >= 0) close(fence);
++    }
++    if (!id || !send_frame_locked(buffer, id, fence, of, {nullptr, buffer})) {
++      if (own) own->awaited = false;
++      image_released_.notify_all();
++      return false;
++    }
++    if (own) {
++      own->awaited = false;
++      own->seq = seq_;
++      own->sent_ns = mono_ns();
++      last_direct_ns_ = std::max(last_direct_ns_, own->queued_ns);
++    }
++    fenced_ += fence >= 0;
++    return true;
++  }
++
++  // A surface's own buffer sent to the display, by its ticket until its frame goes and by the
++  // frame's number until the app lets it go; `fence` then tells when the screen is done with it.
++  struct Direct {
++    uint64_t ticket = 0;
++    int64_t queued_ns = 0;
++    uint32_t seq = 0;
++    bool awaited = false;
++    int fence = -1;
++    int64_t sent_ns = 0;
++  };
++  // The screen is done with `buffer`, or never had it (lock_ held).
++  bool free_locked(AHardwareBuffer* buffer) {
++    auto it = direct_buffers_.find(buffer);
++    if (it == direct_buffers_.end()) return true;
++    Direct& d = it->second;
++    if (d.awaited || (d.seq && held_.count(d.seq))) {
++      ++busy_held_;
++      return false;
++    }
++    if (d.fence >= 0) {
++      pollfd p = {d.fence, POLLIN, 0};
++      if (poll(&p, 1, 0) == 0) {
++        ++busy_fence_;
++        return false;
++      }
++      close(d.fence);
++      d.fence = -1;
++    }
++    return true;
++  }
++  void own_released_locked(uint32_t seq, int fence) {
++    for (auto& [b, d] : direct_buffers_) {
++      // How long after the frame that replaces it went that the app let this one go.
++      if (d.seq == seq + 1 && d.sent_ns) {
++        const unsigned us = static_cast<unsigned>((mono_ns() - d.sent_ns) / 1000);
++        release_us_ += us;
++        release_max_us_ = std::max(release_max_us_, us);
++        ++release_count_;
++      }
++    }
++    for (auto& [b, d] : direct_buffers_) {
++      if (d.seq != seq || d.fence >= 0) continue;
++      if (fence >= 0) d.fence = fcntl(fence, F_DUPFD_CLOEXEC, 0);
++    }
++  }
++
++ public:
++  // How many presents were to be shown in surfaces' own buffers.
++  uint64_t direct_presents() const { return direct_presents_; }
++
++  // A release the kernel would leave to the screen: the surface has another buffer to be drawn
++  // into, so there is nothing to wait for, and the caller signals.
++  bool signal_replaced(uint32_t, uint64_t, uint64_t) { return false; }
++
++ private:
++  void drop_buffers_locked() {
++    for (auto it = held_.begin(); it != held_.end();) {
++      if (it->second.buffer) {
++        it->second.release(-1);
++        it = held_.erase(it);
++      } else {
++        ++it;
++      }
++    }
++  }
++
+   static void release_buffers(const std::vector<AHardwareBuffer*>& buffers) {
+     for (AHardwareBuffer* b : buffers) AHardwareBuffer_release(b);
+   }
+@@ -343,7 +528,7 @@ class DisplayOut {
+   // The reader's thread: a frame the library presented.
+   void image_available(AImageReader* source) {
+     std::unique_lock<std::mutex> hold(lock_);
+-    if (source == reader_ && held_.size() == kImages) {
++    if (source == reader_ && held_.size() >= kImages) {
+       // SurfaceFlinger may still be scanning out the oldest image.
+       ++waited_;
+       image_released_.wait(hold, [&] { return held_.size() < kImages || retired_ || source != reader_; });
+@@ -365,18 +550,12 @@ class DisplayOut {
+     // is dropped: the images are told apart by their order too (swap_images.hpp).
+     int64_t queued_ns = 0;
+     AImage_getTimestamp(image, &queued_ns);
+-    uint64_t not_before_ns = 0;
+-    bool sure = false;
+-    uint32_t swap = presents_.image(queued_ns, mono_ns(), &not_before_ns, &sure);
+-    Plane plane = {};
+-    bool layer = false;
+-    if (auto it = planes_.find(swap); swap && it != planes_.end()) {
+-      plane = it->second;
+-      planes_.erase(it);
+-      layer = true;
+-      swap = plane.swap;
+-    } else if (!planes_.empty() && (!swap || (swap & kPlaneKey))) {
+-      // Whose it is cannot be told, among layers: shown as the whole picture it would be wrong.
++    Of of;
++    // A frame drawn here comes later than one sent in its surface's own buffer: where a newer
++    // present's has gone already, this one would put an older picture back on the screen.
++    const bool overtaken = queued_ns && queued_ns < last_direct_ns_;
++    if (!present_of_locked(queued_ns, &of) || overtaken) {
++      overtaken_ += overtaken;
+       AImage_deleteAsync(image, fence);
+       ++dropped_;
+       return;
+@@ -435,6 +614,16 @@ class DisplayOut {
+       ++dropped_;
+       return;
+     }
++    send_frame_locked(buffer, id, fence, of, {image, nullptr});
++  }
++
++  // Sends a frame to the app and holds it until the app releases it (lock_ held). `fence` is
++  // taken. False where the link broke.
++  bool send_frame_locked(AHardwareBuffer* buffer, uint64_t id, int fence, const Of& of, const Held& held) {
++    const uint32_t swap = of.swap;
++    const uint64_t not_before_ns = of.not_before_ns;
++    const bool sure = of.sure, layer = of.layer;
++    const Plane& plane = of.plane;
+     bool ok = true;
+     if (!sent_.count(id)) {
+       AHardwareBuffer_Desc d = {};
+@@ -460,8 +649,9 @@ class DisplayOut {
+     if (ok && layer) {
+       DisplayPacket at = {kDisplayLayer, plane.index_count, static_cast<uint32_t>(plane.src),
+                           static_cast<uint32_t>(plane.src >> 32), 0};
++      // The panel's size, which the places are in: the buffer may be a surface of its own size.
+       DisplayPacket to = {kDisplayLayerPlace, static_cast<uint32_t>(plane.dst),
+-                          static_cast<uint32_t>(plane.dst >> 32), 0, 0};
++                          static_cast<uint32_t>(plane.dst >> 32), width_, height_};
+       ok = send(link_, &at, sizeof at, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof at) &&
+            send(link_, &to, sizeof to, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof to);
+     }
+@@ -491,12 +681,12 @@ class DisplayOut {
+     if (!ok) {
+       // An IDBF header may have arrived without its handle. Restart the packet stream.
+       shutdown(link_, SHUT_RDWR);
+-      AImage_deleteAsync(image, fence);
++      held.release(fence);
+       ++dropped_;
+-      return;
++      return false;
+     }
+     if (fence >= 0) close(fence);
+-    held_[seq] = image;
++    held_.emplace(seq, held);
+     // The swap is told of once the app says its frame is on the glass, in the frames' order:
+     // with the screen's time where the image is its present's for certain, and with none where
+     // it is not. Where the app does not say, at once and with no time.
+@@ -510,10 +700,17 @@ class DisplayOut {
+     if (!since_) since_ = t;
+     if (t - since_ >= 1.0) {
+       say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped, %u waits "
+-          "for release, %zu held)",
+-          frames_, t - since_, presented_, released_, dropped_, waited_, held_.size());
++          "for release, %zu held, %u in surfaces' own buffers, %u with a fence, %u other buffer busy (%u not released, %u fence pending), released %u/%u us after the next frame, %u drawn while shown, %u older frames dropped)",
++          frames_, t - since_, presented_, released_, dropped_, waited_, held_.size(), direct_,
++          fenced_, busy_, busy_held_, busy_fence_, release_count_ ? release_us_ / release_count_ : 0, release_max_us_,
++          drawn_shown_, overtaken_);
++      overtaken_ = 0;
++      fenced_ = busy_ = busy_held_ = busy_fence_ = release_count_ = release_us_ = release_max_us_ = 0;
++      direct_ = 0;
++      drawn_shown_ = 0;
+       reset_counts_locked(t);
+     }
++    return true;
+   }
+ 
+   void sync_gate_locked() {
+@@ -626,10 +823,11 @@ class DisplayOut {
+         if (released) {
+           auto it = held_.find(p.a);
+           if (it != held_.end()) {
+-            AImage_deleteAsync(it->second, fence);
++            own_released_locked(p.a, fence);
++            it->second.release(fence);
+             fence = -1;
+             held_.erase(it);
+-            image_released_.notify_one();
++            image_released_.notify_all();
+             ++released_;
+           }
+         } else if (p.magic == kDisplaySlack) {
+@@ -701,9 +899,10 @@ class DisplayOut {
+         sent_.clear();
+         drop = take_fallback_buffers_locked(nullptr);
+         // Keep unresolved images acquired while this producer still owns the queue.
++        drop_buffers_locked();  // the surfaces' own, which the app keeps its own references to
+         retired = retired_ = !held_.empty();
+         sync_gate_locked();
+-        image_released_.notify_one();
++        image_released_.notify_all();
+       }
+       release_buffers(drop);
+       close(socket_fd);
+@@ -749,7 +948,18 @@ class DisplayOut {
+   std::set<uint64_t> sent_;          // the buffers this link's app knows
+   std::map<std::pair<AImageReader*, AHardwareBuffer*>, uint64_t> fallback_ids_;
+   uint64_t next_fallback_id_ = 1;
+-  std::map<uint32_t, AImage*> held_;  // the frames the app has, by sequence
++  unsigned direct_ = 0;  // frames of the second in surfaces' own buffers
++  std::map<AHardwareBuffer*, Direct> direct_buffers_;
++  DisplayPace::ReleaseFn release_fn_ = nullptr;
++  void* release_ctx_ = nullptr;
++  uint64_t direct_presents_ = 0;
++  unsigned drawn_shown_ = 0, busy_ = 0, fenced_ = 0;
++  // When the present of the latest frame sent from a surface's own buffer was queued.
++  int64_t last_direct_ns_ = 0;
++  unsigned overtaken_ = 0;
++  unsigned busy_held_ = 0, busy_fence_ = 0, release_count_ = 0, release_us_ = 0, release_max_us_ = 0;
++  static constexpr size_t kDirectForget = 24;  // under display/link.c's kBuffers
++  std::map<uint32_t, Held> held_;  // the frames the app has, by sequence
+   uint32_t seq_ = 0;
+   // The presents whose frames have yet to come, the frames the app has yet to tell of, and the
+   // swaps shown that no one has been told of.
+diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
+index f579118d..e33b6bb7 100644
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -465,6 +465,7 @@ class Host {
+       window.mode_width = static_cast<uint16_t>(display->width());
+       window.mode_height = static_cast<uint16_t>(display->height());
+       rvg_android_set_native_window(display->window());
++      rvg_android_set_scanout(&DisplayOut::takes_direct, &DisplayOut::show_direct, display);
+       config.window = &window;
+     }
+     if (ram_size_) config.memory_map = &ram_map;
+@@ -653,6 +654,13 @@ class Host {
+         case gpulink::kEventSignal:
+           rp.result = display_signal(rq.in[0], rq.in[1]);
+           break;
++        case gpulink::kSignalReplaced:
++          if (display_out_ && display_event_ready(rq.in[1]) &&
++              display_out_->signal_replaced(static_cast<uint32_t>(rq.in[0]), rq.in[1], rq.in[2]))
++            rp.result = kIOReturnSuccess;
++          else
++            rp.result = display_signal(rq.in[1], rq.in[2]);
++          break;
+         case gpulink::kSwap: {
+           if ((rq.scalars_in != 8 && rq.scalars_in != 10) || !rq.in[0] || rq.in[0] > UINT32_MAX ||
+               rq.in[5] > UINT32_MAX || (rq.scalars_in == 10 && rq.in[8] > UINT32_MAX)) {
+@@ -3944,6 +3952,7 @@ class Host {
+     // Before the device has the present: its frame may come to the image reader at once, and
+     // while the layer is hidden that drops it.
+     display_out_->note_presented(swap, not_before_ns);
++    const uint64_t direct_before = display_out_->direct_presents();
+     const uint64_t seqno = stage.posted(post_present(surface, signal));
+     auto pending = copies_.emplace(seqno, CopyState::kPending).first;
+     const int drawn_ms = present_drawn_ms_ + render_ms;
+@@ -3964,7 +3973,9 @@ class Host {
+       // No image queued from now on is an earlier present's: the display tells the frames'
+       // swaps by that.
+       display_out_->note_drawn(swap);
+-      *copied = 1;
++      // A surface the screen shows in its own buffer is scanned out until the next swap, as a
++      // phone's panel does: not copied, so the kernel keeps its release until then.
++      *copied = display_out_->direct_presents() == direct_before ? 1 : 0;
+     } else {
+       // Its picture may be drawn yet, after the next present is posted: the display then cannot
+       // tell that frame from the next present's, and gives it no time.
+diff --git a/gpu/patches/metal2vulkan/Runtime-import-a-dma-buf-no-host-mapping-reads-witho.patch b/gpu/patches/metal2vulkan/Runtime-import-a-dma-buf-no-host-mapping-reads-witho.patch
+new file mode 100644
+index 00000000..af8317d2
+--- /dev/null
++++ b/gpu/patches/metal2vulkan/Runtime-import-a-dma-buf-no-host-mapping-reads-witho.patch
+@@ -0,0 +1,80 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: igsi <igsi@localhost>
++Date: Fri, 25 Dec 2026 04:54:01 +0000
++Subject: [PATCH] Runtime: import a dma-buf no host mapping reads without
++ asking for coherence
++
++---
++ crates/metal2vulkan-runtime/src/import.rs | 45 ++++++++++++++++++-----
++ 1 file changed, 36 insertions(+), 9 deletions(-)
++
++diff --git a/crates/metal2vulkan-runtime/src/import.rs b/crates/metal2vulkan-runtime/src/import.rs
++index 67f469b67ccb6c8ed2b5e80882c3d81eca128d00..e179007f94b019b267c2b57851f14e5f290dc4fb 100644
++--- a/crates/metal2vulkan-runtime/src/import.rs
+++++ b/crates/metal2vulkan-runtime/src/import.rs
++@@ -878,6 +878,30 @@ impl Device {
++         chunk: (std::os::fd::OwnedFd, u64),
++         length: u64,
++         release: Option<Box<dyn FnOnce() + Send>>,
+++    ) -> Result<(Block, u32), Error> {
+++        self.import_dma_buf_as(chunk, length, release, false)
+++    }
+++
+++    /// [`Device::import_dma_buf`]'s, of a dma-buf whose bytes the consumer never reads or writes
+++    /// through a mapping of its own (a picture the GPU draws and the display scans out): no
+++    /// coherence with the host's caches is asked of the type.
+++    #[cfg(unix)]
+++    pub fn import_dma_buf_for_gpu(
+++        &self,
+++        chunk: (std::os::fd::OwnedFd, u64),
+++        length: u64,
+++        release: Option<Box<dyn FnOnce() + Send>>,
+++    ) -> Result<(Block, u32), Error> {
+++        self.import_dma_buf_as(chunk, length, release, true)
+++    }
+++
+++    #[cfg(unix)]
+++    fn import_dma_buf_as(
+++        &self,
+++        chunk: (std::os::fd::OwnedFd, u64),
+++        length: u64,
+++        release: Option<Box<dyn FnOnce() + Send>>,
+++        gpu_only: bool,
++     ) -> Result<(Block, u32), Error> {
++         use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
++         let core = self.core();
++@@ -891,7 +915,7 @@ impl Device {
++         // A sparse buffer, whose address a later device can give again, where the device replays
++         // one and the chunk's length binds into it; else why not.
++         let reserved = match &core.imports.sparse {
++-            Some(sparse) if sparse.replays => match len.is_multiple_of(sparse.granule) {
+++            Some(sparse) if sparse.replays && !gpu_only => match len.is_multiple_of(sparse.granule) {
++                 true => (sparse.reserve(&core.device, len)).map_err(|_| Unreplayable::AddressSpace),
++                 false => Err(Unreplayable::ImportLength),
++             },
++@@ -915,14 +939,17 @@ impl Device {
++         let offered = properties.memory_type_bits;
++         let shared_coherent = core.coherence.is_none();
++         let listed = needs.memory_type_bits;
++-        let index = dma_buf_type(
++-            handle,
++-            shared_coherent,
++-            offered,
++-            listed,
++-            &core.imports.dma_buf_types,
++-        )
++-        .map_err(Error::Limit)?;
+++        let index = match gpu_only && offered & listed != 0 {
+++            true => (offered & listed).trailing_zeros(),
+++            false => dma_buf_type(
+++                handle,
+++                shared_coherent,
+++                offered,
+++                listed,
+++                &core.imports.dma_buf_types,
+++            )
+++            .map_err(Error::Limit)?,
+++        };
++         check_size(handle, len, &needs)?;
++         let duplicate = explicit_fd(core, &fd);
++         let identity = identity(fd.as_raw_fd());
+diff --git a/gpu/patches/metal2vulkan/series b/gpu/patches/metal2vulkan/series
+index 91688693..eef82ff0 100644
+--- a/gpu/patches/metal2vulkan/series
++++ b/gpu/patches/metal2vulkan/series
+@@ -83,3 +83,4 @@ Count-an-asynchronous-copy-s-loops-in-32-bits.patch
+ Runtime-ask-for-the-stage-s-feedback-of-a-compute-pi.patch
+ Runtime-cache-permanent-compute-pipeline-creation-fa.patch
+ A-compute-pipeline-the-driver-does-not-make-is-descr.patch
++Runtime-import-a-dma-buf-no-host-mapping-reads-witho.patch
+diff --git a/gpu/patches/reims-vgpu/Android-a-direct-present-is-sent-at-its-submission-w.patch b/gpu/patches/reims-vgpu/Android-a-direct-present-is-sent-at-its-submission-w.patch
+new file mode 100644
+index 00000000..89b3d26f
+--- /dev/null
++++ b/gpu/patches/reims-vgpu/Android-a-direct-present-is-sent-at-its-submission-w.patch
+@@ -0,0 +1,412 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: idroid-gsi <igsi@localhost>
++Date: Fri, 25 Dec 2026 14:14:15 +0000
++Subject: [PATCH] Android: a direct present is sent at its submission, with a
++ fence of its end
++
++---
++ crates/reims-vgpu-c/include/reims_vgpu.h      |  14 ++-
++ crates/reims-vgpu-c/src/window.rs             |   9 +-
++ .../src/rt_platform/scanout.rs                | 115 ++++++++++++++++--
++ .../src/rt_platform/texture.rs                |   4 +-
++ crates/reims-vgpu/src/graphics/rt_window.rs   |  14 ++-
++ crates/reims-vgpu/src/graphics/sink.rs        |  49 +++++---
++ crates/reims-vgpu/src/platform.rs             |  11 +-
++ crates/reims-vgpu/src/platform/rt.rs          |  11 +-
++ 8 files changed, 184 insertions(+), 43 deletions(-)
++
++diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
++index 524b3c1e3359dba0d4b99a655fc0736ec0f197a7..f7f41592781e64ff9f503405b6641c87ac58f544 100644
++--- a/crates/reims-vgpu-c/include/reims_vgpu.h
+++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
++@@ -1080,12 +1080,14 @@ void rvg_android_set_native_window(void *a_native_window);
++ bool rvg_android_replace_native_window(void *a_native_window);
++ 
++ // On Android, lets surfaces' own buffers go to the host's display: a present of a surface whose
++-// image lies over an AHardwareBuffer calls `show` with it (once its writes have finished, on a
++-// thread of the library's) where `takes` answers true for its size, in place of drawing it into
++-// the window. Once, before rvg_graphics_device_create; `ctx` lasts for the process.
++-void rvg_android_set_scanout(bool (*takes)(void *ctx, uint32_t width, uint32_t height),
++-                             bool (*show)(void *ctx, void *a_hardware_buffer, uint32_t width,
++-                                          uint32_t height),
+++// image lies over an AHardwareBuffer calls `show` with it (on a thread of the library's, with a
+++// sync file that signals once its writes have finished, or -1 where they have; `show` owns it)
+++// where `takes` answers a ticket (not 0) for its size, in place of drawing it into the window. A
+++// null buffer says that ticket's frame does not come. Once, before rvg_graphics_device_create;
+++// `ctx` lasts for the process.
+++void rvg_android_set_scanout(uint64_t (*takes)(void *ctx, uint32_t width, uint32_t height),
+++                             bool (*show)(void *ctx, uint64_t ticket, void *a_hardware_buffer,
+++                                          uint32_t width, uint32_t height, int32_t fence),
++                              void *ctx);
++ 
++ // A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
++diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
++index 0cc010ddaf62b3dfd362d6d36b88dce98e3f1a80..3825e2af78b82800e6770cb15da017290f057202 100644
++--- a/crates/reims-vgpu-c/src/window.rs
+++++ b/crates/reims-vgpu-c/src/window.rs
++@@ -427,8 +427,9 @@ mod tests;
++ /// On Android, gives the library the host's display for surfaces it can show as they are: a
++ /// surface's image is then made linear over an `AHardwareBuffer` of its own
++ /// (`HAL_PIXEL_FORMAT_BGRA_8888`), and a present of it calls `show` with that buffer and the
++-/// surface's size, once its writes have finished, in place of drawing it into the window, where
++-/// `takes` answers true for the size. Before rvg_graphics_device_create, once. The buffer is the
+++/// surface's size, and a sync file (-1 where none) that signals once its writes have finished, in
+++/// place of drawing it into the window, where `takes` answers a ticket for the size (0: not
+++/// taken). `show` owns the file, and is told a ticket's frame does not come by a null buffer. Before rvg_graphics_device_create, once. The buffer is the
++ /// library's; `show` takes a reference of its own to keep it.
++ ///
++ /// On any other OS it does nothing. Calls back: `takes` on the library's window thread, `show` on
++@@ -439,8 +440,8 @@ mod tests;
++ /// `takes` and `show` may be called with `ctx` from any thread for the rest of the process.
++ #[unsafe(no_mangle)]
++ pub unsafe extern "C" fn rvg_android_set_scanout(
++-    takes: Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> bool>,
++-    show: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32) -> bool>,
+++    takes: Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> u64>,
+++    show: Option<unsafe extern "C" fn(*mut c_void, u64, *mut c_void, u32, u32, i32) -> bool>,
++     ctx: *mut c_void,
++ ) {
++     ffi::export(|| {
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs b/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
++index 3f1912a13417a3c6bb8604e79e496b377ebbddee..ff11df31fc9dbd0a332986857b9d8455af74da39 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
++@@ -4,24 +4,108 @@
++ 
++ use std::collections::HashMap;
++ use std::ffi::c_void;
++-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+++use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
++ use std::ptr::NonNull;
++ use std::sync::{Arc, OnceLock, Weak};
++ 
+++use ash::vk::{self, Handle as _};
++ use parking_lot::Mutex;
++ 
++ use super::buffer::RtBuffer;
++ 
++-/// Whether the host's display takes a buffer of `width` by `height` texels now.
++-pub type Takes = unsafe extern "C" fn(ctx: *mut c_void, width: u32, height: u32) -> bool;
++-/// The host shows the `width` by `height` texels of `hardware_buffer`; whether it took them.
+++/// Whether the host's display takes a buffer of `width` by `height` texels now: a ticket for the
+++/// one show it then expects, 0 where it takes none.
+++pub type Takes = unsafe extern "C" fn(ctx: *mut c_void, width: u32, height: u32) -> u64;
+++/// The host shows the `width` by `height` texels of `hardware_buffer` once `fence` (a sync file
+++/// it is given, -1 where none) has signalled; whether it took them. A null `hardware_buffer`:
+++/// the frame of `ticket` does not come.
++ pub type Show = unsafe extern "C" fn(
++     ctx: *mut c_void,
+++    ticket: u64,
++     hardware_buffer: *mut c_void,
++     width: u32,
++     height: u32,
+++    fence: i32,
++ ) -> bool;
++ 
+++/// A frame the host expects, told it does not come where it is dropped unshown.
+++struct Owed {
+++    show: Show,
+++    ctx: usize,
+++    ticket: u64,
+++}
+++
+++impl Drop for Owed {
+++    fn drop(&mut self) {
+++        if self.ticket != 0 {
+++            let ctx = std::ptr::without_provenance_mut::<c_void>(self.ctx);
+++            // SAFETY: `set_host`'s contract.
+++            unsafe { (self.show)(ctx, self.ticket, std::ptr::null_mut(), 0, 0, -1) };
+++        }
+++    }
+++}
+++
+++/// The fence [`submit_fence`] signals, with the device it is of.
+++static FENCE: Mutex<Option<(u64, vk::Fence)>> = Mutex::new(None);
+++
+++/// A sync file that signals once all work already on `device`'s queue is done: an empty
+++/// submission's fence, exported. `Some(None)`: it is done already. `None`: no such file is made,
+++/// and the caller waits for completion itself.
+++pub fn submit_fence(device: &metal2vulkan_runtime::Device) -> Option<Option<OwnedFd>> {
+++    let raw = device.raw();
+++    let key = raw.device.handle().as_raw();
+++    let mut slot = FENCE.lock();
+++    let fence = match *slot {
+++        Some((of, fence)) if of == key => fence,
+++        _ => {
+++            let mut export = vk::ExportFenceCreateInfo::default()
+++                .handle_types(vk::ExternalFenceHandleTypeFlags::SYNC_FD);
+++            let info = vk::FenceCreateInfo::default().push_next(&mut export);
+++            // SAFETY: a live device, with `VK_KHR_external_fence_fd` enabled by rt.
+++            let fence = match unsafe { raw.device.create_fence(&info, None) } {
+++                Ok(fence) => fence,
+++                Err(error) => {
+++                    once!("no fence to export: {error}");
+++                    return None;
+++                }
+++            };
+++            *slot = Some((key, fence));
+++            fence
+++        }
+++    };
+++    // SAFETY: no batch; the fence is unsignalled with nothing pending (an export resets it), on
+++    // the presenting queue inside its lock.
+++    let submit = |queue: vk::Queue| unsafe { raw.device.queue_submit(queue, &[], fence) };
+++    if let Err(error) = device.with_present_queue(submit) {
+++        once!("no submission of a fence to export: {error}");
+++        return None;
+++    }
+++    let get = ash::khr::external_fence_fd::Device::new(raw.instance, raw.device);
+++    let info = vk::FenceGetFdInfoKHR::default()
+++        .fence(fence)
+++        .handle_type(vk::ExternalFenceHandleTypeFlags::SYNC_FD);
+++    let began = std::time::Instant::now();
+++    // SAFETY: the fence has its signal submitted, and is exportable as a sync file.
+++    let fd = unsafe { get.get_fence_fd(&info) };
+++    let took = began.elapsed();
+++    if took > std::time::Duration::from_millis(3) {
+++        once!("exporting a fence took {took:?}");
+++    }
+++    match fd {
+++        Ok(fd) => {
+++            once!("the first frame's fence exported ({fd})");
+++            // SAFETY: a descriptor the call gave us.
+++            Some((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }))
+++        }
+++        Err(error) => {
+++            // The fence stays pending: it is left, and another is made for the next frame.
+++            *slot = None;
+++            once!("no sync file of a fence: {error}");
+++            None
+++        }
+++    }
+++}
+++
++ struct Host {
++     takes: Takes,
++     show: Show,
++@@ -207,7 +291,7 @@ pub(super) fn show_of(
++     buffer: &Weak<RtBuffer>,
++     width: u32,
++     height: u32,
++-) -> Option<Box<dyn FnOnce() + Send>> {
+++) -> Option<Box<dyn FnOnce(Option<OwnedFd>) + Send>> {
++     let host = HOST.get()?;
++     let scanout = OVER
++         .lock()
++@@ -217,16 +301,25 @@ pub(super) fn show_of(
++         .map(|(_, scanout)| Arc::clone(scanout))?;
++     let ctx = std::ptr::without_provenance_mut::<c_void>(host.ctx);
++     // SAFETY: `set_host`'s contract.
++-    if !unsafe { (host.takes)(ctx, width, height) } {
+++    let ticket = unsafe { (host.takes)(ctx, width, height) };
+++    if ticket == 0 {
++         once!("the host takes no {width}x{height} buffer now");
++         return None;
++     }
++-    let show = host.show;
++-    let ctx = host.ctx;
++-    Some(Box::new(move || {
++-        let ctx = std::ptr::without_provenance_mut::<c_void>(ctx);
+++    let owed = Owed {
+++        show: host.show,
+++        ctx: host.ctx,
+++        ticket,
+++    };
+++    Some(Box::new(move |fence: Option<OwnedFd>| {
+++        // The whole of it, to be dropped with the closure: its fields alone are copies.
+++        let mut owed = owed;
+++        let ctx = std::ptr::without_provenance_mut::<c_void>(owed.ctx);
+++        let ticket = std::mem::take(&mut owed.ticket);
+++        let fence = fence.map_or(-1, IntoRawFd::into_raw_fd);
+++        let buffer = scanout.buffer.as_ptr();
++         // SAFETY: `set_host`'s contract; the buffer lives while `scanout` does.
++-        let took = unsafe { show(ctx, scanout.buffer.as_ptr(), width, height) };
+++        let took = unsafe { (owed.show)(ctx, ticket, buffer, width, height, fence) };
++         once!("the first {width}x{height} buffer shown, the host's answer {took}");
++     }))
++ }
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++index a8530d7240e11c18862d4d698d9e545f31fa1931..0efd3cfb1bf29dc69d91bbab47d8317f18692cc9 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++@@ -497,7 +497,9 @@ impl RtTexture {
++     /// The show of the scanout buffer it lies over, its own or the image's it views
++     /// ([`super::scanout`]); `None` where it lies over none, or the host takes none now.
++     #[cfg(target_os = "android")]
++-    pub fn scanout_show(&self) -> Option<Box<dyn FnOnce() + Send>> {
+++    pub fn scanout_show(
+++        &self,
+++    ) -> Option<Box<dyn FnOnce(Option<std::os::fd::OwnedFd>) + Send>> {
++         let (buffer, _) = self.over.get()?;
++         let width = self.rt().descriptor().width;
++         let height = self.rt().descriptor().height;
++diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
++index 096f3beba538015fde02950d27ee0a340a02a44b..ffa44dd12f35b23454065441733dc395545341e5 100644
++--- a/crates/reims-vgpu/src/graphics/rt_window.rs
+++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
++@@ -243,6 +243,16 @@ struct RtPresenter {
++ 
++ #[cfg(target_os = "android")]
++ impl super::DrawnPresents<RtPlatform> {
+++    /// What tells the presents their picture has gone, for a caller that orders it itself.
+++    pub(super) fn copied_notice(&self) -> Box<dyn FnOnce() + Send> {
+++        let source = self.hold.as_ref().filter(|h| h.queued).map(Arc::clone);
+++        Box::new(move || {
+++            if let Some(source) = source {
+++                source.notify_copied();
+++            }
+++        })
+++    }
+++
++     /// A drawable's scheduled callback runs after Vulkan accepted its submission, or on
++     /// retirement with Error. Only the former orders the next GPU write after this copy.
++     pub(super) fn on_window_submission(
++@@ -314,9 +324,7 @@ impl Presenter for RtPresenter {
++             #[cfg(target_os = "android")]
++             if cursor.is_none()
++                 && overlay.is_none()
++-                && let Some(latest) = self.draw.on_scanout(|presents, command_buffer| {
++-                    presents.on_window_submission(command_buffer.rt()).is_ok()
++-                })
+++                && let Some(latest) = self.draw.on_scanout(|presents| presents.copied_notice())
++             {
++                 self.showed = Some(self.draw.showing());
++                 self.last_present = latest;
++diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
++index 1c9b97ef38f947238b14ff5a1e56214e0dd73d6f..4d9815d1ad6d103544e64484ac546c136164c655 100644
++--- a/crates/reims-vgpu/src/graphics/sink.rs
+++++ b/crates/reims-vgpu/src/graphics/sink.rs
++@@ -1135,14 +1135,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
++     }
++ 
++     /// Hands the shown surface's own scanout buffer to the host's display, where it has one and
++-    /// the display takes it, in place of a draw of it into the window: the buffer goes once a
++-    /// command buffer committed after the surface's writers has finished, and the presents it
++-    /// shows are answered as a draw's are. The number of the latest present it shows, where it
+++    /// the display takes it, in place of a draw of it into the window: the buffer goes as a
+++    /// command buffer committed after the surface's writers is submitted, with a fence of its
+++    /// end (once it has finished, where no fence is made), and the presents it shows are answered
+++    /// once it has gone. The number of the latest present it shows, where it
++     /// did; `None` leaves the draw to be made.
++     #[cfg(target_os = "android")]
++     pub(crate) fn on_scanout(
++         &self,
++-        submitted: impl FnOnce(&super::DrawnPresents<P>, &P::CommandBuffer) -> bool,
+++        notice: impl FnOnce(&super::DrawnPresents<P>) -> Box<dyn FnOnce() + Send>,
++     ) -> Option<Option<u64>>
++     where
++         P: ApiPlatform,
++@@ -1181,14 +1182,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
++             }
++             // The completions may be told of out of order: an older surface is not shown after
++             // a newer one.
+++            type Shot = std::sync::Mutex<
+++                Option<Box<dyn FnOnce(Option<std::os::fd::OwnedFd>) + Send>>,
+++            >;
++             static TAKEN: AtomicU64 = AtomicU64::new(0);
++             static SHOWN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
++             let turn = TAKEN.fetch_add(1, Ordering::Relaxed) + 1;
++-            let finished = Box::new(move |info: CompletedInfo| {
++-                drop(read);
++-                if info.status != CommandBufferStatus::COMPLETED {
++-                    return;
++-                }
+++            fn send(shot: &Shot, turn: u64, fence: Option<std::os::fd::OwnedFd>) {
+++                let taken = shot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+++                let Some(show) = taken else { return };
++                 let mut shown = SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++                 if turn < *shown {
++                     log::warn!(target: "reims_vgpu::graphics",
++@@ -1196,19 +1198,34 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
++                     return;
++                 }
++                 *shown = turn;
++-                show();
+++                show(fence);
+++            }
+++            let shot: Arc<Shot> = Arc::new(std::sync::Mutex::new(Some(show)));
+++            let at_end = Arc::clone(&shot);
+++            let finished = Box::new(move |info: CompletedInfo| {
+++                drop(read);
+++                // Where no fence was made at the submission; a failed one leaves it unshown.
+++                if info.status == CommandBufferStatus::COMPLETED {
+++                    send(&at_end, turn, None);
+++                }
++             });
++             // Before the presents' handlers, which tell the host its picture is there.
++             no_catch(command_buffer.add_completed_handler(OnFault::Die, finished));
++             let mut presents = self.presented.drawn();
++             presents.hold = Some(hold);
++             let latest = presents.latest().0;
++-            // The presents are answered as their copy is submitted, as a draw's are: the guest
++-            // goes on while the GPU still works, and the buffer goes to the host's display
++-            // once it is done.
++-            if !submitted(&presents, &command_buffer) {
++-                return None;
++-            }
+++            // The buffer goes to the host's display as its copy is submitted, the fence saying
+++            // when it is written; the presents are answered then: the guest goes on while the
+++            // GPU still works.
+++            let answer = notice(&presents);
+++            let device = self.device.clone_ref();
+++            let submitted = Box::new(move || {
+++                if let Some(fence) = P::scanout_fence(&device) {
+++                    send(&shot, turn, fence);
+++                }
+++                answer();
+++            });
+++            no_catch(command_buffer.add_submitted_handler(OnFault::Die, submitted));
++             presents.after(&command_buffer);
++             no_catch(command_buffer.commit(OnFault::Die));
++             Some(latest)
++diff --git a/crates/reims-vgpu/src/platform.rs b/crates/reims-vgpu/src/platform.rs
++index bebda00f8c80318884de33e2c728dbaeb447d0b9..4e0403f96487ad5c9be2dbd06e49cbee4afecf46 100644
++--- a/crates/reims-vgpu/src/platform.rs
+++++ b/crates/reims-vgpu/src/platform.rs
++@@ -210,11 +210,20 @@ pub trait ApiPlatform: Platform {
++     /// Where `texture` lies over a buffer the host's display shows as it is, and the host takes
++     /// one of its size now, what hands it over: the display's draw of it into its window is then
++     /// not made. `None` by default.
++-    fn scanout_show(texture: &Self::Texture) -> Option<Box<dyn FnOnce() + Send>> {
+++    fn scanout_show(
+++        texture: &Self::Texture,
+++    ) -> Option<Box<dyn FnOnce(Option<std::os::fd::OwnedFd>) + Send>> {
++         let _ = texture;
++         None
++     }
++ 
+++    /// A sync file that signals once all work already on `device`'s queue is done: `Some(None)`
+++    /// where it is done already, `None` where no such file is made. `None` by default.
+++    fn scanout_fence(device: &Self::Device) -> Option<Option<std::os::fd::OwnedFd>> {
+++        let _ = device;
+++        None
+++    }
+++
++     /// A shape's image of `desc` on `device`, in the per-shape form
++     /// ([`ApiPlatform::SURFACE_SHAPES`]): the texture that the guest's textures over one shape of
++     /// an IOSurface plane are views of, each at its own resource index, so that no address or ID
++diff --git a/crates/reims-vgpu/src/platform/rt.rs b/crates/reims-vgpu/src/platform/rt.rs
++index 2d7c7fb487142fda4abbce0db715cf621e22b89a..f408077175ca25f945d40da8db581ee5857494ef 100644
++--- a/crates/reims-vgpu/src/platform/rt.rs
+++++ b/crates/reims-vgpu/src/platform/rt.rs
++@@ -180,10 +180,19 @@ impl ApiPlatform for RtPlatform {
++     /// The show of the scanout buffer a surface's image lies over
++     /// (`rt_platform::scanout`).
++     #[cfg(target_os = "android")]
++-    fn scanout_show(texture: &<Self as Platform>::Texture) -> Option<Box<dyn FnOnce() + Send>> {
+++    fn scanout_show(
+++        texture: &<Self as Platform>::Texture,
+++    ) -> Option<Box<dyn FnOnce(Option<std::os::fd::OwnedFd>) + Send>> {
++         texture.scanout_show()
++     }
++ 
+++    #[cfg(target_os = "android")]
+++    fn scanout_fence(
+++        device: &<Self as Platform>::Device,
+++    ) -> Option<Option<std::os::fd::OwnedFd>> {
+++        reims_vgpu_vulkan::rt_platform::scanout::submit_fence(device.rt())
+++    }
+++
++     /// rt's image for views (`RtObj::<RtDevice>::new_texture_for_views`, metal2vulkan-runtime's
++     /// `Device::new_texture_for_views`): it takes no index, and the guest's textures over the
++     /// shape are its views at their own. Nil where rt refuses it, counted.
+diff --git a/gpu/patches/reims-vgpu/Android-a-present-shown-from-the-surface-s-own-buffe.patch b/gpu/patches/reims-vgpu/Android-a-present-shown-from-the-surface-s-own-buffe.patch
+new file mode 100644
+index 00000000..7a314516
+--- /dev/null
++++ b/gpu/patches/reims-vgpu/Android-a-present-shown-from-the-surface-s-own-buffe.patch
+@@ -0,0 +1,55 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: idroid-gsi <igsi@localhost>
++Date: Fri, 25 Dec 2026 13:40:16 +0000
++Subject: [PATCH] Android: a present shown from the surface's own buffer is
++ answered at submission
++
++---
++ crates/reims-vgpu/src/graphics/rt_window.rs |  4 +++-
++ crates/reims-vgpu/src/graphics/sink.rs      | 11 ++++++++++-
++ 2 files changed, 13 insertions(+), 2 deletions(-)
++
++diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
++index 959954f24f14d5c52fcffb0024a810e95b548f8b..096f3beba538015fde02950d27ee0a340a02a44b 100644
++--- a/crates/reims-vgpu/src/graphics/rt_window.rs
+++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
++@@ -314,7 +314,9 @@ impl Presenter for RtPresenter {
++             #[cfg(target_os = "android")]
++             if cursor.is_none()
++                 && overlay.is_none()
++-                && let Some(latest) = self.draw.on_scanout()
+++                && let Some(latest) = self.draw.on_scanout(|presents, command_buffer| {
+++                    presents.on_window_submission(command_buffer.rt()).is_ok()
+++                })
++             {
++                 self.showed = Some(self.draw.showing());
++                 self.last_present = latest;
++diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
++index 0261eeab89d923281985fef395c805045040e0d9..1c9b97ef38f947238b14ff5a1e56214e0dd73d6f 100644
++--- a/crates/reims-vgpu/src/graphics/sink.rs
+++++ b/crates/reims-vgpu/src/graphics/sink.rs
++@@ -1140,7 +1140,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
++     /// shows are answered as a draw's are. The number of the latest present it shows, where it
++     /// did; `None` leaves the draw to be made.
++     #[cfg(target_os = "android")]
++-    pub(crate) fn on_scanout(&self) -> Option<Option<u64>>
+++    pub(crate) fn on_scanout(
+++        &self,
+++        submitted: impl FnOnce(&super::DrawnPresents<P>, &P::CommandBuffer) -> bool,
+++    ) -> Option<Option<u64>>
++     where
++         P: ApiPlatform,
++     {
++@@ -1200,6 +1203,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
++             let mut presents = self.presented.drawn();
++             presents.hold = Some(hold);
++             let latest = presents.latest().0;
+++            // The presents are answered as their copy is submitted, as a draw's are: the guest
+++            // goes on while the GPU still works, and the buffer goes to the host's display
+++            // once it is done.
+++            if !submitted(&presents, &command_buffer) {
+++                return None;
+++            }
++             presents.after(&command_buffer);
++             no_catch(command_buffer.commit(OnFault::Die));
++             Some(latest)
+diff --git a/gpu/patches/reims-vgpu/Android-a-shown-surface-has-two-buffers-drawn-into-t.patch b/gpu/patches/reims-vgpu/Android-a-shown-surface-has-two-buffers-drawn-into-t.patch
+new file mode 100644
+index 00000000..5c147464
+--- /dev/null
++++ b/gpu/patches/reims-vgpu/Android-a-shown-surface-has-two-buffers-drawn-into-t.patch
+@@ -0,0 +1,541 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: idroid-gsi <igsi@localhost>
++Date: Fri, 25 Dec 2026 14:31:18 +0000
++Subject: [PATCH] Android: a shown surface has two buffers, drawn into the one
++ the display does not have
++
++---
++ crates/reims-vgpu-c/include/reims_vgpu.h      |   9 +-
++ crates/reims-vgpu-c/src/window.rs             |   2 +-
++ .../reims-vgpu-vulkan/src/rt_platform/blit.rs |  20 +++
++ .../src/rt_platform/command.rs                |  10 ++
++ .../src/rt_platform/compute.rs                |   4 +
++ .../src/rt_platform/descriptor.rs             |  15 +++
++ .../src/rt_platform/scanout.rs                | 100 +++++++++++++--
++ .../src/rt_platform/texture.rs                | 118 ++++++++++++++++--
++ 8 files changed, 257 insertions(+), 21 deletions(-)
++
++diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
++index f7f41592781e64ff9f503405b6641c87ac58f544..9e2c6c39b2790e3578a626448eea550ef4d16bd9 100644
++--- a/crates/reims-vgpu-c/include/reims_vgpu.h
+++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
++@@ -1082,10 +1082,13 @@ bool rvg_android_replace_native_window(void *a_native_window);
++ // On Android, lets surfaces' own buffers go to the host's display: a present of a surface whose
++ // image lies over an AHardwareBuffer calls `show` with it (on a thread of the library's, with a
++ // sync file that signals once its writes have finished, or -1 where they have; `show` owns it)
++-// where `takes` answers a ticket (not 0) for its size, in place of drawing it into the window. A
++-// null buffer says that ticket's frame does not come. Once, before rvg_graphics_device_create;
+++// where `takes` answers a ticket (not 0), in place of drawing it into the window. `takes` is given
+++// the buffer to be shown and the one the surface is drawn into after it, which the display must be
+++// done with; two null buffers ask whether buffers of the size are shown at all. A
+++// null buffer to `show` says that ticket's frame does not come. Once, before rvg_graphics_device_create;
++ // `ctx` lasts for the process.
++-void rvg_android_set_scanout(uint64_t (*takes)(void *ctx, uint32_t width, uint32_t height),
+++void rvg_android_set_scanout(uint64_t (*takes)(void *ctx, uint32_t width, uint32_t height,
+++                                               void *a_shown_buffer, void *a_next_buffer),
++                              bool (*show)(void *ctx, uint64_t ticket, void *a_hardware_buffer,
++                                           uint32_t width, uint32_t height, int32_t fence),
++                              void *ctx);
++diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
++index 3825e2af78b82800e6770cb15da017290f057202..5a36079b94786458524c7f54ea188c9a3aa33de3 100644
++--- a/crates/reims-vgpu-c/src/window.rs
+++++ b/crates/reims-vgpu-c/src/window.rs
++@@ -440,7 +440,7 @@ mod tests;
++ /// `takes` and `show` may be called with `ctx` from any thread for the rest of the process.
++ #[unsafe(no_mangle)]
++ pub unsafe extern "C" fn rvg_android_set_scanout(
++-    takes: Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> u64>,
+++    takes: Option<unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void, *mut c_void) -> u64>,
++     show: Option<unsafe extern "C" fn(*mut c_void, u64, *mut c_void, u32, u32, i32) -> bool>,
++     ctx: *mut c_void,
++ ) {
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs b/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
++index 78963578cf034a80635562c40f85d599f9d93132..a548dff417685f877243c13355e91eb10bdc8ee9 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
++@@ -381,6 +381,22 @@ fn copy_slices(
++     Ok(())
++ }
++ 
+++/// Copies a shown surface's picture from the buffer it was to the one it is now, before a write
+++/// that keeps some of it.
+++#[cfg(target_os = "android")]
+++pub(super) fn keep_picture(e: &mut rt::BlitCommandEncoder, old: &rt::Texture, new: &rt::Texture) {
+++    let at = rt::TexturePlace {
+++        slice: 0,
+++        level: 0,
+++        origin: [0; 3],
+++    };
+++    let size = [new.descriptor().width, new.descriptor().height, 1];
+++    super::scanout::LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+++    if let Err(error) = e.copy_from_texture(old, at, size, new, at) {
+++        super::scanout::once!("a surface's old picture is not copied: {error}");
+++    }
+++}
+++
++ /// rt's copy of `size` texels of `source` from `from` into `destination` at `to`, for `sel`. A
++ /// copy rt refuses names the two textures, the places and what the two share in the process's
++ /// first line of its kind ([`super::unbuilt::refusal_detail`]), and is counted with the command
++@@ -392,6 +408,10 @@ fn copy_texture(
++     size: [u32; 3],
++     (destination, to): (&RtTexture, rt::TexturePlace),
++ ) -> Result<(), Stop> {
+++    #[cfg(target_os = "android")]
+++    if let Some((old, new)) = destination.written() {
+++        keep_picture(e, &old, &new);
+++    }
++     e.copy_from_texture(source.rt(), from, size, destination.rt(), to)
++         .map_err(|error| {
++             let what = CopyDetail {
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
++index 0176e2b112f1760f4adc7086120a150f004e5ea8..9c37905444cc11d7b41ae9fab8f066d006188ff1 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
++@@ -1839,6 +1839,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
++             || -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
++                 let _ = on;
++                 let sel = "renderCommandEncoderWithDescriptor:";
+++                #[cfg(target_os = "android")]
+++                for (old, new) in render_pass_descriptor.written() {
+++                    match self.rt.blit_command_encoder() {
+++                        Ok(mut blit) => {
+++                            super::blit::keep_picture(&mut blit, &old, &new);
+++                            blit.end_encoding();
+++                        }
+++                        Err(error) => self.kept.refused(&error),
+++                    }
+++                }
++                 let pass = match render_pass_descriptor.rt_pass() {
++                     Ok(pass) => pass,
++                     Err(why) => return Ok(refused_metal(sel, &why)),
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs b/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
++index d82c9551d0ffcd97e8a0a00e75a2d381e078f548..90894f1f05f824082950e49f5ad111dfbefa42e0 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
++@@ -479,6 +479,10 @@ pub(super) fn declared<'r>(
++         ResourceRef::Buffer(b) => rt::Resource::Buffer(b.rt()),
++         ResourceRef::Texture(t) => {
++             kept.takes().used(t);
+++            #[cfg(target_os = "android")]
+++            if t.is_pooled() {
+++                super::scanout::INDEXED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+++            }
++             rt::Resource::Texture(t.rt())
++         }
++         ResourceRef::Icb(icb) => rt::Resource::IndirectCommandBuffer(icb.rt()),
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
++index 07adf40bb67d51a840f6269fe1a1103cade17912..bd2b3dedbc6d2383ea89e2ef25f8ca7986cbf0a6 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
++@@ -503,6 +503,21 @@ impl PassFields {
++     /// refusals of a draw into the pass of a state of other formats (`super::render`): each
++     /// attachment of a texture, with its level and slice, but one whose level or slice is past 32
++     /// bits, which rt's pass takes none of.
+++    /// The pass is about to write its colour attachments: those of shown surfaces turn to
+++    /// their other buffer (`RtTexture::written`). Answers the pairs whose old picture the pass
+++    /// loads, to be copied before it.
+++    #[cfg(target_os = "android")]
+++    pub(super) fn written(&self) -> Vec<(rt::Texture, rt::Texture)> {
+++        let pass = self.lock();
+++        let colors = pass.colors.iter().take(pass.colors_set);
+++        colors
+++            .filter_map(|a| {
+++                let pair = a.texture.as_ref()?.written()?;
+++                (a.load_action == 1).then_some(pair)
+++            })
+++            .collect()
+++    }
+++
++     pub fn targets(&self) -> Vec<Target> {
++         let pass = self.lock();
++         let one = |point: Point, a: &Attachment| {
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs b/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
++index ff11df31fc9dbd0a332986857b9d8455af74da39..2f4d394626c8d62181219e0dd0e84a2d496c22fb 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
++@@ -6,6 +6,7 @@ use std::collections::HashMap;
++ use std::ffi::c_void;
++ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
++ use std::ptr::NonNull;
+++use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
++ use std::sync::{Arc, OnceLock, Weak};
++ 
++ use ash::vk::{self, Handle as _};
++@@ -13,9 +14,16 @@ use parking_lot::Mutex;
++ 
++ use super::buffer::RtBuffer;
++ 
++-/// Whether the host's display takes a buffer of `width` by `height` texels now: a ticket for the
++-/// one show it then expects, 0 where it takes none.
++-pub type Takes = unsafe extern "C" fn(ctx: *mut c_void, width: u32, height: u32) -> u64;
+++/// Whether the host's display takes `shown`, `width` by `height` texels, now, and is done with
+++/// `next`, which the surface is drawn into after it: a ticket for the one show it then expects,
+++/// 0 where not. Null buffers ask whether it takes buffers of the size at all.
+++pub type Takes = unsafe extern "C" fn(
+++    ctx: *mut c_void,
+++    width: u32,
+++    height: u32,
+++    shown: *mut c_void,
+++    next: *mut c_void,
+++) -> u64;
++ /// The host shows the `width` by `height` texels of `hardware_buffer` once `fence` (a sync file
++ /// it is given, -1 where none) has signalled; whether it took them. A null `hardware_buffer`:
++ /// the frame of `ticket` does not come.
++@@ -93,6 +101,7 @@ pub fn submit_fence(device: &metal2vulkan_runtime::Device) -> Option<Option<Owne
++     }
++     match fd {
++         Ok(fd) => {
+++            FENCED.fetch_add(1, Ordering::Relaxed);
++             once!("the first frame's fence exported ({fd})");
++             // SAFETY: a descriptor the call gave us.
++             Some((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }))
++@@ -272,13 +281,78 @@ impl Scanout {
++     }
++ }
++ 
++-/// The scanout buffer each buffer over one lies over, by the buffer's address.
++-type Over = HashMap<usize, (Weak<RtBuffer>, Arc<Scanout>)>;
+++/// A shown surface's buffers: the screen has one up and one waiting while the guest draws the
+++/// next, and a release reaches it some milliseconds late.
+++pub(super) const BUFFERS: usize = 3;
+++
+++/// A surface's scanout buffers, and which one it is drawn into and read from. The one shown stays
+++/// the surface's until it is written again, which turns to the next first.
+++pub struct Flip {
+++    buffers: Vec<Arc<Scanout>>,
+++    current: AtomicUsize,
+++    /// Set from a present's show to the next write.
+++    pending: AtomicBool,
+++}
+++
+++/// Turns, the ones that copied the old picture over, frames sent with a fence, and uses of a
+++/// surface by index, which stays at its first buffer: for the log.
+++pub(super) static FLIPS: AtomicU64 = AtomicU64::new(0);
+++pub(super) static LOADS: AtomicU64 = AtomicU64::new(0);
+++static FENCED: AtomicU64 = AtomicU64::new(0);
+++pub(super) static INDEXED: AtomicU64 = AtomicU64::new(0);
+++
+++impl Flip {
+++    /// Of [`BUFFERS`] buffers, the first the surface's now.
+++    pub(super) fn new(buffers: Vec<Arc<Scanout>>) -> Arc<Flip> {
+++        Arc::new(Flip {
+++            buffers,
+++            current: AtomicUsize::new(0),
+++            pending: AtomicBool::new(false),
+++        })
+++    }
+++
+++    /// Which buffer the surface is now.
+++    pub(super) fn current(&self) -> usize {
+++        self.current.load(Ordering::Acquire)
+++    }
+++
+++    /// The surface is about to be written: whether it turned to its next buffer.
+++    pub(super) fn written(&self) -> bool {
+++        if !self.pending.swap(false, Ordering::AcqRel) {
+++            return false;
+++        }
+++        // Writers are the one that found the turn pending.
+++        let next = (self.current() + 1) % self.buffers.len();
+++        self.current.store(next, Ordering::Release);
+++        let flips = FLIPS.fetch_add(1, Ordering::Relaxed) + 1;
+++        if flips % 240 == 1 {
+++            eprintln!(
+++                "scanout: {flips} flips, {} with the old picture copied, {} frames with a fence, {} uses by index",
+++                LOADS.load(Ordering::Relaxed),
+++                FENCED.load(Ordering::Relaxed),
+++                INDEXED.load(Ordering::Relaxed)
+++            );
+++        }
+++        true
+++    }
+++}
+++
+++/// Whether surfaces of `width` by `height` texels are shown, and so have several buffers.
+++pub(super) fn pools(width: u32, height: u32) -> bool {
+++    let Some(host) = HOST.get() else { return false };
+++    let ctx = std::ptr::without_provenance_mut::<c_void>(host.ctx);
+++    let none = std::ptr::null_mut();
+++    // SAFETY: `set_host`'s contract.
+++    unsafe { (host.takes)(ctx, width, height, none, none) != 0 }
+++}
+++
+++/// The buffers of each surface's buffer over its first, by the buffer's address.
+++type Over = HashMap<usize, (Weak<RtBuffer>, Arc<Flip>)>;
++ 
++ static OVER: Mutex<Option<Over>> = Mutex::new(None);
++ 
++ /// Notes that `buffer` lies over `scanout`; those of buffers gone go.
++-pub(super) fn note(buffer: Weak<RtBuffer>, scanout: Arc<Scanout>) {
+++pub(super) fn note(buffer: Weak<RtBuffer>, scanout: Arc<Flip>) {
++     let mut over = OVER.lock();
++     let over = over.get_or_insert_with(HashMap::new);
++     over.retain(|_, (buffer, _)| buffer.strong_count() > 0);
++@@ -293,19 +367,27 @@ pub(super) fn show_of(
++     height: u32,
++ ) -> Option<Box<dyn FnOnce(Option<OwnedFd>) + Send>> {
++     let host = HOST.get()?;
++-    let scanout = OVER
+++    let flip = OVER
++         .lock()
++         .as_ref()?
++         .get(&buffer.as_ptr().addr())
++         .filter(|(noted, _)| noted.strong_count() > 0)
++-        .map(|(_, scanout)| Arc::clone(scanout))?;
+++        .map(|(_, flip)| Arc::clone(flip))?;
+++    // Shown and not drawn since: it is drawn into the window instead.
+++    if flip.pending.load(Ordering::Acquire) {
+++        return None;
+++    }
+++    let current = flip.current();
+++    let scanout = Arc::clone(&flip.buffers[current]);
+++    let next = flip.buffers[(current + 1) % flip.buffers.len()].buffer.as_ptr();
++     let ctx = std::ptr::without_provenance_mut::<c_void>(host.ctx);
++     // SAFETY: `set_host`'s contract.
++-    let ticket = unsafe { (host.takes)(ctx, width, height) };
+++    let ticket = unsafe { (host.takes)(ctx, width, height, scanout.buffer.as_ptr(), next) };
++     if ticket == 0 {
++         once!("the host takes no {width}x{height} buffer now");
++         return None;
++     }
+++    flip.pending.store(true, Ordering::Release);
++     let owed = Owed {
++         show: host.show,
++         ctx: host.ctx,
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++index 0efd3cfb1bf29dc69d91bbab47d8317f18692cc9..ae303085aa4af154823d30ba6150619f67787a8d 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++@@ -287,6 +287,10 @@ const EMPTY: u64 = 4;
++ pub struct RtTexture {
++     /// rt's texture, which a retarget replaces (the module's docs, "Retargets").
++     rt: Current,
+++    /// Over a shown surface's further buffers, with the choice between them
+++    /// ([`super::scanout::Flip`]); unset for any other texture.
+++    #[cfg(target_os = "android")]
+++    pooled: OnceLock<Pooled>,
++     /// The device that made it.
++     device: RtObj<RtDevice>,
++     /// The resource options it answers: the descriptor's, hazard tracking resolved.
++@@ -334,6 +338,13 @@ pub struct RtTexture {
++     views: OnceLock<Arc<Views>>,
++ }
++ 
+++/// A shown surface's textures over its further buffers, and which buffer is the surface now.
+++#[cfg(target_os = "android")]
+++struct Pooled {
+++    flip: Arc<super::scanout::Flip>,
+++    others: Vec<RtObj<RtTexture>>,
+++}
+++
++ /// rt's texture of an [`RtTexture`]: the one it was made with, and the one a retarget made of
++ /// another image where one did (the module's docs, "Retargets"). Read by one plain atomic load,
++ /// with no lock and no read-modify-write; a texture replaced is kept until the [`RtTexture`]
++@@ -445,9 +456,30 @@ impl RtTexture {
++     /// rt's texture: a retarget's where one was made (the module's docs, "Retargets"), read by
++     /// one plain atomic load.
++     pub fn rt(&self) -> &rt::Texture {
+++        #[cfg(target_os = "android")]
+++        if let Some(pooled) = self.pooled.get()
+++            && let Some(other) = pooled.flip.current().checked_sub(1)
+++        {
+++            return pooled.others[other].rt.get();
+++        }
++         self.rt.get()
++     }
++ 
+++    /// It is about to be written: where it is a shown surface's and was shown since its last
+++    /// write, it turns to the next buffer, and this answers the texture it was and is, for a
+++    /// write that keeps some of the old picture to copy it first.
+++    #[cfg(target_os = "android")]
+++    pub(super) fn written(&self) -> Option<(rt::Texture, rt::Texture)> {
+++        let pooled = self.pooled.get()?;
+++        let old = self.rt().clone();
+++        pooled.flip.written().then(|| (old, self.rt().clone()))
+++    }
+++
+++    #[cfg(target_os = "android")]
+++    pub(super) fn is_pooled(&self) -> bool {
+++        self.pooled.get().is_some()
+++    }
+++
++     /// What it is, for the boot diagnostics (`super::diag`).
++     pub(super) fn made(&self) -> &Arc<Made> {
++         &self.made
++@@ -569,6 +601,8 @@ impl RtObj<RtTexture> {
++         else {
++             return refused_metal(sel, &format!("texture type {raw_type}"));
++         };
+++        #[cfg(target_os = "android")]
+++        let ranges = (levels, slices);
++         let levels = match levels {
++             None => 0..d.mipmap_level_count,
++             Some(r) => match words(r) {
++@@ -641,7 +675,9 @@ impl RtObj<RtTexture> {
++             channels,
++             index,
++         });
++-        let of = onto.as_ref().map_or_else(|| self.rt(), |onto| onto.rt());
+++        // Of its own image, its first buffer: a shown surface has this view of each further buffer
+++        // made of that buffer below, and rt() answers whichever is the surface now.
+++        let of = onto.as_ref().map_or_else(|| self.rt.get(), |onto| onto.rt());
++         let made = make_view(of, format, view_type, (levels, slices), channels, index);
++         if let Err(error) = &made {
++             super::unbuilt::refusal_detail(sel, error, Some(&asked));
++@@ -654,6 +690,8 @@ impl RtObj<RtTexture> {
++         let view = self.device.made(sel, made, own, |texture| RtTexture {
++             named: super::fault::Named::default(),
++             rt: Current::new(texture),
+++            #[cfg(target_os = "android")]
+++            pooled: OnceLock::new(),
++             viewed,
++             views: match &views {
++                 Some(views) => OnceLock::from(Arc::clone(views)),
++@@ -679,6 +717,22 @@ impl RtObj<RtTexture> {
++             state.made.retain(|made| made.strong_count() > 0);
++             state.made.push(view.downgrade());
++         }
+++        // The same view of the surface's further buffers, at indices of the platform's own.
+++        #[cfg(target_os = "android")]
+++        if let (Some(view), Some(pooled)) = (&view, self.pooled.get()) {
+++            let (levels, slices) = ranges;
+++            let others: Vec<_> = (pooled.others.iter())
+++                .filter_map(|other| {
+++                    other.view(sel, pixel_format, texture_type, levels, slices, swizzle, 0)
+++                })
+++                .collect();
+++            if others.len() == pooled.others.len() {
+++                let flip = Arc::clone(&pooled.flip);
+++                let _ = view.pooled.set(Pooled { flip, others });
+++            } else {
+++                super::scanout::once!("no view of a shown surface's further buffers");
+++            }
+++        }
++         view
++     }
++ 
++@@ -695,6 +749,11 @@ impl RtObj<RtTexture> {
++         if self.viewed.is_some() || onto.views.get().is_none() {
++             return None;
++         }
+++        #[cfg(target_os = "android")]
+++        if self.is_pooled() || onto.is_pooled() {
+++            super::scanout::once!("a shown surface's views are not moved to another image");
+++            return None;
+++        }
++         if crate::recorder::on() {
++             refused_as(
++                 RETARGET,
++@@ -1022,6 +1081,8 @@ fn answered(
++     device.made(sel, made, own, |texture| RtTexture {
++         named: super::fault::Named::default(),
++         rt: Current::new(texture),
+++        #[cfg(target_os = "android")]
+++        pooled: OnceLock::new(),
++         viewed: None,
++         views: OnceLock::new(),
++         device: device.clone_ref(),
++@@ -1089,6 +1150,8 @@ pub(super) fn drawable(
++     let drawable = RtObj::new(RtTexture {
++         named: super::fault::Named::default(),
++         rt: Current::new(texture),
+++        #[cfg(target_os = "android")]
+++        pooled: OnceLock::new(),
++         viewed: None,
++         views: OnceLock::new(),
++         device: device.clone_ref(),
++@@ -1233,6 +1296,43 @@ fn scanout_texture(device: &RtObj<RtDevice>, desc: &TextureDesc) -> Option<RtObj
++         return None;
++     }
++     let (width, height) = (u32::try_from(desc.width).ok()?, u32::try_from(desc.height).ok()?);
+++    let (texture, buffer, first) = over_one_scanout(device, desc, width, height)?;
+++    scanout::once!("a {width}x{height} surface image lies over its own buffer");
+++    // A surface of the display's size is shown: it takes further buffers to be drawn into while
+++    // one is on the screen.
+++    if scanout::pools(width, height) {
+++        let unplaced = TextureDesc {
+++            resource_index: None,
+++            ..*desc
+++        };
+++        let further: Vec<_> = (1..scanout::BUFFERS)
+++            .filter_map(|_| over_one_scanout(device, &unplaced, width, height))
+++            .collect();
+++        if further.len() == scanout::BUFFERS - 1 {
+++            let mut buffers = vec![first];
+++            let mut others = Vec::new();
+++            for (other, _, buffer) in further {
+++                others.push(other);
+++                buffers.push(buffer);
+++            }
+++            let flip = scanout::Flip::new(buffers);
+++            scanout::note(RtObj::downgrade(&buffer), Arc::clone(&flip));
+++            let _ = texture.pooled.set(Pooled { flip, others });
+++        }
+++    }
+++    Some(texture)
+++}
+++
+++/// A texture of `desc` linear over a new scanout buffer, the buffer over it, and the scanout
+++/// buffer.
+++#[cfg(target_os = "android")]
+++fn over_one_scanout(
+++    device: &RtObj<RtDevice>,
+++    desc: &TextureDesc,
+++    width: u32,
+++    height: u32,
+++) -> Option<(RtObj<RtTexture>, RtObj<RtBuffer>, Arc<super::scanout::Scanout>)> {
+++    use super::scanout;
++     let buffer_of = scanout::Scanout::new(width, height)?;
++     let pitch = buffer_of.pitch;
++     let Some(buffer) = super::buffer::over_scanout(device, &buffer_of, pitch * desc.height) else {
++@@ -1249,10 +1349,8 @@ fn scanout_texture(device: &RtObj<RtDevice>, desc: &TextureDesc) -> Option<RtObj
++         scanout::once!("no texture over a {width}x{height} buffer, pitch {pitch}: {shared:?}");
++         return None;
++     };
++-    scanout::once!("a {width}x{height} surface image lies over its own buffer, pitch {pitch}");
++-    scanout::note(RtObj::downgrade(&buffer), buffer_of);
++-    let _ = texture.held.set(buffer);
++-    Some(texture)
+++    let _ = texture.held.set(buffer.clone_ref());
+++    Some((texture, buffer, buffer_of))
++ }
++ 
++ fn recorded_image(
++@@ -1811,7 +1909,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
++ 
++     /// rt's: its index and the translator's word of its format and swizzle.
++     fn gpu_resource_id(&self) -> u64 {
++-        crate::recorder::plain_resource_id(self, || self.rt().gpu_resource_id().to_bits())
+++        crate::recorder::plain_resource_id(self, || self.rt.get().gpu_resource_id().to_bits())
++     }
++ 
++     fn height(&self) -> u64 {
++@@ -2071,6 +2169,10 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
++             // Over a copy of host pages rt writes the copy: the chunks the texture lies over take
++             // their bases first (`super::copied`'s docs, "Written on the CPU through rt").
++             super::copied::before_cpu_write(self);
+++            #[cfg(target_os = "android")]
+++            if self.is_pooled() {
+++                super::scanout::once!("a shown surface is written by the CPU, which turns to no other buffer");
+++            }
++             if let Err(error) =
++                 self.rt()
++                     .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)
++@@ -2085,7 +2187,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
++ 
++     /// Its index (the module's docs): 0 for a texture no shader reaches.
++     fn resource_index(&self) -> u64 {
++-        u64::from(self.rt().gpu_resource_id().index)
+++        u64::from(self.rt.get().gpu_resource_id().index)
++     }
++ 
++     fn sample_count(&self) -> u64 {
++@@ -2098,7 +2200,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
++ 
++     /// Its index, as [`Texture::resource_index`].
++     fn unique_identifier(&self) -> u64 {
++-        u64::from(self.rt().gpu_resource_id().index)
+++        u64::from(self.rt.get().gpu_resource_id().index)
++     }
++ 
++     /// Metal's answer (the module's docs).
+diff --git a/gpu/patches/reims-vgpu/Android-a-surface-s-own-buffer-goes-to-the-host-s-di.patch b/gpu/patches/reims-vgpu/Android-a-surface-s-own-buffer-goes-to-the-host-s-di.patch
+new file mode 100644
+index 00000000..bdf5fe46
+--- /dev/null
++++ b/gpu/patches/reims-vgpu/Android-a-surface-s-own-buffer-goes-to-the-host-s-di.patch
+@@ -0,0 +1,611 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: igsi <igsi@localhost>
++Date: Fri, 25 Dec 2026 04:37:51 +0100
++Subject: [PATCH] Android: a surface's own buffer goes to the host's display,
++ with no draw into its window
++
++---
++ crates/reims-vgpu-c/include/reims_vgpu.h      |   9 +
++ crates/reims-vgpu-c/src/window.rs             |  30 +++
++ crates/reims-vgpu-vulkan/src/rt_platform.rs   |   2 +
++ .../src/rt_platform/buffer.rs                 |  35 +++
++ .../src/rt_platform/scanout.rs                | 232 ++++++++++++++++++
++ .../src/rt_platform/texture.rs                |  63 +++++
++ crates/reims-vgpu/src/graphics/rt_window.rs   |  10 +
++ crates/reims-vgpu/src/graphics/sink.rs        |  72 ++++++
++ crates/reims-vgpu/src/platform.rs             |   8 +
++ crates/reims-vgpu/src/platform/rt.rs          |   7 +
++ 10 files changed, 468 insertions(+)
++ create mode 100644 crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
++
++diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
++index 75b04f8b8dee3c1faf8f77c0728f58ade5cf79f2..524b3c1e3359dba0d4b99a655fc0736ec0f197a7 100644
++--- a/crates/reims-vgpu-c/include/reims_vgpu.h
+++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
++@@ -1079,6 +1079,15 @@ void rvg_android_set_native_window(void *a_native_window);
++  * alive while the display uses it. False means the display did not take the window. */
++ bool rvg_android_replace_native_window(void *a_native_window);
++ 
+++// On Android, lets surfaces' own buffers go to the host's display: a present of a surface whose
+++// image lies over an AHardwareBuffer calls `show` with it (once its writes have finished, on a
+++// thread of the library's) where `takes` answers true for its size, in place of drawing it into
+++// the window. Once, before rvg_graphics_device_create; `ctx` lasts for the process.
+++void rvg_android_set_scanout(bool (*takes)(void *ctx, uint32_t width, uint32_t height),
+++                             bool (*show)(void *ctx, void *a_hardware_buffer, uint32_t width,
+++                                          uint32_t height),
+++                             void *ctx);
+++
++ // A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
++ // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
++ // callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
++diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
++index 8ad0cfa30ccaeb165feb141031e3e3fac1d964ef..0cc010ddaf62b3dfd362d6d36b88dce98e3f1a80 100644
++--- a/crates/reims-vgpu-c/src/window.rs
+++++ b/crates/reims-vgpu-c/src/window.rs
++@@ -423,3 +423,33 @@ pub unsafe extern "C" fn rvg_android_replace_native_window(a_native_window: *mut
++ 
++ #[cfg(test)]
++ mod tests;
+++
+++/// On Android, gives the library the host's display for surfaces it can show as they are: a
+++/// surface's image is then made linear over an `AHardwareBuffer` of its own
+++/// (`HAL_PIXEL_FORMAT_BGRA_8888`), and a present of it calls `show` with that buffer and the
+++/// surface's size, once its writes have finished, in place of drawing it into the window, where
+++/// `takes` answers true for the size. Before rvg_graphics_device_create, once. The buffer is the
+++/// library's; `show` takes a reference of its own to keep it.
+++///
+++/// On any other OS it does nothing. Calls back: `takes` on the library's window thread, `show` on
+++/// one of its completion threads.
+++///
+++/// # Safety
+++///
+++/// `takes` and `show` may be called with `ctx` from any thread for the rest of the process.
+++#[unsafe(no_mangle)]
+++pub unsafe extern "C" fn rvg_android_set_scanout(
+++    takes: Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> bool>,
+++    show: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32) -> bool>,
+++    ctx: *mut c_void,
+++) {
+++    ffi::export(|| {
+++        #[cfg(target_os = "android")]
+++        if let (Some(takes), Some(show)) = (takes, show) {
+++            // SAFETY: the caller's contract.
+++            unsafe { reims_vgpu_vulkan::rt_platform::scanout::set_host(takes, show, ctx) };
+++        }
+++        #[cfg(not(target_os = "android"))]
+++        let _ = (takes, show, ctx);
+++    })
+++}
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
++index 3cd2121172fb32cbb9e4db739ba8856680c5df40..2d1a940f48fb34699be346a81ac20f5db3bae96e 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
++@@ -68,6 +68,8 @@ pub mod precision;
++ pub mod queue;
++ pub mod render;
++ pub mod render_pipeline;
+++#[cfg(target_os = "android")]
+++pub mod scanout;
++ pub mod stage;
++ pub mod state;
++ pub mod summary;
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++index ce6efdb82bda03e10128da18fc9e7184b0738a86..2fc044c5fd1e09d416ffa5bcee99a581f769fe1f 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++@@ -1476,6 +1476,41 @@ fn buffer(device: &RtObj<RtDevice>, rt: rt::Buffer, options: u64) -> RtObj<RtBuf
++     buffer_of(device, rt, options, (false, None, None), None)
++ }
++ 
+++/// A Shared buffer over all of `scanout`'s pixels, its dma-buf imported; `None` where rt refuses
+++/// it, counted.
+++#[cfg(target_os = "android")]
+++pub(super) fn over_scanout(
+++    device: &RtObj<RtDevice>,
+++    scanout: &Arc<super::scanout::Scanout>,
+++    length: u64,
+++) -> Option<RtObj<RtBuffer>> {
+++    let sel = "newTextureWithDescriptor: (scanout)";
+++    let answered = match options(0, false) {
+++        Ok(o) => o.answered,
+++        Err(why) => return refused_metal(sel, &why),
+++    };
+++    let fd = scanout.fd.try_clone().ok()?;
+++    let held = Arc::clone(scanout);
+++    let release: Box<dyn FnOnce() + Send> = Box::new(move || drop(held));
+++    let imported = device
+++        .rt()
+++        .import_dma_buf_for_gpu((fd, scanout.size), scanout.size, Some(release));
+++    let block = match imported {
+++        Ok((block, _)) => block,
+++        Err(error) => {
+++            rt_refused_create(sel, &error);
+++            return None;
+++        }
+++    };
+++    match device.rt().new_buffer(block.id, 0, length, None) {
+++        Ok(made) => Some(buffer(device, made, answered)),
+++        Err(error) => {
+++            rt_refused_create(sel, &error);
+++            None
+++        }
+++    }
+++}
+++
++ /// The buffer's handle, of rt's buffer `rt` answering `options`, placed by a heap where `in_heap`,
++ /// lying over `copied` where it lies over a copy of host pages (`super::copied`) or over
++ /// `escaped_import` where it lies over a direct non-coherent host-pointer import, running
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs b/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
++new file mode 100644
++index 0000000000000000000000000000000000000000..3f1912a13417a3c6bb8604e79e496b377ebbddee
++--- /dev/null
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/scanout.rs
++@@ -0,0 +1,232 @@
+++//! The host display's scanout buffers (Android): a surface's image made linear over an
+++//! `AHardwareBuffer`'s dma-buf ([`super::texture`]'s `scanout_texture`), which a present hands to
+++//! the host as it is, with no draw of it into the display's window.
+++
+++use std::collections::HashMap;
+++use std::ffi::c_void;
+++use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+++use std::ptr::NonNull;
+++use std::sync::{Arc, OnceLock, Weak};
+++
+++use parking_lot::Mutex;
+++
+++use super::buffer::RtBuffer;
+++
+++/// Whether the host's display takes a buffer of `width` by `height` texels now.
+++pub type Takes = unsafe extern "C" fn(ctx: *mut c_void, width: u32, height: u32) -> bool;
+++/// The host shows the `width` by `height` texels of `hardware_buffer`; whether it took them.
+++pub type Show = unsafe extern "C" fn(
+++    ctx: *mut c_void,
+++    hardware_buffer: *mut c_void,
+++    width: u32,
+++    height: u32,
+++) -> bool;
+++
+++struct Host {
+++    takes: Takes,
+++    show: Show,
+++    ctx: usize,
+++}
+++
+++static HOST: OnceLock<Host> = OnceLock::new();
+++
+++/// Gives the process's host, once and before the device is made.
+++///
+++/// # Safety
+++///
+++/// `takes` and `show` may be called with `ctx` from any thread for the rest of the process.
+++pub unsafe fn set_host(takes: Takes, show: Show, ctx: *mut c_void) {
+++    let _ = HOST.set(Host {
+++        takes,
+++        show,
+++        ctx: ctx.addr(),
+++    });
+++}
+++
+++/// Whether a host was given, so that surface images are made over scanout buffers.
+++pub(super) fn wanted() -> bool {
+++    HOST.get().is_some()
+++}
+++
+++/// Says once each where a scanout buffer is first made, shown or not made, and why.
+++pub(super) fn say(said: &'static std::sync::atomic::AtomicBool, line: std::fmt::Arguments) {
+++    if !said.swap(true, std::sync::atomic::Ordering::Relaxed) {
+++        log::warn!(target: "reims_vgpu::graphics", "scanout: {line}");
+++    }
+++}
+++
+++macro_rules! once {
+++    ($($line:tt)*) => {{
+++        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+++        $crate::rt_platform::scanout::say(&SAID, format_args!($($line)*))
+++    }};
+++}
+++pub(super) use once;
+++
+++/// `AHardwareBuffer_Desc` (`android/hardware_buffer.h`).
+++#[repr(C)]
+++#[derive(Default)]
+++struct Desc {
+++    width: u32,
+++    height: u32,
+++    layers: u32,
+++    format: u32,
+++    usage: u64,
+++    stride: u32,
+++    rfu0: u32,
+++    rfu1: u64,
+++}
+++
+++/// `HAL_PIXEL_FORMAT_BGRA_8888`: the bytes of the guest's BGRA8 surfaces, which SurfaceFlinger
+++/// composes. Where the gralloc has none, no scanout buffer is made.
+++const BGRA_8888: u32 = 5;
+++/// Read by the CPU often and written rarely, which keeps the gralloc from compressing or tiling
+++/// the buffer; sampled and drawn by the GPU; composed by the display.
+++const USAGE: u64 = 3 | (2 << 4) | 0x100 | 0x200 | 0x800;
+++
+++#[link(name = "nativewindow")]
+++unsafe extern "C" {
+++    fn AHardwareBuffer_allocate(desc: *const Desc, out: *mut *mut c_void) -> i32;
+++    fn AHardwareBuffer_describe(buffer: *const c_void, out: *mut Desc);
+++    fn AHardwareBuffer_release(buffer: *mut c_void);
+++}
+++
+++/// One scanout buffer.
+++pub struct Scanout {
+++    buffer: NonNull<c_void>,
+++    /// Its pixels' dma-buf.
+++    pub(super) fd: OwnedFd,
+++    /// The dma-buf's bytes.
+++    pub(super) size: u64,
+++    /// Bytes from one row to the next.
+++    pub(super) pitch: u64,
+++}
+++
+++// SAFETY: an `AHardwareBuffer` is thread-safe, and nothing else here changes.
+++unsafe impl Send for Scanout {}
+++// SAFETY: as above.
+++unsafe impl Sync for Scanout {}
+++
+++impl Drop for Scanout {
+++    fn drop(&mut self) {
+++        // SAFETY: the allocation's one reference.
+++        unsafe { AHardwareBuffer_release(self.buffer.as_ptr()) };
+++    }
+++}
+++
+++/// The dma-buf of the pixels among the descriptors of `buffer`'s handle: the gralloc's other
+++/// descriptors (its metadata) are no dma-bufs, or too short.
+++fn pixels_of(buffer: NonNull<c_void>, at_least: u64) -> Option<(OwnedFd, u64)> {
+++    /// `native_handle_t`'s head; its descriptors follow.
+++    #[repr(C)]
+++    struct Handle {
+++        version: i32,
+++        num_fds: i32,
+++        num_ints: i32,
+++    }
+++    type Get = unsafe extern "C" fn(*const c_void) -> *const Handle;
+++    // SAFETY: a lookup of a NUL-terminated name; the symbol is libnativewindow's, of that type.
+++    let get: Get = unsafe {
+++        let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"AHardwareBuffer_getNativeHandle".as_ptr());
+++        std::mem::transmute::<*mut c_void, Option<Get>>(symbol)?
+++    };
+++    // SAFETY: a live buffer; the handle is the buffer's while it lives, and `num_fds`
+++    // descriptors, the buffer's own, follow its head.
+++    unsafe {
+++        let handle = get(buffer.as_ptr());
+++        let fds = handle.add(1).cast::<i32>();
+++        (0..handle.as_ref()?.num_fds.max(0) as usize).find_map(|i| {
+++            let fd = *fds.add(i);
+++            let name = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
+++            if !name.to_string_lossy().contains("dmabuf") {
+++                return None;
+++            }
+++            let size = u64::try_from(libc::lseek(fd, 0, libc::SEEK_END)).ok()?;
+++            let own = BorrowedFd::borrow_raw(fd).try_clone_to_owned().ok()?;
+++            (size >= at_least && own.as_raw_fd() >= 0).then_some((own, size))
+++        })
+++    }
+++}
+++
+++impl Scanout {
+++    /// A buffer of `width` by `height` BGRA8 texels; `None` where the gralloc makes none that
+++    /// is a dma-buf.
+++    pub(super) fn new(width: u32, height: u32) -> Option<Arc<Scanout>> {
+++        let desc = Desc {
+++            width,
+++            height,
+++            layers: 1,
+++            format: BGRA_8888,
+++            usage: USAGE,
+++            ..Desc::default()
+++        };
+++        let mut buffer = std::ptr::null_mut();
+++        let mut made = Desc::default();
+++        // SAFETY: a description and an out pointer; then the buffer made.
+++        unsafe {
+++            let status = AHardwareBuffer_allocate(&desc, &mut buffer);
+++            if status != 0 {
+++                once!("no {width}x{height} buffer of gralloc's ({status})");
+++                return None;
+++            }
+++            AHardwareBuffer_describe(buffer, &mut made);
+++        }
+++        let buffer = NonNull::new(buffer)?;
+++        let pitch = u64::from(made.stride) * 4;
+++        let Some((fd, size)) = pixels_of(buffer, pitch * u64::from(height)) else {
+++            // SAFETY: the allocation's one reference.
+++            unsafe { AHardwareBuffer_release(buffer.as_ptr()) };
+++            once!("no dma-buf in a {width}x{height} buffer's handle");
+++            return None;
+++        };
+++        Some(Arc::new(Scanout {
+++            buffer,
+++            fd,
+++            size,
+++            pitch,
+++        }))
+++    }
+++}
+++
+++/// The scanout buffer each buffer over one lies over, by the buffer's address.
+++type Over = HashMap<usize, (Weak<RtBuffer>, Arc<Scanout>)>;
+++
+++static OVER: Mutex<Option<Over>> = Mutex::new(None);
+++
+++/// Notes that `buffer` lies over `scanout`; those of buffers gone go.
+++pub(super) fn note(buffer: Weak<RtBuffer>, scanout: Arc<Scanout>) {
+++    let mut over = OVER.lock();
+++    let over = over.get_or_insert_with(HashMap::new);
+++    over.retain(|_, (buffer, _)| buffer.strong_count() > 0);
+++    over.insert(buffer.as_ptr().addr(), (buffer, scanout));
+++}
+++
+++/// The show of the scanout buffer `buffer` lies over, of its first `width` by `height` texels;
+++/// `None` where it lies over none, or the host takes none now.
+++pub(super) fn show_of(
+++    buffer: &Weak<RtBuffer>,
+++    width: u32,
+++    height: u32,
+++) -> Option<Box<dyn FnOnce() + Send>> {
+++    let host = HOST.get()?;
+++    let scanout = OVER
+++        .lock()
+++        .as_ref()?
+++        .get(&buffer.as_ptr().addr())
+++        .filter(|(noted, _)| noted.strong_count() > 0)
+++        .map(|(_, scanout)| Arc::clone(scanout))?;
+++    let ctx = std::ptr::without_provenance_mut::<c_void>(host.ctx);
+++    // SAFETY: `set_host`'s contract.
+++    if !unsafe { (host.takes)(ctx, width, height) } {
+++        once!("the host takes no {width}x{height} buffer now");
+++        return None;
+++    }
+++    let show = host.show;
+++    let ctx = host.ctx;
+++    Some(Box::new(move || {
+++        let ctx = std::ptr::without_provenance_mut::<c_void>(ctx);
+++        // SAFETY: `set_host`'s contract; the buffer lives while `scanout` does.
+++        let took = unsafe { show(ctx, scanout.buffer.as_ptr(), width, height) };
+++        once!("the first {width}x{height} buffer shown, the host's answer {took}");
+++    }))
+++}
++diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++index d1a4bc7a980f074f1451d762fb02e2baa52e66e9..a8530d7240e11c18862d4d698d9e545f31fa1931 100644
++--- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+++++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++@@ -494,6 +494,16 @@ impl RtTexture {
++         &self.named
++     }
++ 
+++    /// The show of the scanout buffer it lies over, its own or the image's it views
+++    /// ([`super::scanout`]); `None` where it lies over none, or the host takes none now.
+++    #[cfg(target_os = "android")]
+++    pub fn scanout_show(&self) -> Option<Box<dyn FnOnce() + Send>> {
+++        let (buffer, _) = self.over.get()?;
+++        let width = self.rt().descriptor().width;
+++        let height = self.rt().descriptor().height;
+++        super::scanout::show_of(buffer, width, height)
+++    }
+++
++     /// Notes that it lies over `bytes` of `buffer`: once, as the buffers' piece makes it.
++     pub(super) fn set_over(&self, buffer: Weak<RtBuffer>, bytes: Range<u64>) {
++         let _ = self.over.set((buffer, bytes));
++@@ -1198,6 +1208,51 @@ pub(super) fn exported_plane<S: Send + Sync + 'static>(
++ /// record marks it [`crate::recorder::OUTSIDE`] ([`crate::recorder::outside_descriptor`]), so a
++ /// player places it outside the guest's texture indices, as rt gives it none, and the views, copies and commands that name the image name its stream
++ /// id. `make` makes the image; where the process does not record, nothing else is made.
+++/// The image of a surface the display may show: a texture, linear over a scanout buffer of its
+++/// own, where a host takes such buffers and `desc` is one plain BGRA8 picture large enough to be
+++/// a layer of the screen. `None` else, and where the buffer, its import or the texture over it
+++/// fails: the image is then made as any other.
+++#[cfg(target_os = "android")]
+++fn scanout_texture(device: &RtObj<RtDevice>, desc: &TextureDesc) -> Option<RtObj<RtTexture>> {
+++    use super::scanout;
+++    let bgra8 = matches!(desc.pixel_format, 80 | 81);
+++    let plain = desc.texture_type == 2
+++        && desc.depth == 1
+++        && desc.mipmap_level_count == 1
+++        && desc.sample_count == 1
+++        && desc.array_length == 1
+++        && desc.swizzle.is_none()
+++        && desc.rotation.is_none();
+++    let sized = (256..=8192).contains(&desc.width) && (32..=8192).contains(&desc.height);
+++    if !(scanout::wanted() && bgra8 && plain && sized) {
+++        if desc.width >= 1000 && desc.height >= 1000 {
+++            scanout::once!("a large surface image drawn into as before: {desc:?}, wanted {}", scanout::wanted());
+++        }
+++        return None;
+++    }
+++    let (width, height) = (u32::try_from(desc.width).ok()?, u32::try_from(desc.height).ok()?);
+++    let buffer_of = scanout::Scanout::new(width, height)?;
+++    let pitch = buffer_of.pitch;
+++    let Some(buffer) = super::buffer::over_scanout(device, &buffer_of, pitch * desc.height) else {
+++        scanout::once!("no buffer over a {width}x{height} dma-buf");
+++        return None;
+++    };
+++    // The texture's storage is its buffer's, Shared.
+++    let shared = TextureDesc {
+++        resource_options: Some(desc.resource_options.unwrap_or(0) & !0xf0),
+++        ..*desc
+++    };
+++    let descriptor = RtObj::new(super::TextureFields::new(shared));
+++    let Some(texture) = buffer.texture("newTextureWithDescriptor: (scanout)", &descriptor, 0, pitch) else {
+++        scanout::once!("no texture over a {width}x{height} buffer, pitch {pitch}: {shared:?}");
+++        return None;
+++    };
+++    scanout::once!("a {width}x{height} surface image lies over its own buffer, pitch {pitch}");
+++    scanout::note(RtObj::downgrade(&buffer), buffer_of);
+++    let _ = texture.held.set(buffer);
+++    Some(texture)
+++}
+++
++ fn recorded_image(
++     device: &RtObj<RtDevice>,
++     desc: &TextureDesc,
++@@ -1222,6 +1277,10 @@ impl RtObj<RtDevice> {
++     /// `newTextureWithDescriptor:` of a descriptor marked outside the guest's texture indices
++     /// (`recorded_image`).
++     pub fn new_texture_for_views(&self, desc: &TextureDesc) -> Option<RtObj<RtTexture>> {
+++        #[cfg(target_os = "android")]
+++        if let Some(made) = scanout_texture(self, desc) {
+++            return Some(made);
+++        }
++         recorded_image(self, desc, || self.image_for_views(desc))
++     }
++ 
++@@ -1232,6 +1291,10 @@ impl RtObj<RtDevice> {
++     /// refuses it. A recording holds it as it holds [`Self::new_texture_for_views`]'s image: a
++     /// player makes the image as one that is not placed, its bytes those the caller fills.
++     pub fn new_placed_texture_for_views(&self, desc: &TextureDesc) -> Option<RtObj<RtTexture>> {
+++        #[cfg(target_os = "android")]
+++        if let Some(made) = scanout_texture(self, desc) {
+++            return Some(made);
+++        }
++         recorded_image(self, desc, || self.placed_image_for_views(desc))
++     }
++ 
++diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
++index d3c78b8ffc8aff1850f7818c01402fe8aa41b406..959954f24f14d5c52fcffb0024a810e95b548f8b 100644
++--- a/crates/reims-vgpu/src/graphics/rt_window.rs
+++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
++@@ -310,6 +310,16 @@ impl Presenter for RtPresenter {
++                     return Drawn::Presented;
++                 }
++             }
+++            // A surface whose own memory the display can show needs no image of the window.
+++            #[cfg(target_os = "android")]
+++            if cursor.is_none()
+++                && overlay.is_none()
+++                && let Some(latest) = self.draw.on_scanout()
+++            {
+++                self.showed = Some(self.draw.showing());
+++                self.last_present = latest;
+++                return Drawn::Presented;
+++            }
++             let early = match self.swapchain.acquire_deferred(drawable) {
++                 Acquired::Image(early) => early,
++                 Acquired::Retry => return Drawn::Retry,
++diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
++index 39b717c187e06971812137fee24d47575059ed17..0261eeab89d923281985fef395c805045040e0d9 100644
++--- a/crates/reims-vgpu/src/graphics/sink.rs
+++++ b/crates/reims-vgpu/src/graphics/sink.rs
++@@ -1134,6 +1134,78 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
++         });
++     }
++ 
+++    /// Hands the shown surface's own scanout buffer to the host's display, where it has one and
+++    /// the display takes it, in place of a draw of it into the window: the buffer goes once a
+++    /// command buffer committed after the surface's writers has finished, and the presents it
+++    /// shows are answered as a draw's are. The number of the latest present it shows, where it
+++    /// did; `None` leaves the draw to be made.
+++    #[cfg(target_os = "android")]
+++    pub(crate) fn on_scanout(&self) -> Option<Option<u64>>
+++    where
+++        P: ApiPlatform,
+++    {
+++        if !self.presented.color().1.is_identity() {
+++            return None;
+++        }
+++        let (surface, _, hold) = self.presented.shown()?;
+++        let show = P::scanout_show(&surface)?;
+++        self.scoped(|| {
+++            let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+++            // A texel of the surface is read: a command buffer that touches nothing of it would
+++            // not wait for the guest's writes of it, and the display would show the buffer before
+++            // they are done.
+++            let read = no_catch(self.device.new_buffer_of_length(OnFault::Die, 4, 0))?;
+++            let blit = no_catch(command_buffer.blit_encoder(OnFault::Die))?;
+++            let blit = Open::new(blit, end_blit::<P>);
+++            let copied = no_catch(blit.get().encode(
+++                OnFault::Die,
+++                BlitCmd::CopyTextureToBuffer {
+++                    source_texture: &surface,
+++                    source_slice: 0,
+++                    source_level: 0,
+++                    source_origin: MtlOrigin::new(0, 0, 0),
+++                    source_size: MtlSize::new(1, 1, 1),
+++                    destination_buffer: &read,
+++                    destination_offset: 0,
+++                    destination_bytes_per_row: 4,
+++                    destination_bytes_per_image: 4,
+++                },
+++            ))
+++            .recorded();
+++            blit.end();
+++            if !copied {
+++                return None;
+++            }
+++            // The completions may be told of out of order: an older surface is not shown after
+++            // a newer one.
+++            static TAKEN: AtomicU64 = AtomicU64::new(0);
+++            static SHOWN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+++            let turn = TAKEN.fetch_add(1, Ordering::Relaxed) + 1;
+++            let finished = Box::new(move |info: CompletedInfo| {
+++                drop(read);
+++                if info.status != CommandBufferStatus::COMPLETED {
+++                    return;
+++                }
+++                let mut shown = SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+++                if turn < *shown {
+++                    log::warn!(target: "reims_vgpu::graphics",
+++                        "scanout: present {turn} finished after {}, not shown", *shown);
+++                    return;
+++                }
+++                *shown = turn;
+++                show();
+++            });
+++            // Before the presents' handlers, which tell the host its picture is there.
+++            no_catch(command_buffer.add_completed_handler(OnFault::Die, finished));
+++            let mut presents = self.presented.drawn();
+++            presents.hold = Some(hold);
+++            let latest = presents.latest().0;
+++            presents.after(&command_buffer);
+++            no_catch(command_buffer.commit(OnFault::Die));
+++            Some(latest)
+++        })
+++    }
+++
++     /// A command buffer of the sink's queue with what the display shows drawn into `texture` at
++     /// `place` by render passes alone (the module doc), not committed, and the presents it shows,
++     /// which the caller hands it before its commit ([`DrawnPresents::after`]); `None`, with nothing
++diff --git a/crates/reims-vgpu/src/platform.rs b/crates/reims-vgpu/src/platform.rs
++index 2fcf88c98650f1abe082f887acb69ee5e93c3e06..bebda00f8c80318884de33e2c728dbaeb447d0b9 100644
++--- a/crates/reims-vgpu/src/platform.rs
+++++ b/crates/reims-vgpu/src/platform.rs
++@@ -207,6 +207,14 @@ pub trait ApiPlatform: Platform {
++         crate::entry::no_catch(device.new_texture(OnFault::Die, &descriptor))
++     }
++ 
+++    /// Where `texture` lies over a buffer the host's display shows as it is, and the host takes
+++    /// one of its size now, what hands it over: the display's draw of it into its window is then
+++    /// not made. `None` by default.
+++    fn scanout_show(texture: &Self::Texture) -> Option<Box<dyn FnOnce() + Send>> {
+++        let _ = texture;
+++        None
+++    }
+++
++     /// A shape's image of `desc` on `device`, in the per-shape form
++     /// ([`ApiPlatform::SURFACE_SHAPES`]): the texture that the guest's textures over one shape of
++     /// an IOSurface plane are views of, each at its own resource index, so that no address or ID
++diff --git a/crates/reims-vgpu/src/platform/rt.rs b/crates/reims-vgpu/src/platform/rt.rs
++index 6deb708c3ff3567278f2052572e3b987a89a3a6b..2d7c7fb487142fda4abbce0db715cf621e22b89a 100644
++--- a/crates/reims-vgpu/src/platform/rt.rs
+++++ b/crates/reims-vgpu/src/platform/rt.rs
++@@ -177,6 +177,13 @@ impl ApiPlatform for RtPlatform {
++         texture.read_pixels(dst, bytes_per_row);
++     }
++ 
+++    /// The show of the scanout buffer a surface's image lies over
+++    /// (`rt_platform::scanout`).
+++    #[cfg(target_os = "android")]
+++    fn scanout_show(texture: &<Self as Platform>::Texture) -> Option<Box<dyn FnOnce() + Send>> {
+++        texture.scanout_show()
+++    }
+++
++     /// rt's image for views (`RtObj::<RtDevice>::new_texture_for_views`, metal2vulkan-runtime's
++     /// `Device::new_texture_for_views`): it takes no index, and the guest's textures over the
++     /// shape are its views at their own. Nil where rt refuses it, counted.
+diff --git a/gpu/patches/reims-vgpu/series b/gpu/patches/reims-vgpu/series
+index daafe07d..7c2ef899 100644
+--- a/gpu/patches/reims-vgpu/series
++++ b/gpu/patches/reims-vgpu/series
+@@ -51,3 +51,7 @@ test-model-single-sample-2D-render-attachments-in-th.patch
+ Keep-both-XR10-surface-planes-for-reads-with-write-u.patch
+ guest-support-opaque-pointees-and-note-argument-bind.patch
+ gpu-resolve-real-host-VkDeviceAddress-for-unpinned-b.patch
++Android-a-surface-s-own-buffer-goes-to-the-host-s-di.patch
++Android-a-present-shown-from-the-surface-s-own-buffe.patch
++Android-a-direct-present-is-sent-at-its-submission-w.patch
++Android-a-shown-surface-has-two-buffers-drawn-into-t.patch
+diff --git a/kernel/display_link.h b/kernel/display_link.h
+index f453b140..5d02bd7d 100644
+--- a/kernel/display_link.h
++++ b/kernel/display_link.h
+@@ -94,7 +94,7 @@ enum {
+   kDisplayOnGlass = 0x54504449,   // 'IDPT'
+   kDisplayFrameTime = 0x4d544449,  // 'IDTM'
+   kDisplayLayer = 0x594c4449,      // 'IDLY'
+-  kDisplayLayerPlace = 0x504c4449, // 'IDLP'
++  kDisplayLayerPlace = 0x504c4449, // 'IDLP'; b = dst size, c, d: the panel's size
+ };
+ 
+ enum {
+diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
+index 5c76ed30..2f45cbf8 100644
+--- a/kernel/gpu.cpp
++++ b/kernel/gpu.cpp
+@@ -1183,6 +1183,11 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
+ }
+ 
+ void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
++void event_signal_replaced(uint32_t surface, uint64_t name, uint64_t value) {
++  // A host from before this one only copies.
++  if (display_call(gpulink::kSignalReplaced, {surface, name, value}) == kIOReturnUnsupported)
++    event_signal(name, value);
++}
+ 
+ gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t period_ns,
+                                  uint64_t wait_name, uint64_t wait_value, uint32_t timeout_ms,
+diff --git a/kernel/gpu.h b/kernel/gpu.h
+index 45333f0c..b97bd9ad 100644
+--- a/kernel/gpu.h
++++ b/kernel/gpu.h
+@@ -98,6 +98,8 @@ void event_port_gone(uint64_t name);
+ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms);
+ // Sets the event of port `name` to `value`.
+ void event_signal(uint64_t name, uint64_t value);
++// The same, once the screen no longer scans `surface` out (gpulink::kSignalReplaced).
++void event_signal_replaced(uint32_t surface, uint64_t name, uint64_t value);
+ // Shows surface `surface` on the display from the GPU's own picture of it (the host's display
+ // link, kernel/display_link.h). False where the host shows nothing now. `*copied` (where
+ // asked for): the picture is in the display's own buffer, and the surface may be drawn into
+diff --git a/kernel/gpu_link.h b/kernel/gpu_link.h
+index 3e722617..db3cc310 100644
+--- a/kernel/gpu_link.h
++++ b/kernel/gpu_link.h
+@@ -146,6 +146,12 @@ enum Op : uint32_t {
+   // display's own buffers, so the surfaces may be drawn into again. kIOReturnUnsupported where
+   // the host or its display cannot (an older one too): the caller puts the planes together.
+   kLayers = 21,
++
++  // Signals a swap's release event once the screen has let go of the surface's own buffer it was
++  // shown in (kPresent may show a surface as it is), at once where the display holds no such
++  // buffer. in[0] the surface, in[1] the event's name, in[2] the value. Answers at once, and the
++  // signals go in the order asked. Of no client.
++  kSignalReplaced = 22,
+ };
+ namespace layers {
+ inline constexpr unsigned kMax = 4, kScalarsEach = 3, kFirst = 4;
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index 7752d3fd..4f36a97c 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -2978,15 +2978,14 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
+       if (!gpu::event_wait(e.name, e.value, kSwapWaitMs)) wait_failed(swap_id, e);
+   }
+   if (!valid) return false;
++  uint32_t old = 0;
+   if (changed) {
+-    uint32_t old;
+     {
+       std::lock_guard<std::mutex> hold(g_front.lock);
+       old = g_front.id;
+       g_front.id = surface_id;
+       g_front.picture = picture;
+     }
+-    if (old) iosurface::unhold(old);
+   }
+   hostlink::set_scanout(front_lock, front_unlock);
+   bool copied = result == Result::Copied || result == Result::Released;
+@@ -2997,6 +2996,9 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
+   // shown only where the host's display lets go of the GPU picture it showed before.
+   if (!swap && g_front_on_host.load()) gpu::present_surface(0);
+   g_front_on_host.store(on_host);
++  // The compositor draws into a surface no one holds, and the screen may scan the one before out
++  // until the host has the new one: only now is it let go.
++  if (old) iosurface::unhold(old);
+   if (!on_host) hostlink::changed();
+   // The host's screen tells of its swaps itself (carry_frame_info); of any other nothing does,
+   // nor of those an older host shows.
+@@ -3219,6 +3221,12 @@ void* show_swaps(void*) {
+   pthread_setname_np(pthread_self(), "display-swap");
+   setpriority(PRIO_PROCESS, 0, -8);
+   std::vector<SwapEvent> shown;  // the signals of the swap on the glass
++  uint32_t shown_surface = 0;     // and its surface, which the screen may scan out as it is
++  // The swap on the glass is replaced: its release, once the display has latched the other.
++  const auto let_go = [&] {
++    for (const SwapEvent& e : shown) gpu::event_signal_replaced(shown_surface, e.name, e.value);
++    shown.clear();
++  };
+   bool settle = false;
+   for (;;) {
+     Swap swap;
+@@ -3244,8 +3252,7 @@ void* show_swaps(void*) {
+       // The GPU's host shows the surface no longer, so the compositor may let go of it
+       // and any pending release signals from the previous swap can fire immediately.
+       if (g_front_on_host.exchange(false)) gpu::present_surface(0);
+-      for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+-      shown.clear();
++      let_go();
+       continue;
+     }
+     const bool trace_frames = log_on(Log::kFrames);
+@@ -3272,8 +3279,7 @@ void* show_swaps(void*) {
+       // A swap put together here is a copy as well, made before it is shown: the swap before's
+       // surfaces are off the glass as the copy starts. (The compositor's next frame, which the
+       // copy's reading of a surface the GPU draws waits for, may wait for them.)
+-      for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+-      shown.clear();
++      let_go();
+       if (Composer::planes(swap) && present_planes(swap, period_ns)) {
+         // The host's display shows them, so a later panel link picture hides them first.
+         g_front_on_host.store(true);
+@@ -3305,8 +3311,9 @@ void* show_swaps(void*) {
+     if (swap.held) iosurface::unhold(swap.surface);
+     if (trace_frames) frames_note(taken_ms, swap.queued_ns / 1000000);
+     // The surfaces of the swap before are off the glass.
+-    for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
++    let_go();
+     shown = std::move(swap.signals);
++    shown_surface = swap.surface;
+     // And this swap's own, where the screen shows a copy of it the host's display made: a
+     // phone's panel scans the surface out until the next swap, this one does not. The
+     // compositor has two surfaces, and draws its next frame into the one the swap before

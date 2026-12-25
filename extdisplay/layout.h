@@ -12,9 +12,23 @@ struct Box {
     int left, top, right, bottom;
 };
 
+// How far the phone's picture is turned on an external screen, in clockwise quarter turns
+// (ui::Rotation's values). `turned`: it lies on its side on the phone's screen, as a Mac's or a
+// TV's on one held upright. Else `orientation` is iOS's interface orientation
+// (UIInterfaceOrientation: 3 has the picture's right edge up, 4 its left), 0 where unknown.
+inline int quarterTurns(bool turned, int orientation) {
+    if (turned) return 3;  // link.c turns it clockwise: back again
+    switch (orientation) {
+        case 2: return 2;
+        case 3: return 3;
+        case 4: return 1;
+        default: return 0;
+    }
+}
+
 // Where the picture goes on an external screen of screenWidth x screenHeight. `width` x
-// `height` is what the picture covers on the phone's screen; `turned` says it lies on its
-// side there (a Mac's or a TV's on a screen held upright) and is turned back on this one. The
+// `height` is what the picture covers on the phone's screen; `turned` says it is turned a
+// quarter on this one. The
 // box is in the display projection's space, which for a turned picture is the screen with its
 // sides swapped. Keeps the shape, with bars.
 inline Box place(int width, int height, bool turned, int screenWidth, int screenHeight) {

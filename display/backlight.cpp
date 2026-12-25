@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// As Android's LightsService does it. Its HIDL interface is no longer in AOSP: ../hidl has it.
+// As Android's LightsService does it.
 
 #define LOG_TAG "igsi-display"
 
@@ -7,7 +7,6 @@
 
 #include <aidl/android/hardware/light/ILights.h>
 #include <android/binder_manager.h>
-#include <android/hardware/light/2.0/ILight.h>
 #include <log/log.h>
 
 #include <string>
@@ -18,7 +17,6 @@ namespace igsi {
 namespace {
 
 namespace aidll = aidl::android::hardware::light;
-namespace hidll = android::hardware::light::V2_0;
 
 bool setAidl(const std::string& name, uint32_t color) {
     // Found anew each time, and not waited for: the screen's thread is not to hang on it.
@@ -43,22 +41,12 @@ bool setAidl(const std::string& name, uint32_t color) {
     return status.isOk();
 }
 
-bool setHidl(uint32_t color) {
-    const auto hal = hidll::ILight::tryGetService();
-    if (hal == nullptr) return false;
-    const auto status = hal->setLight(hidll::Type::BACKLIGHT,
-                                      {color, hidll::Flash::NONE, 0, 0, hidll::Brightness::USER})
-                                .withDefault(hidll::Status::UNKNOWN);
-    if (status != hidll::Status::SUCCESS) ALOGW("setLight: %s", toString(status).c_str());
-    return status == hidll::Status::SUCCESS;
-}
-
 }  // namespace
 
 bool setBacklight(float level, bool on) {
     const uint32_t color = backlightColor(level, on);
     static const std::string name = std::string(aidll::ILights::descriptor) + "/default";
-    return AServiceManager_isDeclared(name.c_str()) ? setAidl(name, color) : setHidl(color);
+    return AServiceManager_isDeclared(name.c_str()) && setAidl(name, color);
 }
 
 }  // namespace igsi

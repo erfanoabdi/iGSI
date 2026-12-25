@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // igsi-display: iOS on the device's screen, and its touches and buttons, without the
-// framework. link.c is derived from iDroid's app/jni/display.c; igsi/ holds unmodified
-// iDroid sources (GPL-3.0, https://github.com/tiann/idroid).
+// framework. link.c is derived from iDroid's app/jni/display.c; idroid/ holds iDroid
+// sources (GPL-3.0, https://github.com/tiann/idroid), unmodified but for display_link.h,
+// which has patches/idroid/display-layers.patch's layer packets.
 cc_binary {
     name: "igsi-display",
     system_ext_specific: true,
     compile_multilib: "64",
+    defaults: ["latest_android_media_audio_common_types_cpp_shared"],
     srcs: [
         "backlight.cpp",
         "host.cpp",
@@ -18,7 +20,10 @@ cc_binary {
         "-Wno-unused-parameter",
     ],
     shared_libs: [
+        "audioclient-types-aidl-cpp",
         "libandroid",
+        "libaudiobase",
+        "libaudioclient",
         "libbinder",
         "libbinder_ndk",
         "libcutils",
@@ -32,7 +37,6 @@ cc_binary {
     // The HIDL one is ours (../hidl).
     static_libs: [
         "android.hardware.light-V2-ndk",
-        "//device/igsi/hidl:android.hardware.light@2.0",
         "libigsi_extdisplay",
         "libigsi_input",
         "libigsi_sensors",

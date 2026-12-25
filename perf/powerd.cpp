@@ -1,5 +1,5 @@
 // igsi-power: what system_server tells the power HAL, for a phone that runs iOS without it.
-// Only android.hardware.power is used (AIDL, else HIDL 1.0-1.3 through AOSP's libpowermanager);
+// Only android.hardware.power is used (AIDL: the vendors this image runs on have no other);
 // nothing here knows the vendor.
 //
 //   igsi-power [--boost] [--hint] [--load-up] [--mode N]... [--proc NAME]... [--active SECONDS]
@@ -14,8 +14,6 @@
 //   --uclamp N the scheduler's own request, on any vendor: N of 1024 as the least utilisation
 //              of gpuhost's, the compositor's and iOS's foreground threads, so that their CPUs
 //              are fast from the first frame
-// A HIDL HAL takes INTERACTIVE, INTERACTION and a few modes (LAUNCH, SUSTAINED_PERFORMANCE,
-// EXPENSIVE_RENDERING...); what it has no hint for is not sent, and it has no sessions.
 // --active SECONDS counts as touched for that long and then exits: for measurements.
 #include <aidl/android/hardware/power/IPower.h>
 #include <android/binder_manager.h>
@@ -25,8 +23,6 @@
 #include <linux/sched.h>
 #include <linux/sched/types.h>
 #include <poll.h>
-#include <powermanager/PowerHalController.h>
-#include <powermanager/PowerHalLoader.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
@@ -64,29 +60,21 @@ static void check(const char* what, const ndk::ScopedAStatus& s) {
 // The phone's power HAL.
 struct Power {
     std::shared_ptr<IPower> aidl;
-    std::unique_ptr<android::power::PowerHalController> hidl;
 
     // False if the vendor has none: a service that is not declared would be waited for forever.
     bool open() {
         const std::string name = std::string(IPower::descriptor) + "/default";
-        if (AServiceManager_isDeclared(name.c_str())) {
-            aidl = IPower::fromBinder(
-                    ndk::SpAIBinder(AServiceManager_waitForService(name.c_str())));
-            return aidl != nullptr;
-        }
-        if (android::power::PowerHalLoader::loadHidlV1_0() == nullptr) return false;
-        hidl = std::make_unique<android::power::PowerHalController>();
-        return true;
+        if (!AServiceManager_isDeclared(name.c_str())) return false;
+        aidl = IPower::fromBinder(ndk::SpAIBinder(AServiceManager_waitForService(name.c_str())));
+        return aidl != nullptr;
     }
 
     void setMode(const char* what, Mode mode, bool on) {
-        if (aidl) check(what, aidl->setMode(mode, on));
-        else hidl->setMode(mode, on);  // logs its failures, and finds a HAL that died again
+        check(what, aidl->setMode(mode, on));
     }
 
     void setBoost(const char* what, Boost boost, int ms) {
-        if (aidl) check(what, aidl->setBoost(boost, ms));
-        else hidl->setBoost(boost, ms);
+        check(what, aidl->setBoost(boost, ms));
     }
 };
 
@@ -283,7 +271,7 @@ int main(int argc, char** argv) {
     // Ask for half the fastest rate the HAL wants to hear about, and report missing it
     // by half: the way to say "go faster" that every HAL with sessions understands.
     int64_t rate = 0;
-    const bool sessions = hint && power.aidl && power.aidl->getHintSessionPreferredRate(&rate).isOk();
+    const bool sessions = hint && power.aidl->getHintSessionPreferredRate(&rate).isOk();
     const int64_t target = 8000000;
 
     std::vector<pollfd> touch = touchscreens();

@@ -59,6 +59,18 @@
 //              iOS by it (kernel/iokit.cpp, the display's frame info). A frame the compositor
 //              never took (a later one replaced it first) gets no answer.
 //
+// Layers (to an app that says it takes them, kDisplayTakesLayers): a swap of several planes is
+// sent as one frame per plane, which the app shows as layers of their own in one transaction,
+// so the display hardware puts them together. Just ahead of each such frame go
+//   layer:     'IDLY', index | count << 8 | commit << 16, src x | y << 16, src w | h << 16, 0.
+//              Index 0 is the bottom one; layers from `count` up hide. The source rectangle is in
+//              65535ths of the frame's buffer, which holds the plane stretched to fill it.
+//              `commit` ends the swap: the app applies the frames it kept, this one with them.
+//   its place: 'IDLP', dst x | y << 16, dst w | h << 16, 0, 0: where on the panel, in the
+//              pixels of the buffer (which is the panel's size).
+// A plane that did not change is not sent again. A frame with neither ahead of it is the whole
+// picture, and the other layers hide.
+//
 // Plain C, so the app's native side, the relay and the host all include it.
 #pragma once
 #include <stdint.h>
@@ -81,6 +93,8 @@ enum {
   kDisplaySlack = 0x4c534449,       // 'IDSL'
   kDisplayOnGlass = 0x54504449,   // 'IDPT'
   kDisplayFrameTime = 0x4d544449,  // 'IDTM'
+  kDisplayLayer = 0x594c4449,      // 'IDLY'
+  kDisplayLayerPlace = 0x504c4449, // 'IDLP'; b = dst size, c, d: the panel's size
 };
 
 enum {
@@ -93,9 +107,34 @@ enum {
   kDisplayShowingHidden = 1u << 0,    // of 'IDSH''s last word, as the two after it
   kDisplayTellsGlassTimes = 1u << 1,
   kDisplayPacesFrames = 1u << 2,
+  kDisplayTakesLayers = 1u << 3,
 };
 
 enum { kDisplayVersion = 1 };
+
+enum { kDisplayMaxLayers = 4, kDisplayLayerWhole = 65535 };
+
+// Two 16-bit values as a word of a packet, the first in the low half.
+static inline uint32_t display_pair(uint32_t lo, uint32_t hi) {
+  return (lo > 0xffffu ? 0xffffu : lo) | (hi > 0xffffu ? 0xffffu : hi) << 16;
+}
+
+// The part `at`, `length` of `whole`, as display_pair of its start and length in 65535ths. A
+// zero length, or a whole of 0, is all of it.
+static inline uint32_t display_part_start(uint32_t at, uint32_t length, uint32_t whole) {
+  if (!length || !whole || at >= whole) return 0;
+  return (uint32_t)(((uint64_t)at * kDisplayLayerWhole + whole / 2) / whole);
+}
+static inline uint32_t display_part_length(uint32_t at, uint32_t length, uint32_t whole) {
+  if (!length || !whole || at >= whole) return kDisplayLayerWhole;
+  if (length > whole - at) length = whole - at;
+  return (uint32_t)(((uint64_t)length * kDisplayLayerWhole + whole / 2) / whole);
+}
+
+// 65535ths of `size` pixels, to the nearest.
+static inline int32_t display_of(uint32_t part, int32_t size) {
+  return (int32_t)(((uint64_t)part * (uint32_t)size + kDisplayLayerWhole / 2) / kDisplayLayerWhole);
+}
 
 enum {
   kDisplayRefreshMinHz = 30,

@@ -23,6 +23,12 @@ void setBackend(Backend* backend);
 
 // Told of iOS's mute button, for the phone's microphone; to be set before start().
 void setMuteListener(std::function<void(bool muted)> listener);
+// What iOS wants of mobile data. Any thread.
+DataWish dataWish();
+
+// Called, on the server's thread, when the wish has changed or the card's PIN state may have:
+// to be set before start().
+void setWake(std::function<void()> wake);
 
 // Listens in the iPhone's root, on a thread of its own. Returns at once.
 void start();

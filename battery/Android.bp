@@ -14,18 +14,12 @@ cc_binary {
     ],
     static_libs: [
         "android.hardware.health-V5-ndk",
-        "android.hardware.health-translate-ndk",
-        "android.hardware.health@1.0",
-        "android.hardware.health@2.0",
         "libbatterymonitor",
-        "libhealthshim",
     ],
     shared_libs: [
-        "android.hardware.health@2.1",
         "libbase",
         "libbinder_ndk",
         "libcutils",
-        "libhidlbase",
         "liblog",
         "libutils",
     ],
@@ -40,6 +34,7 @@ cc_test_host {
     cflags: [
         "-Wall",
         "-Werror",
+        "-UNDEBUG",
     ],
 }
 
@@ -50,6 +45,7 @@ cc_test_host {
     cflags: [
         "-Wall",
         "-Werror",
+        "-UNDEBUG",
     ],
 }
 
@@ -60,5 +56,6 @@ cc_test_host {
     cflags: [
         "-Wall",
         "-Werror",
+        "-UNDEBUG",
     ],
 }

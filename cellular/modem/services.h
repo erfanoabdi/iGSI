@@ -2,8 +2,8 @@
 // QMI's network access (NAS), card (UIM), message (WMS) and voice services, from what the
 // radio HAL says. TLVs as libqmi documents them. Pure: modem/qmux_test.cpp.
 //
-// Not here: PINs (never entered: a locked card stays locked), writing to the card, and data
-// (WDS): mobile data reaches iOS as Android's network (../main.cpp).
+// PINs and PUKs go to the card only as iOS sends what the user typed: once, never repeated,
+// never logged. Data (WDS) is in data.h. Nothing else is written to the card.
 #pragma once
 #include <deque>
 #include <set>
@@ -23,8 +23,9 @@ inline void put32(Bytes& b, uint32_t v) {
 
 // What a request needs of the radio before it can be answered.
 struct Action {
-    enum Kind { kNone, kSendSms, kAckSms, kDial, kAnswer, kHangup, kFile } kind = kNone;
+    enum Kind { kNone, kSendSms, kAckSms, kDial, kAnswer, kHangup, kFile, kPin } kind = kNone;
     FileRequest file;
+    PinRequest pin;
     int slot = 0;
     Bytes pdu;
     std::string number;
@@ -36,6 +37,7 @@ struct Outcome {
     bool ok = false;
     uint16_t ref = 0;
     FileAnswer file;
+    PinResult pin;
 };
 
 class Services {
@@ -66,6 +68,10 @@ class Services {
     Message completed(const Message& request, const Action& action, const Outcome& outcome) {
         Message r = request;
         r.tlvs.clear();
+        if (action.kind == Action::kPin) {
+            pinDone(action, outcome.pin, r.tlvs);
+            return r;
+        }
         result(r.tlvs, outcome.ok ? 0 : kQmiGeneral);
         if (action.kind == Action::kFile) {
             fileTlvs(action.file, outcome.file, r.tlvs);
@@ -86,6 +92,9 @@ class Services {
     // What the clients that asked to be told are to hear of a change. With the channel of each.
     std::vector<std::pair<int, Message>> changed(const Phone& before, const Phone& after) {
         std::vector<std::pair<int, Message>> out;
+        // Another card has its own counts of tries.
+        for (int i = 0; i < kSlots; i++)
+            if (after.slots[i].known && !after.slots[i].present) tries_[i][0] = tries_[i][1] = {};
         for (const Client& c : clients_) {
             const int slot = subscription_[c.service][c.id];
             const Slot &was = before.slots[slot], &is = after.slots[slot];
@@ -131,6 +140,24 @@ class Services {
         return out;
     }
 
+    // The card's status to who asked for it: after a PIN try, which changes how many are left.
+    std::vector<std::pair<int, Message>> cardChanged(const Phone& phone) {
+        std::vector<std::pair<int, Message>> out;
+        Bytes t;
+        cardStatus(phone, t);
+        if (t.empty()) return out;
+        for (const Client& c : clients_) {
+            if (c.service != kUim) continue;
+            Message m;
+            m.service = c.service;
+            m.client = c.id;
+            m.id = 0x0032;
+            m.tlvs = t;
+            out.push_back({c.channel, m});
+        }
+        return out;
+    }
+
     // A message the network has sent, to every client that asked for them.
     std::vector<std::pair<int, Message>> incoming(int slot, const Bytes& pdu) {
         std::vector<std::pair<int, Message>> out;
@@ -169,6 +196,11 @@ class Services {
 
   private:
     static constexpr uint16_t kQmiGeneral = 3;  // "internal"
+    static constexpr uint16_t kQmiIncorrectPin = 12, kQmiDeviceInUse = 23, kQmiPinBlocked = 35,
+                              kQmiPinAlwaysBlocked = 36;
+    struct Tries {
+        int pin = -1, puk = -1;  // -1: not said by the HAL
+    };
     static constexpr uint8_t kGone = 0xff;
     enum What { kAll, kServing, kStrength };
     struct Client {
@@ -273,7 +305,7 @@ class Services {
     // ---- UIM ----
 
     // Empty while the HAL has not said what is in a slot.
-    static void cardStatus(const Phone& phone, Bytes& b) {
+    void cardStatus(const Phone& phone, Bytes& b) const {
         for (const Slot& s : phone.slots)
             if (!s.known || (s.present && s.apps.empty())) return;
         Bytes v;
@@ -286,14 +318,17 @@ class Services {
                                  : 0xffff);
         }
         v.push_back(kSlots);
-        for (const Slot& s : phone.slots) {
+        for (int i = 0; i < kSlots; i++) {
+            const Slot& s = phone.slots[i];
             if (!s.present) {
                 v.insert(v.end(), {0, 0, 0, 0, 0, 0});  // absent
                 continue;
             }
-            // Present; the universal PIN, its and its PUK's tries (not the HAL's to say: a new
-            // card's); no error.
-            v.insert(v.end(), {1, s.universalPin, 3, 10, 0, static_cast<uint8_t>(s.apps.size())});
+            // Present; the universal PIN, its and its PUK's tries; no error. The HAL says how
+            // many are left only when one is made: until then, a new card's (3 and 10).
+            const auto universal = left(i, 0, s.universalPin);
+            v.insert(v.end(), {1, s.universalPin, universal.first, universal.second, 0,
+                               static_cast<uint8_t>(s.apps.size())});
             for (const App& app : s.apps) {
                 // QMI's "ready" is 7 where the HAL's is 5; the others are the same.
                 const bool ready = app.state == 5;
@@ -301,8 +336,9 @@ class Services {
                                    static_cast<uint8_t>(ready ? 2 : 0), 0, 0, 0,
                                    static_cast<uint8_t>(app.aid.size())});
                 v.insert(v.end(), app.aid.begin(), app.aid.end());
-                v.insert(v.end(), {static_cast<uint8_t>(app.pin1Replaced), app.pin1, 3, 10,
-                                   app.pin2, 3, 10});
+                const auto one = left(i, 0, app.pin1), two = left(i, 1, app.pin2);
+                v.insert(v.end(), {static_cast<uint8_t>(app.pin1Replaced), app.pin1, one.first,
+                                   one.second, app.pin2, two.first, two.second});
             }
         }
         tlv(b, 0x10, v);
@@ -317,27 +353,36 @@ class Services {
         return out;
     }
 
+    // The session TLV: whose application. 0 to 3 are the lines' (GW, 1x, of slot 1 then 2),
+    // 4 and 5 an application of slot 1 or 2, 6 and 7 the card itself. `aid` is in hex, and
+    // empty for the card itself unless `line` asks for the line's then.
+    static bool session(const Message& request, const Phone& phone, bool line, int* slot,
+                        std::string* aidOut) {
+        const Bytes v = find(request.tlvs, 0x01);
+        if (v.size() < 2 || v.size() != 2u + v[1] || v[0] > 7) return false;
+        const uint8_t type = v[0];
+        *slot = type < 4 ? type / 2 : type % 2;
+        const Slot& s = phone.slots[*slot];
+        if (!s.present) return false;
+        std::vector<uint8_t> aid;
+        if (type < 6) aid.assign(v.begin() + 2, v.end());
+        const int app = type < 4 ? (type % 2 ? s.cdmaApp : s.gsmApp) : line ? s.gsmApp : -1;
+        if (aid.empty() && app >= 0 && app < static_cast<int>(s.apps.size())) aid = s.apps[app].aid;
+        *aidOut = hex(aid.data(), aid.size());
+        return true;
+    }
+
     // Read transparent, read record, get file attributes: the session (whose application) and
     // the file, then what of it.
     static bool fileRequest(const Message& request, const Phone& phone, Action* action) {
-        const Bytes session = find(request.tlvs, 0x01), file = find(request.tlvs, 0x02);
-        if (session.size() < 2 || session.size() != 2u + session[1]) return false;
+        const Bytes file = find(request.tlvs, 0x02);
         if (file.size() < 3 || file.size() != 3u + file[2] || file[2] % 2) return false;
-        // Session types: 0 to 3 the lines' (GW, 1x, of slot 1 then 2), 4 and 5 an application
-        // of slot 1 or 2, 6 and 7 the card itself.
-        const uint8_t type = session[0];
-        if (type > 7) return false;
-        const int slot = type < 4 ? type / 2 : type % 2;
-        const Slot& s = phone.slots[slot];
-        if (!s.present) return false;
+        int slot;
+        std::string aid;
+        if (!session(request, phone, false, &slot, &aid)) return false;
         FileRequest& f = action->file;
         f = {};
-        if (type < 6) {
-            std::vector<uint8_t> aid(session.begin() + 2, session.end());
-            const int app = type < 4 ? (type % 2 ? s.cdmaApp : s.gsmApp) : -1;
-            if (aid.empty() && app >= 0 && app < static_cast<int>(s.apps.size())) aid = s.apps[app].aid;
-            f.io.aid = hex(aid.data(), aid.size());
-        }
+        f.io.aid = aid;
         f.io.file = get16(&file[0]);
         // QMI's path has each directory's low byte first; the HAL's is as it is written.
         for (size_t i = 3; i + 1 < file.size(); i += 2) {
@@ -378,6 +423,93 @@ class Services {
         tlv(b, 0x11, v);
     }
 
+    // ---- PINs ----
+
+    static bool digits(const std::string& s, size_t min, size_t max) {
+        return s.size() >= min && s.size() <= max &&
+               s.find_first_not_of("0123456789") == std::string::npos;
+    }
+
+    // Set protection (0x25), verify (0x26), unblock (0x27), change (0x28): TLV 2 is the PIN's
+    // number (1, 2, or 3 for the universal one), for protection whether on, then the strings,
+    // each with its length. Anything else than what a PIN can be never reaches the card.
+    static bool pinRequest(const Message& request, const Phone& phone, Action* action) {
+        const Bytes v = find(request.tlvs, 0x02);
+        int slot;
+        std::string aid;
+        if (v.empty() || v[0] < 1 || v[0] > 3 || !session(request, phone, true, &slot, &aid))
+            return false;
+        PinRequest& p = action->pin;
+        p = {};
+        p.op = request.id == 0x0025   ? PinRequest::kProtect
+               : request.id == 0x0026 ? PinRequest::kVerify
+               : request.id == 0x0027 ? PinRequest::kUnblock
+                                      : PinRequest::kChange;
+        p.number = v[0] == 2 ? 2 : 1;
+        p.aid = aid;
+        size_t at = 1;
+        if (p.op == PinRequest::kProtect) {
+            if (v.size() < 2 || v[1] > 1) return false;
+            p.enable = v[1] != 0;
+            at = 2;
+        }
+        auto take = [&](std::string* out) {
+            if (at >= v.size() || at + 1 + v[at] > v.size()) return false;
+            out->assign(v.begin() + at + 1, v.begin() + at + 1 + v[at]);
+            at += 1 + v[at];
+            return true;
+        };
+        const bool two = p.op == PinRequest::kUnblock || p.op == PinRequest::kChange;
+        if (!take(&p.value) || (two && !take(&p.newValue)) || at != v.size()) return false;
+        if (p.op == PinRequest::kUnblock ? !digits(p.value, 8, 8) : !digits(p.value, 4, 8))
+            return false;
+        if (two && !digits(p.newValue, 4, 8)) return false;
+        action->slot = slot;
+        action->kind = Action::kPin;
+        return true;
+    }
+
+    // Tries left of a PIN and of its PUK, as the card status has them.
+    std::pair<uint8_t, uint8_t> left(int slot, int which, uint8_t state) const {
+        const Tries& t = tries_[slot][which];
+        uint8_t pin = t.pin < 0 ? 3 : t.pin, puk = t.puk < 0 ? 10 : t.puk;
+        if (state == 4) pin = 0;        // blocked
+        if (state == 5) pin = puk = 0;  // for good
+        return {pin, puk};
+    }
+
+    void pinDone(const Action& action, const PinResult& p, Bytes& b) {
+        busy_[action.slot] = false;
+        Tries& t = tries_[action.slot][action.pin.number - 1];
+        const bool unblock = action.pin.op == PinRequest::kUnblock;
+        int& count = unblock ? t.puk : t.pin;
+        const int retries = p.answered && p.retries >= 0 && p.retries < 0xff ? p.retries : -1;
+        uint16_t error = kQmiGeneral;
+        // Only a wrong PIN or PUK says something of the tries: with another error, or none at
+        // all, some radios give 0.
+        const bool wrong = p.error == 3 || p.error == 5;
+        if (!p.answered) {
+            count = -1;  // a try may have been made
+        } else if (p.error == 0) {
+            count = -1;  // the card starts counting anew
+            if (unblock) t.pin = -1;
+            error = 0;
+        } else {
+            count = wrong ? retries : -1;
+            if (p.error == 3 /* PASSWORD_INCORRECT */)
+                error = retries ? kQmiIncorrectPin : unblock ? kQmiPinAlwaysBlocked : kQmiPinBlocked;
+            else if (p.error == 5 /* SIM_PUK2 */)
+                error = kQmiPinBlocked;
+        }
+        result(b, error);
+        // Only what the HAL said; the other count as far as it is known.
+        if (retries >= 0 && (wrong || (!p.error && retries))) {
+            const uint8_t pin = unblock ? (t.pin < 0 ? (p.error ? 0 : 3) : t.pin) : retries;
+            const uint8_t puk = unblock ? retries : (t.puk < 0 ? 10 : t.puk);
+            tlv(b, 0x10, {pin, puk});
+        }
+    }
+
     void card(int channel, const Message& request, const Phone& phone, Message& r, Action* action) {
         switch (request.id) {
             case 0x002e: {  // register events
@@ -400,6 +532,18 @@ class Services {
             case 0x0021:  // read record
             case 0x0024:  // get file attributes
                 if (!fileRequest(request, phone, action)) result(r.tlvs, kQmiInvalidArgument);
+                break;
+            case 0x0025:  // set PIN protection
+            case 0x0026:  // verify PIN
+            case 0x0027:  // unblock PIN
+            case 0x0028:  // change PIN
+                if (!pinRequest(request, phone, action)) return result(r.tlvs, kQmiInvalidArgument);
+                // One at a time: each is a try the card counts.
+                if (busy_[action->slot]) {
+                    action->kind = Action::kNone;
+                    return result(r.tlvs, kQmiDeviceInUse);
+                }
+                busy_[action->slot] = true;
                 break;
             default: result(r.tlvs, kQmiInvalidCommand);
         }
@@ -494,6 +638,8 @@ class Services {
     std::set<Client> clients_;
     std::set<std::pair<int, uint32_t>> waiting_;  // messages iOS has yet to acknowledge
     uint32_t transaction_ = 0;
+    Tries tries_[kSlots][2];
+    bool busy_[kSlots] = {};
     uint8_t subscription_[256][256] = {};
 };
 

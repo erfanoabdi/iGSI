@@ -30,6 +30,7 @@
 #include <thread>
 
 #include "audio.h"
+#include "data.h"
 #include "pds.h"
 #include "qmux.h"
 #include "services.h"
@@ -90,6 +91,27 @@ Identity identity() {
 class Server;
 Backend* g_backend;
 std::function<void(bool)> g_mute_listener;
+std::function<void()> g_wake;
+std::mutex g_wish_lock;
+DataWish g_wish;
+
+void wake() {
+    if (g_wake) g_wake();
+}
+
+void publishWish(const DataWish& wish) {
+    {
+        std::lock_guard lock(g_wish_lock);
+        if (g_wish == wish) return;
+        for (int i = 0; i < kSlots; i++)
+            if (wish.enabled[i] != g_wish.enabled[i])
+                ALOGI("Cellular Data, SIM %d: %s", i + 1,
+                      !wish.enabled[i] ? "not said" : *wish.enabled[i] ? "on" : "off");
+        if (wish.line != g_wish.line) ALOGI("iOS's data line: SIM %d", wish.line + 1);
+        g_wish = wish;
+    }
+    wake();
+}
 
 // Work for the server's thread from any other.
 struct Inbox {
@@ -152,6 +174,10 @@ Outcome perform(const Action& a) {
             o.file = readFile(*g_backend, a.slot, a.file);
             o.ok = o.file.ok();
             break;
+        case Action::kPin:
+            o.pin = g_backend->pin(a.slot, a.pin);
+            o.ok = o.pin.answered && !o.pin.error;
+            break;
         case Action::kNone: break;
     }
     return o;
@@ -179,6 +205,8 @@ class Server {
         const Phone before = phone_;
         phone_ = now;
         for (auto& [channel, m] : services_.changed(before, phone_)) say(channel, m, true);
+        tell(data_.changed(before, phone_));
+        publishWish(data_.wish());
     }
 
     void incoming(int slot, const Bytes& pdu) {
@@ -203,6 +231,10 @@ class Server {
         Channel& ch = channels_["qmux" + std::to_string(channel)];
         ch.to_ios.push_back(frame(m, indication));
         flush(ch);
+    }
+
+    void tell(const std::vector<Told>& all) {
+        for (const Told& t : all) say(t.channel, t.message, t.indication);
     }
 
     void drop(int fd) {
@@ -336,8 +368,15 @@ class Server {
             if (m.service == kCtl) {
                 r = control_.answer(m);
                 const Bytes id = find(m.tlvs, 0x01);
-                if (m.id == 0x0023 && id.size() == 2) services_.release(id[0], id[1]);
-                if (m.id == 0x0027) services_.releaseAll();
+                if (m.id == 0x0023 && id.size() == 2) {
+                    services_.release(id[0], id[1]);
+                    data_.release(id[0], id[1]);
+                }
+                if (m.id == 0x0027) {
+                    services_.releaseAll();
+                    data_.releaseAll();
+                }
+                publishWish(data_.wish());
             } else if (m.service == kDms) {
                 r = device_.answer(m, identity());
             } else if (m.service == kPds) {
@@ -359,6 +398,14 @@ class Server {
                         ALOGI("%s: %s", muted ? "mute" : "unmute", ok ? "done" : "failed");
                     });
                 }
+            } else if (DataService::handles(m.service)) {
+                std::vector<Told> more;
+                const bool answered = data_.answer(number, m, phone_, &r, &more);
+                // The response first, then what follows from it.
+                if (answered) ch.to_ios.push_back(frame(r));
+                tell(more);
+                publishWish(data_.wish());
+                continue;
             } else if (Services::handles(m.service)) {
                 Action action;
                 if (!services_.answer(number, m, phone_, &r, &action)) {
@@ -367,6 +414,13 @@ class Server {
                         ALOGI("radio request %d: %s", action.kind, o.ok ? "done" : "failed");
                         g_inbox.post([number, m, action, o](Server& s) {
                             s.say(number, s.services_.completed(m, action, o), false);
+                            if (action.kind != Action::kPin) return;
+                            // After a failure the counts have changed. After success the
+                            // status here is still the locked one: the radio tells anew.
+                            if (!o.ok)
+                                for (auto& [channel, told] : s.services_.cardChanged(s.phone_))
+                                    s.say(channel, told, true);
+                            wake();
                         });
                     });
                     continue;
@@ -387,6 +441,7 @@ class Server {
     DeviceManagement device_;
     Position position_;
     Services services_;
+    DataService data_;
     Phone phone_;
 };
 
@@ -432,6 +487,13 @@ void setMuteListener(std::function<void(bool)> listener) {
 }
 
 void setBackend(Backend* backend) { g_backend = backend; }
+
+void setWake(std::function<void()> wake) { g_wake = std::move(wake); }
+
+DataWish dataWish() {
+    std::lock_guard lock(g_wish_lock);
+    return g_wish;
+}
 
 void start() {
     std::thread([] {
