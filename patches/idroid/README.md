@@ -82,20 +82,21 @@ phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Host tests pass (`p
 `acmtest`). Run on the Pixel test phone (AIDL; HIDL untested), 6-digit code: set from Settings,
 wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
 
+Turn Passcode Off works (Settings > Face ID & Passcode; on the Pixel: the passcode is gone,
+`aks.key` back to 32 bytes, no key record). LocalAuthentication allows removal only when the
+biometrics-only policy fails as "not enrolled" or "not available". With a passcode set we answer
+that policy with a biometry requirement (ACM type 3) whose data is the 221 bytes ACMLib expects
+(shorter: -16, which also reads as Face ID being set up), and coreauthd then reports -7, "No
+identities are enrolled". Before, the passcode requirement made it -1004 ("User interaction is
+required").
+
 Not working yet:
-- The number pad: host tests only, not yet run on a device. The kind is stored right
-  (`systembag.kb` OpaqueStuff) and iOS asks usermanagerd for it, which only answers from its
-  user session. usermanagerd copies it there at start only on an encrypted data volume, and
-  ours is not (on the Pixel it made no AKS calls and never opened `systembag.kb`). So, with a
-  passcode set, ikernel copies it into `usersession.kb` before iOS starts (`kernel/keypad.h`,
-  `keypadtest`): a passcode set while iOS runs shows the full keyboard until the next start.
-  The generation iOS files it under is the one after the current one, so we now count the
-  passcodes set (`aks.generation`) and give that as `cpg`.
-- Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up).
-  LocalAuthentication allows removal only when the biometrics-only policy fails as "not
-  enrolled" or "not available". Answering that policy with a biometry requirement (ACM type 3)
-  instead of the passcode one was tried on the device and changed nothing. coreauthd's error
-  is not known: we do not see its log.
+- The number pad: the lock screen still shows the full keyboard. The keypad's kind now reaches
+  `usersession.kb` (`kernel/keypad.h`, `keypadtest`; seen in the file on the Pixel, under the
+  generation we count in `aks.generation`), but usermanagerd refuses SpringBoard's
+  `userKeybagOpaqueData` request before reading it: "USESSION_SET_UID was set but no
+  UserSessionID was given!", then error 2. Next: find what session id iOS's client
+  (UserManagement) puts in that request and why it is -1 here.
 
 ## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
 
