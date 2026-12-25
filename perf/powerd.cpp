@@ -24,6 +24,7 @@
 #include <linux/sched/types.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -78,7 +79,7 @@ struct Power {
     }
 };
 
-// The touchscreens: input devices that report multitouch positions.
+// The touchscreens, input devices that report multitouch positions, and mice.
 static std::vector<pollfd> touchscreens() {
     std::vector<pollfd> fds;
     DIR* dir = opendir("/dev/input");
@@ -88,9 +89,12 @@ static std::vector<pollfd> touchscreens() {
         int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
         unsigned long abs[(ABS_MAX / (8 * sizeof(long))) + 1] = {};
+        unsigned long rel[(REL_MAX / (8 * sizeof(long))) + 1] = {};
         const int bits = 8 * sizeof(long);
-        if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs)), abs) > 0 &&
-            (abs[ABS_MT_POSITION_X / bits] >> (ABS_MT_POSITION_X % bits)) & 1) {
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs)), abs);
+        ioctl(fd, EVIOCGBIT(EV_REL, sizeof(rel)), rel);
+        if (((abs[ABS_MT_POSITION_X / bits] >> (ABS_MT_POSITION_X % bits)) & 1) ||
+            ((rel[REL_X / bits] >> (REL_X % bits)) & 1)) {
             fds.push_back({fd, POLLIN, 0});
         } else {
             close(fd);
@@ -274,7 +278,11 @@ int main(int argc, char** argv) {
     const bool sessions = hint && power.aidl->getHintSessionPreferredRate(&rate).isOk();
     const int64_t target = 8000000;
 
+    // They come and go (a monitor's touchscreen, a mouse): the last one polled says when.
+    const int devices = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    inotify_add_watch(devices, "/dev/input", IN_CREATE | IN_DELETE);
     std::vector<pollfd> touch = touchscreens();
+    touch.push_back({devices, POLLIN, 0});
     std::vector<std::shared_ptr<IPowerHintSession>> running;
     std::set<int32_t> clamped;
     Drawing gpu;
@@ -286,9 +294,24 @@ int main(int argc, char** argv) {
     int reports = 0, failed = 0;
     while (!gStop && !(forced && now_ns() - started > forced * 1e9)) {
         poll(touch.data(), touch.size(), active || forced ? 16 : -1);
+        bool changed = false;
         for (pollfd& p : touch) {
+            if (p.fd == devices) {
+                char events[4096];
+                while (read(p.fd, events, sizeof(events)) > 0) changed = true;
+                continue;
+            }
             input_event ev[64];
             while (read(p.fd, ev, sizeof(ev)) > 0) touched = now_ns();
+            // One that went would make every poll return at once.
+            if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) changed = true;
+        }
+        if (changed) {
+            for (const pollfd& p : touch) {
+                if (p.fd != devices) close(p.fd);
+            }
+            touch = touchscreens();
+            touch.push_back({devices, POLLIN, 0});
         }
         const bool was = active;
         const int64_t now = now_ns();

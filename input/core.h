@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// External keyboards, mice, trackpads, pens and game controllers: what their evdev events
+// External keyboards, mice, trackpads, touchscreens, pens and game controllers: what their evdev events
 // mean to iOS and macOS, as records of the panel link (iDroid's kernel/hostlink.h). The
 // logic is iDroid's app's (Keyboard.java, MouseState.java, PenState.java, GamepadInput.java,
-// Gamepad.java, ExternalTrackpad.java), restated for evdev, which Android's input stack
+// Gamepad.java, ExternalTrackpad.java; touchscreens are ours), restated for evdev, which Android's input stack
 // would otherwise have cooked. No device is opened here (external.cpp does), so this is
 // tested on the host (core_test.cpp).
 #pragma once
@@ -37,6 +37,7 @@ enum Role : uint32_t {
     kGamepad = 8,
     kPen = 16,
     kMedia = 32,  // a node with media keys only: a keyboard's second interface, a headset
+    kTouchscreen = 64,  // one plugged in, as a monitor's
 };
 
 // What this module does with a node, under the system that runs (persist.igsi.system);
@@ -51,9 +52,13 @@ class Host {
     virtual void send(const void* records, size_t size) = 0;
     // iOS's picture, in its own pixels; false before there is one.
     virtual bool pictureSize(uint32_t* width, uint32_t* height) = 0;
-    // A point of the screen (0..1 each way) on iOS's picture; `turns`: the quarter turns
-    // between them, as iDroid's PanelView counts them.
-    virtual bool screenToPicture(float u, float v, float* x, float* y, int* turns) = 0;
+    // A point of a screen (0..1 each way) on iOS's picture, clamped to it; `inside`: it was
+    // not beside the picture. `external`: of the external screen where there is one, else of
+    // the phone's. `turns`: the quarter turns between them, as iDroid's PanelView counts them.
+    virtual bool screenToPicture(bool external, float u, float v, float* x, float* y,
+                                 int* turns, bool* inside) = 0;
+    // A touch began: true if it only wakes iOS (on its Always-On display) and is not passed on.
+    virtual bool wakes(uint64_t nanos) { return false; }
     virtual void leds(int device, uint32_t mask) {}
     // A controller's motors, 0..0xffff each; both 0: stop. `ms` 0: until told otherwise.
     virtual void rumble(int device, uint16_t strong, uint16_t weak, uint16_t ms) {}
@@ -89,6 +94,9 @@ class Hub {
     void mouseSync(Device& d, uint64_t nanos);
     void trackpadSync(Device& d, uint64_t nanos);
     void trackpadCancel(Device& d);
+    void touchSync(Device& d, uint64_t nanos);
+    void touchCancel(Device& d);
+    int freeFinger() const;
     void padSync(Device& d, uint64_t nanos, bool force);
     void padReset(Device& d);
     void penSync(Device& d, uint64_t nanos);
