@@ -114,7 +114,7 @@ class State {
         Record s = {kStatusMagic, kFlagKnown, 0, 0.f};
         if (mMax <= 0) return s;
         s.flags |= kFlagHasFlash;
-        s.maxStrength = mMax;
+        s.maxStrength = std::min(mMax, 1024);  // more is no valid record (kMaxStrengthBound)
         if (mCameraReady || mAvailable) s.flags |= kFlagAvailable;
         // The camera's requests leave the LED at its default strength.
         if (mCameraReady ? mCameraOn : mOn) {

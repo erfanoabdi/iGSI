@@ -49,6 +49,16 @@ int main() {
     s.localOn(2);
     EXPECT(s.changed(false) && !on(s));
 
+    // A camera stream with the LED takes the torch's place, and lets it go.
+    s.unavailable();
+    s.setCamera(true);
+    EXPECT(!on(s) && (s.status().flags & kFlagAvailable));
+    s.setCameraOn(true);
+    EXPECT(on(s) && s.status().level == 1.f);
+    s.setCamera(false);
+    s.setCameraOn(true);  // a late answer
+    EXPECT(!on(s) && !(s.status().flags & kFlagAvailable));
+
     Request r = {kRequestMagic, kRequestOn, NAN}, out;
     EXPECT(parse(&r, sizeof(r), &out) && out.op == kRequestOff);
     r.op = 3;
