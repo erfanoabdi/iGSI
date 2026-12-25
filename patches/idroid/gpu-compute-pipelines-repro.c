@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ARM's r44p1 (Mali-G615): vkCreateComputePipelines with a VkPipelineCreationFeedbackCreateInfo
+// ARM's r44p1: vkCreateComputePipelines with a VkPipelineCreationFeedbackCreateInfo
 // whose pipelineStageCreationFeedbackCount is 0 writes the stage's feedback through its null
 // pointer. The shader is empty.
 //

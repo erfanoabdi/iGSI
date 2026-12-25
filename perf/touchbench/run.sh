@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # "sh run.sh [gpumax]" on the phone, from the Home Screen's first page, unlocked: app launch and close,
-# Settings scrolled, Home Screen pages. 0.61 0.705 is the Settings icon on the test phone.
+# Settings scrolled, Home Screen pages. 0.61 0.705 is the Settings icon.
 B=/data/local/tmp/igsi-touchbench
 i=0; while ! mkdir /data/local/tmp/screen.lock 2>/dev/null; do sleep 3; i=$((i+1)); [ $i -gt 100 ] && { echo "lock busy" >&2; exit 1; }; done
 trap 'rmdir /data/local/tmp/screen.lock' EXIT
