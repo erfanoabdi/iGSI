@@ -1,0 +1,110 @@
+diff --git a/tools/fwprep/ambient_job_test.go b/tools/fwprep/ambient_job_test.go
+new file mode 100644
+index 00000000..dd488e24
+--- /dev/null
++++ b/tools/fwprep/ambient_job_test.go
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"reflect"
++	"testing"
++)
++
++func TestAmbientJob(t *testing.T) {
++	root := t.TempDir()
++	lds := map[string]any{}
++	ownJobs(root, lds)
++	if lds[ambientJobKey] != nil {
++		t.Fatal("a job without its program")
++	}
++	program := filepath.Join(root, "usr/libexec/igsi-ambient")
++	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(program, nil, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if !ownJobs(root, lds) || !reflect.DeepEqual(lds[ambientJobKey], ambientJob()) {
++		t.Fatal("no job")
++	}
++	if ownJobs(root, lds) {
++		t.Fatal("changed again")
++	}
++	if err := os.Remove(program); err != nil {
++		t.Fatal(err)
++	}
++	if !ownJobs(root, lds) || lds[ambientJobKey] != nil {
++		t.Fatal("the job stayed")
++	}
++}
+diff --git a/tools/fwprep/launchd.go b/tools/fwprep/launchd.go
+index 15158f67..fbfdd55a 100644
+--- a/tools/fwprep/launchd.go
++++ b/tools/fwprep/launchd.go
+@@ -841,6 +841,7 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
+ const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
+ const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
+ const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
++const ambientJobKey = "/System/Library/LaunchDaemons/dev.igsi.ambient.plist"
+ const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
+ 
+ func installerJob() map[string]any {
+@@ -876,19 +877,34 @@ func cellularJob() map[string]any {
+ 	}
+ }
+ 
+-// Bump whenever installerJob, locationJob, cellularJob, or the DNS job definition changes.
++// iGSI's StandBy and Always-On daemon (ambient/guest in device/igsi). Here, and not as a
++// package's job: that would make /var/jb, which apps take for a jailbreak.
++func ambientJob() map[string]any {
++	return map[string]any{
++		"Label":            "dev.igsi.ambient",
++		"ProgramArguments": []any{"/usr/libexec/igsi-ambient", "standby", "always-on"},
++		"UserName":         "root",
++		"RunAtLoad":        true,
++		"KeepAlive":        true,
++		"ProcessType":      "Background",
++	}
++}
++
++// Bump whenever installerJob, locationJob, cellularJob, ambientJob, or the DNS job definition
++// changes.
+ const ownJobsStampVersion = "own-v2"
+ 
+ func ownJobsStamp(root string, st os.FileInfo) string {
+ 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
+ 	_, locErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
+ 	_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
++	_, ambErr := os.Stat(filepath.Join(root, "usr/libexec/igsi-ambient"))
+ 	var ino uint64
+ 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+ 		ino = sys.Ino
+ 	}
+-	return fmt.Sprintf("%s dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
+-		ownJobsStampVersion, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
++	return fmt.Sprintf("%s dns=%t loc=%t cell=%t ambient=%t size=%d mtime=%d ino=%d\n",
++		ownJobsStampVersion, dnsErr == nil, locErr == nil, cellErr == nil, ambErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+ }
+ 
+ // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
+@@ -993,6 +1009,15 @@ func ownJobs(root string, lds map[string]any) bool {
+ 		delete(lds, cellularJobKey)
+ 		changed = true
+ 	}
++	_, err = os.Stat(filepath.Join(root, "usr/libexec/igsi-ambient"))
++	if err == nil {
++		job := ambientJob()
++		changed = changed || !reflect.DeepEqual(lds[ambientJobKey], job)
++		lds[ambientJobKey] = job
++	} else if os.IsNotExist(err) && lds[ambientJobKey] != nil {
++		delete(lds, ambientJobKey)
++		changed = true
++	}
+ 	return changed
+ }
+ 

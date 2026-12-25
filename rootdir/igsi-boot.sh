@@ -74,16 +74,18 @@ prepare() {
         toybox tar -xf $etc/guest.tar -C $H/root
         # The last boot's: iOS writes it anew once its Home Screen is up (igsi-haptics).
         rm -f $H/root/private/var/idroid/home-ready
-        # fwprep enables the firmware's CommCenter job on an iPhone: the modem it drives is
-        # cellular/modem's. The job iGSI added before, when there was none, goes.
-        mkdir -p $H/root/private/var/jb/Library/LaunchDaemons
-        rm -f $H/root/private/var/jb/Library/LaunchDaemons/dev.igsi.commcenter.plist
+        # iGSI puts nothing in /var/jb: apps take it for a jailbreak. What earlier images
+        # made there goes, with the directories if nothing else is in them.
+        jb=$H/root/private/var/jb
+        rm -f $jb/Library/LaunchDaemons/dev.igsi.commcenter.plist \
+            $jb/Library/LaunchDaemons/dev.igsi.ambient.plist
+        rmdir $jb/Library/LaunchDaemons $jb/Library $jb 2>/dev/null
         # The SIM cards in the status bar, where turned on (cellular/).
         /system_ext/bin/igsi-cellular-prepare $H/root
         # StandBy and the Always-On display (ambient/).
         /system_ext/bin/igsi-ambient-prepare job $H
         # -lockscreen yes: the power key locks iOS only with its lock screen on.
-        $B/fwprep job -root $H/root -island-fill no -lockscreen yes -packages
+        $B/fwprep job -root $H/root -island-fill no -lockscreen yes
         ;;
     pad)
         # The video encoders' cache patch is the phone's alone (GuestFiles.java).
