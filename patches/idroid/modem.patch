@@ -64,10 +64,10 @@ index e10850f7..555372fa 100644
 +  Value ppm = dict("ApplePPM");
 +  Value supported;
 +  supported.t = Value::kArray;
-+  Value baseband;
-+  baseband.t = Value::kNumber;
-+  baseband.num = 7;
-+  supported.arr.push_back(baseband);
++  Value client;
++  client.t = Value::kNumber;
++  client.num = 7;  // the baseband
++  supported.arr.push_back(client);
 +  set_prop(ppm, "CPMSSupported", supported);
 +  add("ppm", "ApplePPM", ppm);
 +  Value control = dict(modem::kControlClass);
