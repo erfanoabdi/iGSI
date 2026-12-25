@@ -84,17 +84,18 @@ wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
 
 Not working yet:
 - iOS shows the full keyboard instead of the number pad. The kind is stored right
-  (`systembag.kb`: keyboardType 0, simpleType 1); SpringBoard never reads that file, though it
-  does get the passcode generation (selector 31). It asks usermanagerd
-  (`userKeybagOpaqueData`), which only answers from the user session in memory. That is filled
-  at usermanagerd's start from `systembag.kb`'s OpaqueStuff (unless DEVICECONFIG is 1; here the
-  saved value is 0) or by `setUserKeybagOpaqueData`, which ManagedConfiguration does not call.
-  Next, on a device: whether usermanagerd reaches that step at start with a passcode saved
-  (its log, or `MKBUserSessionKeybagOpaqueData` in `usersession.kb`).
-- Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up). Fixed in
-  the patch, host tests only, not run on a device: LocalAuthentication allows removal only when
-  the biometrics policy fails as "not enrolled" or "not available", and we named the passcode as
-  that policy's requirement.
+  (`systembag.kb` OpaqueStuff: keyboardType 0, simpleType 1) and iOS asks usermanagerd for it,
+  which only answers from its user session. usermanagerd copies it there at start only on the
+  path for an encrypted data volume. We report no "Encrypted" property on the
+  AppleAPFSVolume, so (by the disassembly) it takes the "IS Encrypted FALSE" path. Seen on the
+  Pixel with a passcode saved: it makes no AKS calls, never opens `systembag.kb`, and
+  `usersession.kb` gets no `MKBUserSessionKeybagOpaqueData`. Reporting the volume as encrypted
+  would send usermanagerd into AKS identity setup, which we do not emulate.
+- Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up).
+  LocalAuthentication allows removal only when the biometrics-only policy fails as "not
+  enrolled" or "not available". Answering that policy with a biometry requirement (ACM type 3)
+  instead of the passcode one was tried on the device and changed nothing. coreauthd's error
+  is not known: we do not see its log.
 
 ## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
 

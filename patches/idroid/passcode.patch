@@ -11,24 +11,10 @@ index 2bc2c297..744a97e4 100644
    kernel/bluetooth.cpp
    kernel/bluetooth_audio.cpp
 diff --git a/kernel/acm.h b/kernel/acm.h
-index 6bfc1a40..6fa26d65 100644
+index 6bfc1a40..b1b6b36c 100644
 --- a/kernel/acm.h
 +++ b/kernel/acm.h
-@@ -28,6 +28,13 @@ constexpr uint32_t kRatchetStateSize = 0x200;
- // Photos takes to mean there is nothing to ask for. Nothing is ever answered as satisfied.
- constexpr uint32_t kUnsatisfiedPasscode[] = {0, 1, 1, 1, 4, 0};
- 
-+// The same answer for the biometrics-only policy on a device that has a passcode: the one
-+// requirement is a matched finger or face (type 3). coreauthd turns it into its Face ID
-+// mechanism, which finds nothing enrolled. Naming the passcode here instead makes the policy
-+// evaluable, and Settings' "Turn Passcode Off" then asks to reset Face ID first
-+// (canRemovePasscode: allows it only on "not enrolled" or "not available").
-+constexpr uint32_t kUnmetBiometry[] = {0, 3, 1, 1, 4, 0};
-+
- // Satisfied reply for verify-ACL-constraint (0x0b / 0x20) when the evaluated constraint is
- // DER BOOLEAN true (an empty-flag SecAccessControl with no passcode or biometric
- // requirement): verdict 1 (satisfied), followed by a 0-byte leaf requirement
-@@ -154,6 +161,25 @@ inline bool absent_env_variable(const void* request, size_t size) {
+@@ -154,6 +154,25 @@ inline bool absent_env_variable(const void* request, size_t size) {
    return id == 16 || id == 20;
  }
  
@@ -237,10 +223,10 @@ index a4210e6a..436f765f 100644
    sensors::init();  // the same for location fixes
 diff --git a/kernel/passcode.cpp b/kernel/passcode.cpp
 new file mode 100644
-index 00000000..9b267527
+index 00000000..fa5bb20a
 --- /dev/null
 +++ b/kernel/passcode.cpp
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,319 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +#include "passcode.h"
@@ -518,16 +504,6 @@ index 00000000..9b267527
 +      break;
 +    }
 +    case Acm::kData: break;
-+    case Acm::kBiometry: {
-+      // With no passcode, answered as without the feature: "passcode not set".
-+      {
-+        Guard<shm::Lock> hold(g->bag.state);
-+        if (!g->bag.set) return false;
-+      }
-+      const auto* p = reinterpret_cast<const uint8_t*>(acm::kUnmetBiometry);
-+      out.assign(p, p + sizeof acm::kUnmetBiometry);
-+      break;
-+    }
 +  }
 +  if (out.size() > most) {
 +    aks::crypto::secure_zero(out.data(), out.size());
@@ -572,10 +548,10 @@ index 00000000..9b267527
 +}  // namespace idroid::passcode
 diff --git a/kernel/passcode.h b/kernel/passcode.h
 new file mode 100644
-index 00000000..5a85db86
+index 00000000..45e6c7bf
 --- /dev/null
 +++ b/kernel/passcode.h
-@@ -0,0 +1,908 @@
+@@ -0,0 +1,904 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// AppleKeyStore and AppleCredentialManager with a passcode (ikernel --passcode-socket PATH): the
@@ -1386,7 +1362,7 @@ index 00000000..5a85db86
 +  }
 +};
 +
-+enum class Acm { kOther, kDone, kData, kSatisfied, kBad, kBiometry };
++enum class Acm { kOther, kDone, kData, kSatisfied, kBad };
 +
 +// The credential manager's commands that a passcode changes; kOther: answered as without one.
 +//   0x02 ContextDelete, 0x28 ContextSetData(type, length, data, parameters), 0x29
@@ -1467,11 +1443,7 @@ index 00000000..5a85db86
 +      // there is none. The passcode itself is still asked of the daemon.
 +      constexpr char kRatchet[] = "BiometricRatchetAuthentication";
 +      if (size >= sizeof kRatchet && !memcmp(body, kRatchet, sizeof kRatchet)) return Acm::kSatisfied;
-+      // ...WithBiometrics and those that add a watch or a companion to it.
-+      constexpr char kBiometrics[] = "DeviceOwnerAuthenticationWithBiometrics";
-+      if (size >= sizeof kBiometrics && !memcmp(body, kBiometrics, sizeof kBiometrics - 1))
-+        return Acm::kBiometry;
-+      // Otherwise only the policy a passcode satisfies: not ...WithWatch.
++      // Only the policy a passcode satisfies: not ...WithBiometrics or ...WithWatch.
 +      constexpr char kPolicy[] = "DeviceOwnerAuthentication";
 +      if (size < sizeof kPolicy || memcmp(body, kPolicy, sizeof kPolicy)) return Acm::kOther;
 +      return c.verified(id, now) ? Acm::kSatisfied : Acm::kOther;
@@ -1632,10 +1604,10 @@ index eac6bb5e..3fb857ac 100644
    const auto policy = verify("DeviceOwnerAuthentication");
 diff --git a/tests/host/passcodetest.cpp b/tests/host/passcodetest.cpp
 new file mode 100644
-index 00000000..c119708c
+index 00000000..a87c9e7b
 --- /dev/null
 +++ b/tests/host/passcodetest.cpp
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,453 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// Host test of AppleKeyStore with a passcode (kernel/passcode.h): the key file's two forms and
@@ -2013,10 +1985,6 @@ index 00000000..c119708c
 +  CHECK(command(0x03, id, policy) == Acm::kOther);
 +  c->proved(id, now);
 +  CHECK(command(0x03, id, policy) == Acm::kSatisfied && command(0x03, id, biometric) == Acm::kOther);
-+  {
-+    const auto* full = reinterpret_cast<const uint8_t*>("DeviceOwnerAuthenticationWithBiometrics");
-+    CHECK(command(0x03, id, Bytes(full, full + 40)) == Acm::kBiometry);
-+  }
 +  c->device_locked();
 +  CHECK(command(0x03, id, policy) == Acm::kOther && c->resolve(id, 16, true, t, now) && t.size == 0);
 +
