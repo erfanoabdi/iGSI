@@ -97,6 +97,8 @@ prepare() {
         } >$jobs/dev.igsi.commcenter.plist
         # The SIM cards in the status bar, where turned on (cellular/).
         /system_ext/bin/igsi-cellular-prepare $H/root
+        # StandBy and the Always-On display (ambient/).
+        /system_ext/bin/igsi-ambient-prepare job $H
         # -lockscreen yes: the power key locks iOS only with its lock screen on.
         $B/fwprep job -root $H/root -island-fill no -lockscreen yes -packages
         ;;
@@ -126,6 +128,9 @@ prepare() {
         ;;
     esac
     $B/fwprep registry -root $H/root
+    # The Always-On display and the Action button. After the registry, which can drop the cache
+    # this changes.
+    [ -n "$S" ] || /system_ext/bin/igsi-ambient-prepare gestalt $H
     # After the registry, which it adds the cameras to (GuestFiles.java, camera).
     case $S in "" | pad) camera ;; esac
     zone=$(getprop persist.sys.timezone)

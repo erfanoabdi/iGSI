@@ -48,6 +48,14 @@ PRODUCT_PACKAGES += \
 # Video decoding on the phone's hardware codecs (codecs/).
 PRODUCT_PACKAGES += igsi-codecs
 
+# iOS's Always-On display, StandBy and Action button (ambient/). Set to 0 to turn one off, from
+# the next boot.
+PRODUCT_SYSTEM_EXT_PROPERTIES += \
+    persist.igsi.always_on=1 \
+    persist.igsi.standby=1 \
+    persist.igsi.actionbutton=1
+PRODUCT_PACKAGES += igsi-ambient-prepare
+
 # iOS's haptics on the vibrator HAL (haptics/).
 PRODUCT_PACKAGES += igsi-haptics
 

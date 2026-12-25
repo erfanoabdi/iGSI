@@ -18,7 +18,8 @@ stub() { cat >"$1"; chmod 755 "$1"; }
 stub "$t/bin/getprop" <<EOF
 #!/bin/sh
 case \$1 in persist.igsi.system) echo "\$SYSTEM" ;; persist.sys.timezone) echo Europe/Berlin ;;
-persist.igsi.mode) echo "\$MODE" ;; esac
+persist.igsi.mode) echo "\$MODE" ;; persist.igsi.always_on) echo "\$AOD" ;;
+persist.igsi.standby) echo "\$STANDBY" ;; persist.igsi.actionbutton) echo "\$BUTTON" ;; esac
 EOF
 stub "$t/bin/setprop" </dev/null
 stub "$t/bin/toybox" <<EOF
@@ -51,6 +52,17 @@ EOF
 stub "$t/system_ext/bin/igsi-cellular-prepare" <<EOF
 #!/bin/sh
 exec sh "$here/../cellular/prepare.sh" "\$@"
+EOF
+
+stub "$t/system_ext/bin/igsi-ambient-prepare" <<EOF
+#!/bin/sh
+PATH=$t/bin:\$PATH exec sh "$t/ambient.sh" "\$@"
+EOF
+sed "s|/system_ext/|$t/system_ext/|g" "$here/../ambient/prepare.sh" >"$t/ambient.sh"
+cp "$here/../ambient/prebuilt/igsi-ambient" "$t/system_ext/etc/igsi/"
+stub "$t/system_ext/bin/igsi-gestalt" <<EOF
+#!/bin/sh
+echo "igsi-gestalt \$*" | sed "s|$t/data|/data/igsi|g" >>"$t/calls"
 EOF
 
 # As the release (one iOS at the top) leaves it.
@@ -134,5 +146,20 @@ EOF
 [ -e "$t/data/root/System/Library/VideoEncoders" ] || fail "iOS: no video encoder"
 run "" >/dev/null
 [ ! -L "$t/data/volume.sock" ] || fail "iOS: another system's volume.sock is left"
+job=$t/data/root/private/var/jb/Library/LaunchDaemons/dev.igsi.ambient.plist
+export AOD STANDBY BUTTON
+while read AOD STANDBY BUTTON want gestalt; do
+    [ "$want" != none ] || want=
+    run "" >/dev/null
+    has "^igsi-gestalt /data/igsi/root/.*MobileGestalt.plist /data/igsi/gestalt.igsi${gestalt:+ $gestalt}$" "always-on $AOD, button $BUTTON"
+    got=$(sed -n '/ProgramArguments/,$s/.*<string>\([a-z-]*\)<.string>$/\1/p' "$job" 2>/dev/null | tr '\n' ,)
+    [ "$got" = "$want" ] || fail "always-on $AOD, standby $STANDBY: '$got'"
+    [ -n "$want" ] || [ ! -e "$t/data/root/usr/libexec/igsi-ambient" ] || fail "igsi-ambient is left"
+done <<EOF
+1 1 1 standby,always-on, always-on action-button
+1 0 0 always-on, always-on
+0 1 1 standby, action-button
+0 0 0 none
+EOF
 [ $failed = 0 ] && echo PASS
 exit $failed

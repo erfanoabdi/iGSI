@@ -106,6 +106,7 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
 | `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
 | `location/` | the phone's GNSS receiver as iOS's location |
+| `ambient/` | iOS's Always-On display, StandBy and Action button: changes to the installed iOS, undone when turned off |
 | `haptics/` | iOS's haptics on the vibrator HAL |
 | `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
 | `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |

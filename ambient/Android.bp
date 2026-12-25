@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// iOS's Always-On display, StandBy and Action button. prebuilt/igsi-ambient is iOS's side, our own, built by
+// guest/build.sh on a Mac.
+cc_binary {
+    name: "igsi-gestalt",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["gestalt.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
+
+sh_binary {
+    name: "igsi-ambient-prepare",
+    src: "prepare.sh",
+    filename: "igsi-ambient-prepare",
+    system_ext_specific: true,
+    required: [
+        "igsi-ambient",
+        "igsi-gestalt",
+    ],
+}
+
+prebuilt_etc {
+    name: "igsi-ambient",
+    src: "prebuilt/igsi-ambient",
+    sub_dir: "igsi",
+    system_ext_specific: true,
+}
