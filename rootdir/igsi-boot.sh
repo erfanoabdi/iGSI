@@ -171,7 +171,7 @@ gpu)
     keep $LOG/gpu.log
     gpu_cache
     # Frames straight to igsi-display, without the relay: only a gpuhost with
-    # patches/idroid/0001 knows "root", any other goes on using the relay.
+    # patches/idroid/gpu-direct-display.patch knows "root", any other goes on using the relay.
     export IDROID_DISPLAY_DIRECT=root
     $B/gpuhost --no-frame-hint $gpu_mode --display /system_ext/bin/igsi-display-relay \
         @igsi.gpu >$LOG/gpu.log 2>&1
