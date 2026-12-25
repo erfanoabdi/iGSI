@@ -123,12 +123,12 @@ on nonencrypted
     write /proc/sys/kernel/printk 4
     start igsi-wifi
 
-# No system_server to do it: keep the bootloader from falling back to the other slot, once
-# iOS's picture or iGSI Recovery's screens have been up for a minute (igsi-watch).
 # Storage statistics for system_server, which does not run: it only crashes here.
 on property:init.svc.storaged=running
     stop storaged
 
+# No system_server to do it: keep the bootloader from falling back to the other slot, once
+# iOS's picture or iGSI Recovery's screens have been up for a minute (igsi-watch).
 on property:igsi.boot.ok=*
     exec_background u:r:su:s0 root root -- /system_ext/bin/igsi-watch healthy
 
