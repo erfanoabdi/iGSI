@@ -18,3 +18,5 @@ camera-surfaces.patch
 call-volume.patch
 audio-routes.patch
 audio-headphones.patch
+video-pipeline.patch
+thread-suspend-wait.patch

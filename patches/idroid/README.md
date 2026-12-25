@@ -23,6 +23,23 @@ A patch not named in `series` stops the build: add new ones there.
 - `libikernel.so` and `libfwprep.so` have the release's code and data; only the build IDs and, in
   `ikernel`, debug information and symbols differ (Go 1.26.0).
 
+## video-pipeline.patch: the video decoder works ahead
+
+iOS no longer waits for a picture before it sends the next sample, so `igsi-codecs` has the codec
+decode one while the guest takes another (`codecs/pipeline.h`). A player that sends one sample at
+a time (Safari's media source) gets no overlap from it. Host-tested with a fake codec
+(`codecs/pipeline_test.cpp`); never run on a phone, and not yet in `prebuilt/`.
+
+An `ikernel` with it needs the `igsi-codecs` of the same tree (an older one turns the session
+away); an older `ikernel` with the new `igsi-codecs` decodes as before.
+
+## thread-suspend-wait.patch: a slow thread is still suspended
+
+`thread_suspend` waits up to ten seconds for its target, not one, and logs a wait past one second.
+After a second it answered `KERN_FAILURE`, and MobileSafari aborted (JavaScriptCore's allocator
+asserts on any failure to suspend a thread). Why that thread took over a second is unknown. Never
+run.
+
 ## gpu-direct-display.patch: gpuhost to igsi-display without the relay
 
 Removes the relay process between them: one socket hop fewer for each frame and each release

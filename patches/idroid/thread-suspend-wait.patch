@@ -1,0 +1,34 @@
+From: idroid-gsi
+Subject: [PATCH] thread_suspend: wait ten seconds, not one, for a thread to stop
+
+XNU does not fail a suspend because the target is slow. ikernel gave up after a
+second with KERN_FAILURE, on which JavaScriptCore's allocator (libpas) asserts:
+MobileSafari ended with SIGTRAP three minutes after a boot, load average 20.
+
+diff --git a/kernel/signals.cpp b/kernel/signals.cpp
+index 75072cf7..44401e12 100644
+--- a/kernel/signals.cpp
++++ b/kernel/signals.cpp
+@@ -700,7 +700,12 @@ int thread_suspend_port(uint32_t port) {
+     return 0;
+   }
+   if (__atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST) > 0) return 0;
+-  for (int tries = 0; tries < 500; ++tries) {
++  // XNU does not fail a suspend because its target is slow, and callers take it so: JavaScriptCore's
++  // allocator aborts its process. So wait on well past a second, and say where the thread was.
++  for (int tries = 0; tries < 5000; ++tries) {
++    if (tries == 500)
++      logf("ikernel: thread_suspend: thread %d not stopped after a second (call state %d), waiting on",
++           th->host_tid, load(&th->call_state));
+     if (load(&th->stopped)) return 0;
+     int32_t in = 1;
+     if (__atomic_compare_exchange_n(&th->call_state, &in, 2, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ||
+@@ -710,7 +715,7 @@ int thread_suspend_port(uint32_t port) {
+     struct timespec ts = {0, 2 * 1000 * 1000};
+     futex(&th->stopped, FUTEX_WAIT_PRIVATE, 0, &ts);
+   }
+-  logf("ikernel: thread_suspend: thread %d did not stop in a second", th->host_tid);
++  logf("ikernel: thread_suspend: thread %d did not stop in ten seconds", th->host_tid);
+   __atomic_fetch_sub(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+   futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
+   return 5;  // KERN_FAILURE
