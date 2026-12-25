@@ -399,10 +399,15 @@ struct Device {
 };
 struct Button {
     int code;
-    uint32_t usage;  // HID consumer page
+    uint32_t page, usage;  // HID
     uint32_t held;   // bit per device: some phones report a key on two
 };
-Button gButtons[] = {{KEY_POWER, 0x30, 0}, {KEY_VOLUMEUP, 0xE9, 0}, {KEY_VOLUMEDOWN, 0xEA, 0}};
+// The assistant's key is the Action button: a key of the telephony page, beside the ring switch's
+// 0x2E. iOS has the button once MobileGestalt says so.
+Button gButtons[] = {{KEY_POWER, 0x0C, 0x30, 0},
+                     {KEY_VOLUMEUP, 0x0C, 0xE9, 0},
+                     {KEY_VOLUMEDOWN, 0x0C, 0xEA, 0},
+                     {KEY_ASSISTANT, 0x0B, 0x2D, 0}};
 
 bool bit(const uint8_t* bits, int n) {
     return bits[n / 8] & (1 << (n % 8));
@@ -566,7 +571,7 @@ void inputEvent(Device& d, int index, const input_event& e) {
             if (e.value) b.held |= 1u << index;
             else b.held &= ~(1u << index);
             if (!before != !b.held) {
-                const Record key{kKey, 0x0C, b.usage, b.held != 0, 0};
+                const Record key{kKey, b.page, b.usage, b.held != 0, 0};
                 sendRecords(&key, 1);
             }
         }
