@@ -15,12 +15,15 @@
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -28,6 +31,7 @@
 
 #include "pds.h"
 #include "qmux.h"
+#include "services.h"
 
 namespace igsi::modem {
 namespace {
@@ -82,14 +86,84 @@ Identity identity() {
     return g_identity;
 }
 
+class Server;
+Backend* g_backend;
+
+// Work for the server's thread from any other.
+struct Inbox {
+    std::mutex lock;
+    std::deque<std::function<void(Server&)>> jobs;
+    const int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    void post(std::function<void(Server&)> job) {
+        std::lock_guard guard(lock);
+        jobs.push_back(std::move(job));
+        const uint64_t one = 1;
+        (void)!write(fd, &one, sizeof(one));
+    }
+} g_inbox;
+
+// The radio takes seconds, and iOS is not to wait on the rest meanwhile: one thread of its own,
+// in the order asked.
+class Worker {
+  public:
+    void post(std::function<void()> job) {
+        std::lock_guard guard(lock_);
+        if (!started_) {
+            started_ = true;
+            std::thread([this] { run(); }).detach();
+        }
+        jobs_.push_back(std::move(job));
+        ready_.notify_one();
+    }
+
+  private:
+    void run() {
+        for (;;) {
+            std::unique_lock guard(lock_);
+            ready_.wait(guard, [this] { return !jobs_.empty(); });
+            auto job = std::move(jobs_.front());
+            jobs_.pop_front();
+            guard.unlock();
+            job();
+        }
+    }
+    std::mutex lock_;
+    std::condition_variable ready_;
+    std::deque<std::function<void()>> jobs_;
+    bool started_ = false;
+} g_worker;
+
+Outcome perform(const Action& a) {
+    Outcome o;
+    if (!g_backend) return o;
+    int index = 0;
+    switch (a.kind) {
+        case Action::kSendSms: o.ok = g_backend->sendSms(a.slot, a.pdu, &o.ref); break;
+        case Action::kAckSms: o.ok = g_backend->ackSms(a.slot, a.stored); break;
+        case Action::kDial:
+            o.ok = g_backend->dial(a.slot, a.number, &index);
+            o.ref = index;
+            break;
+        case Action::kAnswer: o.ok = g_backend->answerCall(a.slot); break;
+        case Action::kHangup: o.ok = g_backend->hangup(a.slot, a.index); break;
+        case Action::kFile:
+            o.file = readFile(*g_backend, a.slot, a.file);
+            o.ok = o.file.ok();
+            break;
+        case Action::kNone: break;
+    }
+    return o;
+}
+
 class Server {
   public:
     void run(int listener) {
         for (;;) {
-            std::vector<pollfd> fds{{listener, POLLIN, 0}};
+            std::vector<pollfd> fds{{listener, POLLIN, 0}, {g_inbox.fd, POLLIN, 0}};
             for (const auto& [fd, c] : clients_) fds.push_back({fd, POLLIN, 0});
             if (poll(fds.data(), fds.size(), -1) <= 0) continue;
-            for (size_t i = 1; i < fds.size(); i++) {
+            if (fds[1].revents) work();
+            for (size_t i = 2; i < fds.size(); i++) {
                 if (fds[i].revents) receive(fds[i].fd);
             }
             if (fds[0].revents) {
@@ -99,7 +173,36 @@ class Server {
         }
     }
 
+    void phone(const Phone& now) {
+        const Phone before = phone_;
+        phone_ = now;
+        for (auto& [channel, m] : services_.changed(before, phone_)) say(channel, m, true);
+    }
+
+    void incoming(int slot, const Bytes& pdu) {
+        const auto out = services_.incoming(slot, pdu);
+        ALOGI("a message from the network, %s", out.empty() ? "which iOS does not take yet" : "told");
+        for (auto& [channel, m] : out) say(channel, m, true);
+    }
+
   private:
+    void work() {
+        uint64_t n;
+        (void)!read(g_inbox.fd, &n, sizeof(n));
+        std::deque<std::function<void(Server&)>> jobs;
+        {
+            std::lock_guard guard(g_inbox.lock);
+            jobs.swap(g_inbox.jobs);
+        }
+        for (auto& job : jobs) job(*this);
+    }
+
+    void say(int channel, const Message& m, bool indication) {
+        Channel& ch = channels_["qmux" + std::to_string(channel)];
+        ch.to_ios.push_back(frame(m, indication));
+        flush(ch);
+    }
+
     void drop(int fd) {
         for (auto& [name, ch] : channels_) std::erase(ch.readers, fd);
         clients_.erase(fd);
@@ -227,12 +330,28 @@ class Server {
             ALOGI("%s: QMI service %u client %u message 0x%04x", channel.c_str(), m.service, m.client,
                   m.id);
             Message r;
+            const int number = channel == "qmux1" ? 1 : 2;
             if (m.service == kCtl) {
                 r = control_.answer(m);
+                const Bytes id = find(m.tlvs, 0x01);
+                if (m.id == 0x0023 && id.size() == 2) services_.release(id[0], id[1]);
+                if (m.id == 0x0027) services_.releaseAll();
             } else if (m.service == kDms) {
                 r = device_.answer(m, identity());
             } else if (m.service == kPds) {
                 r = position_.answer(m);
+            } else if (Services::handles(m.service)) {
+                Action action;
+                if (!services_.answer(number, m, phone_, &r, &action)) {
+                    g_worker.post([number, m, action] {
+                        const Outcome o = perform(action);
+                        ALOGI("radio request %d: %s", action.kind, o.ok ? "done" : "failed");
+                        g_inbox.post([number, m, action, o](Server& s) {
+                            s.say(number, s.services_.completed(m, action, o), false);
+                        });
+                    });
+                    continue;
+                }
             } else {
                 r = m;
                 r.tlvs.clear();
@@ -248,6 +367,8 @@ class Server {
     Control control_;
     DeviceManagement device_;
     Position position_;
+    Services services_;
+    Phone phone_;
 };
 
 int listen_in_root() {
@@ -277,6 +398,17 @@ void setIdentity(const Identity& identity) {
     std::lock_guard lock(g_identity_lock);
     g_identity = identity;
 }
+
+void setPhone(const Phone& phone) {
+    g_inbox.post([phone](Server& s) { s.phone(phone); });
+}
+
+void incomingSms(int slot, std::vector<uint8_t> pdu) {
+    if (slot < 0 || slot >= kSlots) return;
+    g_inbox.post([slot, pdu = std::move(pdu)](Server& s) { s.incoming(slot, pdu); });
+}
+
+void setBackend(Backend* backend) { g_backend = backend; }
 
 void start() {
     std::thread([] {
