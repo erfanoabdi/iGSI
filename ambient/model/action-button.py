@@ -13,6 +13,9 @@ PARTS = ROOT + "/sCpuaeonkNOdUOP/tmDNUxcWuACkjme/kbEJWdBSInzNvSM"
 BUTTONS, BODY, GLASS = PARTS + "/quNWGOqgvkiOGsO", PARTS + "/QMqrlTISvvsodsn", PARTS + "/cdFOipFoWmpYudj"
 SCREEN, FRONT = PARTS + "/sqBCdveJTBcWytA", PARTS + "/KLxozwQOVMLAoAS"
 METAL = "ULVKgSyPRPDWQjm"
+GLOW, BUTTON_GLOW = 0.22, 0.34  # as in sRGB
+
+VOLUME = None  # the same metal, brighter by itself
 
 # (the page's name or one of ours, the part there, its material)
 MESHES = [
@@ -21,9 +24,9 @@ MESHES = [
     ("Antennas", BODY + "/otCasZfnASnYCux/AJFCBClHtOxDrNd", METAL),
     ("AntennasInner", BODY + "/otCasZfnASnYCux/GjpCivGAEGvAJxs", METAL),
     ("Back", BODY + "/gxOqeWWESVUtEed", "yBnYcnMhrkJplsv"),
-    ("cizMJLBqFievSEE", BUTTONS + "/BgkSTfTZAfFlSpc", METAL),                # volume
-    ("HsvnuuOFelsdpde", BUTTONS + "/CCBrWZtVpgFTbMW", METAL),                # volume
-    ("Side", BUTTONS + "/pzPSrvAdqKwHDGe", METAL),
+    ("cizMJLBqFievSEE", BUTTONS + "/BgkSTfTZAfFlSpc", VOLUME),                # volume
+    ("HsvnuuOFelsdpde", BUTTONS + "/CCBrWZtVpgFTbMW", VOLUME),                # volume
+    ("Side", BUTTONS + "/pzPSrvAdqKwHDGe", VOLUME),
     ("CameraControl", BUTTONS + "/LjPGJowInHtRMHG/hpmuyXmLFTigqWS", METAL),
     ("CameraControlTop", BUTTONS + "/LjPGJowInHtRMHG/ylXooSBvvKNGLFi", "aGFItBslYYLyKBM"),
     ("CameraControlGlass", BUTTONS + "/LjPGJowInHtRMHG/EaUQchyGkQbnIlW", "xCPfGHACidBBnRc"),
@@ -45,7 +48,8 @@ SCALE = 3.58 / 3.795
 # The button of the other model: its middle along the phone, half its length and width, and how far
 # out its base, its edge and its face are.
 MIDDLE, LENGTH, WIDTH, BASE, EDGE, FACE = (SCALE * v for v in (4.4093, 0.3457, 0.1174, 3.6705, 3.754, 3.7754))
-STEPS = 16  # in each half circle of the outline
+LEAN = 0.15  # of the button's walls: the page's coloured copy of it, 0.002 further out, must lie outside
+STEPS = 32  # in each half circle of the outline
 
 
 def outline(inset):
@@ -117,6 +121,24 @@ def Xform "Phone"
 {{
     def Scope "Materials" (prepend references = @{SOURCE}@<{MATERIALS}>)
     {{
+        # Lit by the page's surroundings alone, the metal is black where those are missing, as on a
+        # Mali G615 (probably SceneKit's compute_specularPreIntegratedDFG_diffuseHammon). So it
+        # shines a little by itself.
+        over "{METAL}"
+        {{
+            over "OtfMDWOpvwbYomh"
+            {{
+                color3f inputs:emissiveColor = ({GLOW}, {GLOW}, {GLOW})
+            }}
+        }}
+    }}
+
+    def Material "VolumeMetal" (prepend references = @{SOURCE}@<{MATERIALS}/{METAL}>)
+    {{
+        over "OtfMDWOpvwbYomh"
+        {{
+            color3f inputs:emissiveColor = ({BUTTON_GLOW}, {BUTTON_GLOW}, {BUTTON_GLOW})
+        }}
     }}
 
     def Material "ButtonMetal"
@@ -127,6 +149,7 @@ def Xform "Phone"
         {{
             uniform token info:id = "UsdPreviewSurface"
             color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
+            color3f inputs:emissiveColor = ({BUTTON_GLOW}, {BUTTON_GLOW}, {BUTTON_GLOW})
             float inputs:metallic = 1
             float inputs:roughness = 0.25
             token outputs:surface
@@ -134,9 +157,12 @@ def Xform "Phone"
     }}
 """, end="")
 fillet = FACE - EDGE
-print(mesh("pSGcebnmcFtsOOG", [(fillet * (1 - math.cos(a)), EDGE + fillet * math.sin(a), math.sin(a))
-                               for a in (math.pi / 2 * i / 6 for i in range(7))], True), end="")
-print(mesh("KxLxpHjhdScjmXV", [(0, BASE, 0), (0, EDGE, 0)], False), end="")
+start = math.atan(LEAN)
+rings = [(fillet * (1 - math.cos(a)), EDGE + fillet * math.sin(a), math.sin(a))
+         for a in (start + (math.pi / 2 - start) * i / 6 for i in range(7))]
+inset, x, out = rings[0]
+print(mesh("pSGcebnmcFtsOOG", rings, True), end="")
+print(mesh("KxLxpHjhdScjmXV", [(inset - LEAN * (x - BASE), BASE, out), (inset, x, out)], False), end="")
 s = f"{SCALE:.6f}"
 print(f"""
     def Xform "Parts"
@@ -145,13 +171,14 @@ print(f"""
         uniform token[] xformOpOrder = ["xformOp:transform"]
 """, end="")
 for name, part, material in MESHES:
+    material = "VolumeMetal" if material is VOLUME else "Materials/" + material
     print(f"""
         def Mesh "{name}" (
             prepend apiSchemas = ["MaterialBindingAPI"]
             prepend references = @{SOURCE}@<{part}>
         )
         {{
-            rel material:binding = </Phone/Materials/{material}>
+            rel material:binding = </Phone/{material}>
         }}
 """, end="")
 print("    }\n}")
