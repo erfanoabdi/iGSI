@@ -26,6 +26,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <sys/system_properties.h>
+
 #include <algorithm>
 #include <atomic>
 #include <memory>
@@ -33,6 +35,7 @@
 #include <set>
 #include <thread>
 
+#include "../torch/camera_link.h"
 #include "encoder.h"
 #include "frames.h"
 #include "io.h"
@@ -283,6 +286,9 @@ struct Stream {
     int rotation = 0;        // and what is left for this process
     float zoom = 1.0f;
 
+    int torch_fd = -1;  // to igsi-torch while this stream has the LED (torch/camera_link.h)
+    bool torch_on = false;
+
     // Metering, kept across reopens.
     int bias = 0, point = 0, crop_w = 0, crop_h = 0;
     bool scanning = false;
@@ -294,6 +300,12 @@ struct Stream {
     ~Stream() { release(); }
 
     void cut() { shutdown(fd, SHUT_RDWR); }
+
+    void detach_torch() {
+        if (torch_fd >= 0) close(torch_fd);
+        torch_fd = -1;
+        torch_on = false;
+    }
 
     void release() {
         if (device != nullptr) ACameraDevice_close(device);  // and its session
@@ -311,6 +323,7 @@ struct Stream {
         still.close();
         scanning = false;
         af_state = ACAMERA_CONTROL_AF_STATE_INACTIVE;
+        detach_torch();
     }
 };
 
@@ -451,6 +464,7 @@ ACaptureRequest* build(Stream& s, ACameraDevice_request_template kind, bool for_
             ACaptureRequest_setEntry_i32(r, ACAMERA_CONTROL_AF_REGIONS, 5, region);
         }
     }
+    if (s.torch_on) u8(ACAMERA_FLASH_MODE, ACAMERA_FLASH_MODE_TORCH);
     if (trigger >= 0) u8(ACAMERA_CONTROL_AF_TRIGGER, trigger);
     ACaptureRequest_addTarget(r, s.target[for_still ? 1 : 0]);
     return r;
@@ -524,6 +538,32 @@ bool configure(Stream& s, Size preview, Size still, bool with_still) {
     return ACameraDevice_createCaptureSession(s.device, s.outputs, &callbacks, &s.session) == ACAMERA_OK;
 }
 
+// Tells igsi-torch that this stream takes the LED. Before the open, at which Android takes
+// the torch away. Without igsi-torch the stream just has no torch.
+void attach_torch(Stream& s) {
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    strlcpy(address.sun_path, igsi::torch::kCameraSocket, sizeof(address.sun_path));
+    std::string hello(1, static_cast<char>(s.source->id.size()));
+    hello += s.source->id;
+    s.torch_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s.torch_fd < 0 ||
+        connect(s.torch_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
+        !write_full(s.torch_fd, hello.data(), hello.size())) {
+        s.detach_torch();
+    }
+}
+
+// What iOS wants of the LED, onto the preview's requests.
+void torch_command(Stream& s) {
+    uint8_t on;
+    if (!read_full(s.torch_fd, &on, 1)) return s.detach_torch();
+    s.torch_on = on != 0;
+    if (s.session == nullptr) return;
+    repeat(s, false);
+    if (!s.lost && !write_full(s.torch_fd, &on, 1)) s.detach_torch();
+}
+
 // Opens the camera and starts the preview. False with s.dead set is for good.
 bool open_camera(ACameraManager* manager, Stream& s) {
     s.release();
@@ -559,6 +599,10 @@ bool open_camera(ACameraManager* manager, Stream& s) {
         if (guest > 0) s.zoom = zoom_ratio(s.source->zoom, guest, range.data.f[0], range.data.f[1]);
     } else {
         s.max_zoom = 1.0f;
+    }
+
+    if (info.has_u8(ACAMERA_FLASH_INFO_AVAILABLE, ACAMERA_FLASH_INFO_AVAILABLE_TRUE)) {
+        attach_torch(s);
     }
 
     ACameraDevice_StateCallbacks callbacks{&s, on_disconnected, on_error};
@@ -669,6 +713,12 @@ void fire(Stream& s) {
     }
 }
 
+// igsi-display says when iOS has its screen off (display/host.cpp).
+bool screen_off() {
+    char value[PROP_VALUE_MAX];
+    return __system_property_get("igsi.screen", value) > 0 && !strcmp(value, "0");
+}
+
 void on_available(void* context, const char*) {
     static_cast<Stream*>(context)->available = true;
 }
@@ -692,10 +742,26 @@ void serve_stream(int fd, int lens) {
         ACameraManager_AvailabilityCallbacks availability{&s, on_available, on_unavailable};
         ACameraManager_registerAvailabilityCallback(manager, &availability);
         int64_t retry_at = 0;
-        if (!open_camera(manager, s)) s.lost = true;
+        bool paused = true;  // no camera yet, or given back while iOS's screen is off
         while (!s.dead) {
-            pollfd p{fd, POLLIN, 0};
-            if (poll(&p, 1, 30) > 0 && !command(s)) break;
+            if (screen_off()) {
+                // The guest stays connected, as for a lost camera.
+                if (!paused) s.release();
+                paused = true;
+            } else if (paused) {
+                paused = false;
+                retry_at = 0;
+                s.retries = 0;
+                s.errors = 0;
+                if (!open_camera(manager, s)) s.lost = true;
+                continue;
+            }
+            pollfd p[2] = {{fd, POLLIN, 0}, {s.torch_fd, POLLIN, 0}};
+            if (poll(p, 2, 30) > 0) {
+                if (p[0].revents && !command(s)) break;
+                if (p[1].revents && s.torch_fd >= 0) torch_command(s);
+            }
+            if (paused) continue;
             if (s.lost) {
                 // The guest stays: iOS does not reconnect a cut stream.
                 s.release();

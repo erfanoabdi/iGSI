@@ -29,7 +29,9 @@
 
 #include <mutex>
 #include <string>
+#include <thread>
 
+#include "camera_link.h"
 #include "state.h"
 
 using android::sp;
@@ -45,6 +47,7 @@ std::mutex gLock;  // gState, gCamera
 State gState;
 std::string gCamera;  // the camera with the LED
 int gWake = -1;
+int gStream = -1;     // igsi-camera's connection while it streams that camera (camera_link.h)
 
 void publish() {
     const uint64_t one = 1;
@@ -139,6 +142,14 @@ class Torch {
         bool owned;
         {
             std::lock_guard<std::mutex> lock(gLock);
+            if (gStream >= 0) {
+                // The stream's requests have the LED; it answers with what they do.
+                const uint8_t on = r.op == kRequestOn;
+                if (send(gStream, &on, 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1) {
+                    ALOGW("camera stream: %s", strerror(errno));
+                }
+                return;
+            }
             camera = gCamera;
             max = gState.maxStrength();
             strength = gState.strengthFor(r.level);
@@ -173,6 +184,58 @@ class Torch {
     sp<ICameraService> mService;
     sp<android::IBinder> mToken = sp<android::BBinder>::make();  // whose torch it is
 };
+
+// One stream of igsi-camera's, until it closes.
+void serveStream(int fd) {
+    ucred peer = {};
+    socklen_t len = sizeof(peer);
+    uint8_t length = 0;
+    char id[255];
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != getuid() ||
+        recv(fd, &length, 1, MSG_WAITALL) != 1 || recv(fd, id, length, MSG_WAITALL) != length) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        if (gCamera != std::string(id, length)) return;
+        gStream = fd;
+        gState.setCamera(true);
+    }
+    publish();
+    uint8_t on;
+    while (recv(fd, &on, 1, 0) == 1) {
+        {
+            std::lock_guard<std::mutex> lock(gLock);
+            gState.setCameraOn(on != 0);
+        }
+        publish();
+    }
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        gStream = -1;
+        gState.setCamera(false);
+    }
+    publish();
+}
+
+void acceptStreams() {
+    sockaddr_un addr = {};
+    addr.sun_family = AF_UNIX;
+    strlcpy(addr.sun_path, kCameraSocket, sizeof(addr.sun_path));
+    unlink(kCameraSocket);
+    const int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (listener < 0 || bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+        listen(listener, 2) != 0) {
+        ALOGE("%s: %s", kCameraSocket, strerror(errno));
+        return;
+    }
+    for (;;) {
+        const int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd < 0) continue;
+        serveStream(fd);
+        close(fd);
+    }
+}
 
 int connectTo(const char* path) {
     sockaddr_un addr = {};
@@ -252,6 +315,7 @@ int main(int argc, char** argv) {
         gState.configure(max);
     }
     ALOGI("flash: camera \"%s\", %d levels", camera.c_str(), max);
+    std::thread(acceptStreams).detach();
 
     Torch torch(service);
     for (;;) {

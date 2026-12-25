@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from iDroid's TorchLinkState.java and TorchLink.java (https://github.com/tiann/idroid);
 // changed 2026-12: in C++, without the tracking of other apps' use of the torch (there are no
-// apps here) and without an open camera's LED.
+// apps here).
 //
 // The torch as iOS is told it, and the two records of ikernel's torch link (kernel/hostlink.h).
 #pragma once
@@ -102,15 +102,26 @@ class State {
         mAvailable = true;
     }
 
+    // A camera stream with the LED takes the torch's place (camera_link.h), or has let it go.
+    void setCamera(bool streaming) {
+        mCameraReady = streaming;
+        mCameraOn = false;
+    }
+    // What the stream's capture requests now do with the LED.
+    void setCameraOn(bool on) { mCameraOn = mCameraReady && on; }
+
     Record status() const {
         Record s = {kStatusMagic, kFlagKnown, 0, 0.f};
         if (mMax <= 0) return s;
         s.flags |= kFlagHasFlash;
         s.maxStrength = mMax;
-        if (mAvailable) s.flags |= kFlagAvailable;
-        if (mOn) {
+        if (mCameraReady || mAvailable) s.flags |= kFlagAvailable;
+        // The camera's requests leave the LED at its default strength.
+        if (mCameraReady ? mCameraOn : mOn) {
             s.flags |= kFlagOn;
-            s.level = mMax == 1 ? 1.f : std::clamp(mStrength, 1, mMax) / static_cast<float>(mMax);
+            s.level = mCameraReady || mMax == 1
+                              ? 1.f
+                              : std::clamp(mStrength, 1, mMax) / static_cast<float>(mMax);
         }
         return s;
     }
@@ -118,6 +129,7 @@ class State {
   private:
     int mMax = 0, mStrength = 0, mPendingOffs = 0;
     bool mAvailable = false, mOn = false, mOwned = false, mPlannedOn = false;
+    bool mCameraReady = false, mCameraOn = false;
 };
 
 // false: not a request. An "on" without a usable level is an "off".
