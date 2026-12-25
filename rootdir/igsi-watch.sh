@@ -60,6 +60,10 @@ ended() {
         say "keeps ending: giving up, logs are in /data/igsi/tmp"
         rm -f $RUN/restarts
         setprop igsi.recovery.show 1
+        # It reads which system runs once, and Recovery may change that. First it turns the
+        # panel on again, once ikernel is gone.
+        sleep 1
+        stop igsi-display
         start igsi-recovery
         return
     fi

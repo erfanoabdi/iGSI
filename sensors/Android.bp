@@ -24,6 +24,7 @@ cc_library_static {
     ],
     shared_libs: [
         "libandroid",
+        "libbinder_ndk",
         "liblog",
     ],
     export_include_dirs: ["."],

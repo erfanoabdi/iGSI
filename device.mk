@@ -31,6 +31,11 @@ PRODUCT_PACKAGES += igsi-battery
 # Wi-Fi's state and nearby networks for iOS (wifilink/).
 PRODUCT_PACKAGES += igsi-wifilink
 
+# The SIM cards in iOS's status bar (cellular/), unless persist.igsi.cellular is set to 0. Mobile
+# data only once turned on: it may cost money.
+PRODUCT_SYSTEM_EXT_PROPERTIES += persist.igsi.cellular=1
+PRODUCT_PACKAGES += igsi-cellular
+
 # Sound without the framework (audio/): what audioserver waits for, and iOS's speaker,
 # volume and microphone over AAudio.
 PRODUCT_PACKAGES += \
@@ -42,6 +47,9 @@ PRODUCT_PACKAGES += igsi-codecs
 
 # iOS's haptics on the vibrator HAL (haptics/).
 PRODUCT_PACKAGES += igsi-haptics
+
+# The phone's GNSS receiver for iOS (location/).
+PRODUCT_PACKAGES += igsi-location
 
 # The sensors' service, in system_server's place; igsi-display takes iOS what it asks for
 # (sensors/).
@@ -71,5 +79,7 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += log.tag.mali_platform_hal=W
 # holds no keys. Not on user builds, which keep adb's authorisation.
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.igsi.adb.default=0
 ifneq ($(TARGET_BUILD_VARIANT),user)
-PRODUCT_SYSTEM_EXT_PROPERTIES += ro.adb.secure=0
+# Root too, always (the owner's choice): a plain "adb root" would be refused, as LineageOS asks
+# for a switch in the Settings app, which is not here.
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.adb.secure=0 service.adb.root=1
 endif

@@ -19,13 +19,18 @@ cc_binary {
     shared_libs: [
         "libandroid",
         "libbinder",
+        "libbinder_ndk",
         "libgui",
         "liblog",
         "libnativewindow",
         "libui",
         "libutils",
     ],
-    static_libs: ["libigsi_sensors"],
+    static_libs: [
+        "libigsi_extdisplay",
+        "libigsi_input",
+        "libigsi_sensors",
+    ],
     init_rc: ["igsi-display.rc"],
     required: ["igsi-display-relay"],
 }

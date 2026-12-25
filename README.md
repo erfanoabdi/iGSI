@@ -13,8 +13,8 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Known: iOS does not dim and lock by itself when idle,
-and the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth, SIM.
+it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet: camera,
+Bluetooth.
 
 ## Required patch
 
@@ -60,13 +60,41 @@ The first boot opens iGSI Recovery: join Wi-Fi and install iOS, or another of iD
 only iOS has been run on a device). Later boots go straight to the system in use.
 Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
+## SIM cards
+
+iOS's status bar shows the signal and carrier of a card that is in the phone. Mobile data is off
+until turned on, as it may cost money. Untested on hardware. As root:
+
+    setprop persist.igsi.cellular.data 1     # mobile data while there is no Wi-Fi
+    setprop persist.igsi.cellular 0          # neither, and the radio off (next start of the phone)
+
+With two SIM cards mobile data also needs `persist.igsi.cellular.slot` (1 or 2). It stays off while
+roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
+([`cellular/main.cpp`](cellular/main.cpp)). iOS and its apps may use a lot of data by themselves.
+A SIM card locked by a PIN stays locked: nothing here asks for it. Turned off again, the radio
+stays on until the phone restarts, and a text message sent to the phone meanwhile may be lost.
+
+iOS has no modem here: there are **no calls, not even emergency calls, and no SMS**, and Settings
+and apps find no SIM card. Mobile data needs an AIDL radio HAL (with HIDL only the status bar
+works) and an APN that gives an IPv4 address.
+
+## Location
+
+The phone's GPS as iOS's location, untested on hardware. The receiver runs only while iOS asks for
+the location and its screen is on. The `ikernel` in `prebuilt/` cannot say when that is (it needs
+[`patches/idroid/location.patch`](patches/idroid/location.patch)), so with it location is off unless
+you choose, as root, to have the receiver on whenever the screen is:
+
+    setprop persist.igsi.location 1          # 0: never
+
+There is no network location: the first position can take minutes, outdoors.
+
 ## ADB
 
 **Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
 "allow this computer" question: anyone who can plug into the phone gets a shell.
 
-For root, turn on root access there. A plain `adb root` is refused, because LineageOS asks for a
-switch in Android's Settings, which this image does not have.
+That shell is **root**: `adbd` always runs as root here, so there is nothing to switch on.
 
 ## Layout
 
@@ -75,8 +103,11 @@ switch in Android's Settings, which this image does not have.
 | `recovery/` | setup and recovery screens, Wi-Fi, firmware download ([README](recovery/README.md)) |
 | `display/` | puts iOS's picture on the screen; touch, keys, brightness |
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
+| `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
+| `location/` | the phone's GNSS receiver as iOS's location |
 | `haptics/` | iOS's haptics on the vibrator HAL |
-| `sensors/` | motion and light sensors for iOS, through AOSP's sensor service |
+| `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
+| `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
 | `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
@@ -84,12 +115,22 @@ switch in Android's Settings, which this image does not have.
 
 ## Source of iDroid's binaries
 
-The binaries in `prebuilt/` are unmodified and were built by the iDroid project from
+The binaries in `prebuilt/` and `cellular/prebuilt/` are unmodified and were built by the iDroid project from
 [this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
 [`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact
 sources of the graphics libraries. If you update the binaries, update these links with them.
+
+[`patches/idroid/`](patches/idroid/README.md) holds changes that these binaries do **not** have:
+proximity needs `ikernel` and `fwprep` built with them.
 
 ## License
 
 GPL-3.0-or-later, see [`LICENSE`](LICENSE). iDroid is GPL-3.0; its notices are in
 `prebuilt/NOTICES.iDroid.txt`.
+
+## Tuning iDroid
+
+`/data/igsi/ikernel.args` (`/data/igsi/<system>/` for the others) adds options to `ikernel`, one
+argument a line, at its next start: iDroid's `--adaptive-phase`, `--home-cores`,
+`--rcv-spin`, `--log frames` (its `docs/development.md`). Delete the file to return to the
+defaults. Our changes to iDroid's source are in [`patches/idroid`](patches/idroid/README.md).

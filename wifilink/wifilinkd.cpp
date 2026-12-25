@@ -194,9 +194,11 @@ Report report(const std::vector<Network>& networks) {
         if (l[3] != "-") r.rssi = atoi(l[3].c_str());
         if (l[4] != "-") r.linkSpeed = atoi(l[4].c_str());
     }
-    // What igsi-wifi published for ikernel: address, mask, gateway, flags.
+    // What igsi-wifi published for ikernel: address, mask, gateway, flags (2: Wi-Fi's, not
+    // igsi-cellular's).
     std::string v4;
-    if (android::base::ReadFileToString("/data/igsi/network-v4", &v4) && v4.size() >= 16) {
+    if (android::base::ReadFileToString("/data/igsi/network-v4", &v4) && v4.size() >= 16 &&
+        (v4[15] & 2)) {
         memcpy(&r.address, v4.data(), 4);
         memcpy(&r.mask, v4.data() + 4, 4);
         memcpy(&r.gateway, v4.data() + 8, 4);

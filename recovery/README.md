@@ -27,14 +27,26 @@ a tap as Select, a held finger as Home, Volume Down as Back and Volume Up as Pla
 watch's crown is turned by the volume keys and pressed by a tap below the picture; on a Mac,
 Volume Up held for two seconds types the login password, `darwin`.
 
-The menu: Wi-Fi; the systems; software update (the firmware this build pins) and reinstall; storage (delete downloads, clear caches, erase iOS); the phone's
+The menu: Wi-Fi; the systems; software update (the firmware this build pins) and reinstall;
+storage (delete downloads, clear caches, erase the system in use, and only that); the phone's
 checks (`ui/checks.cpp`, iDroid's rules); power (restart, power off, bootloader, Android
 recovery). Nothing is removed from `/data/igsi` while iOS is running.
 
 **Developer Options** switches ADB, which `rootdir/init.igsi.rc` applies from
-`persist.igsi.adb` (unset: `ro.igsi.adb.default`, off), `.wifi` (port 5555) and `.root`. Where `ro.adb.secure=1`, **Trust a
+`persist.igsi.adb` (unset: `ro.igsi.adb.default`, off) and `.wifi` (port 5555); adbd is always root. Where `ro.adb.secure=1`, **Trust a
 Computer** does system_server's part on adbd's socket and keeps the key in
 `/data/misc/adb/adb_keys`; a computer is only asked about while that screen is open.
+
+A download goes on from where it stopped, and stays until the new root is in its place; the old
+one is there until then. A file with a wrong checksum is downloaded again.
+
+## Testing on a computer
+
+    cd recovery/setup && go test .        # Linux only: download, resume, checksums, reinstall
+    rootdir/igsi-boot_test.sh             # what igsi-boot starts for each system, and touches
+
+`setup/build.sh` gives the same `prebuilt/igsi-setup` from the same source, Go and NDK (the one
+here: Go 1.27.0, NDK 30.0.16138531).
 
 ## Testing from adb
 
@@ -64,4 +76,4 @@ the CRC against the archive itself, so the server is trusted. Never set it in a 
 - Inter 4.1 (SIL OFL 1.1, `third_party/inter/LICENSE.txt`).
 - From the AOSP tree, linked: libnetutils' DHCP client, netd's and DnsResolver's AIDL, the
   Wi-Fi HAL's AIDL, libgui (Apache-2.0). The vendor's wpa_supplicant is run, not linked.
-- iDroid v0.12.0's binaries (GPL-3.0); `setup/` is a Go port of its `FirmwareDownload.java`.
+- iDroid's binaries (GPL-3.0), from its beta build 0.12.0-193-gb0020f93; `setup/` is a Go port of its `FirmwareDownload.java`.

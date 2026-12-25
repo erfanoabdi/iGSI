@@ -87,14 +87,6 @@ on property:igsi.adb=unset
 on property:persist.igsi.adb=*
     setprop igsi.adb ${persist.igsi.adb}
 
-# Root only where chosen (Recovery). Lineage refuses "adb root" without its Settings switch, but an
-# adbd started with service.adb.root=1 keeps root. Above the start below, so that it is set first.
-on property:persist.igsi.adb.root=1
-    setprop service.adb.root 1
-
-on property:persist.igsi.adb.root=0
-    setprop service.adb.root 0
-
 on property:igsi.adb=1
     setprop sys.usb.config adb
     start adbd
@@ -124,12 +116,12 @@ on nonencrypted
     write /proc/sys/kernel/printk 4
     start igsi-wifi
 
-# No system_server to do it: keep the bootloader from falling back to the other slot, once
-# iOS's picture or iGSI Recovery's screens have been up for a minute (igsi-watch).
 # Storage statistics for system_server, which does not run: it only crashes here.
 on property:init.svc.storaged=running
     stop storaged
 
+# No system_server to do it: keep the bootloader from falling back to the other slot, once
+# iOS's picture or iGSI Recovery's screens have been up for a minute (igsi-watch).
 on property:igsi.boot.ok=*
     exec_background u:r:su:s0 root root -- /system_ext/bin/igsi-watch healthy
 
