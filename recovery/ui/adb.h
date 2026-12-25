@@ -9,13 +9,11 @@ namespace igsi::adb {
 
 bool enabled();
 bool wifi();
-bool root();
 // Whether a computer has to be approved: ro.adb.secure, which only the build sets.
 bool authRequired();
 
 void setEnabled(bool on);
 void setWifi(bool on);
-void setRoot(bool on);
 // Removes every computer approved on this device. A key built into the image stays.
 void forgetComputers();
 

@@ -19,6 +19,7 @@ cc_binary {
     shared_libs: [
         "libandroid",
         "libbinder",
+        "libbinder_ndk",
         "libgui",
         "liblog",
         "libnativewindow",

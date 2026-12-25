@@ -10,6 +10,8 @@
 
 #include "sensors.h"
 
+#include <android/binder_ibinder.h>
+#include <android/binder_manager.h>
 #include <android/looper.h>
 #include <android/sensor.h>
 #include <errno.h>
@@ -23,6 +25,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <initializer_list>
 #include <mutex>
 #include <thread>
@@ -79,6 +82,7 @@ std::mutex gLock;
 uint32_t gWanted[kSnapshot];  // by sensor, microseconds; guarded by gLock, as the next
 bool gScreen = true;
 int gWake = -1;
+std::atomic<bool> gServiceDied;
 Send gSend;
 int gRotation;
 
@@ -411,8 +415,40 @@ void serveSnapshot(int server) {
     close(fd);
 }
 
+void wake() {
+    if (gWake >= 0) eventfd_write(gWake, 1);
+}
+
+// Waits for the sensor service, and is told if it dies.
+void watchService() {
+    static AIBinder_DeathRecipient* recipient = AIBinder_DeathRecipient_new([](void*) {
+        gServiceDied = true;
+        wake();
+    });
+    static AIBinder* service;
+    if (service) AIBinder_decStrong(service);
+    service = AServiceManager_waitForService("sensorservice");
+    if (!service || AIBinder_linkToDeath(service, recipient, nullptr) != STATUS_OK) {
+        sleep(1);  // died again already
+        gServiceDied = true;
+        wake();
+    }
+}
+
+// The service died, and init starts it again: its queues went with it, so all are made anew.
+// The screen goes on meanwhile.
+void reconnect() {
+    ALOGW("the sensor service died");
+    for (Stream& stream : gStreams) {
+        if (stream.queue) ASensorManager_destroyEventQueue(gManager, stream.queue);
+        stream = {};
+    }
+    watchService();
+}
+
 void run() {
     gLooper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+    watchService();
     gManager = ASensorManager_getInstanceForPackage("dev.igsi.sensors");
     ALooper_addFd(gLooper, gWake, kWake, ALOOPER_EVENT_INPUT, nullptr, nullptr);
     const int server = listenSnapshot();
@@ -435,6 +471,7 @@ void run() {
         if (ident == kWake) {
             eventfd_t n;
             eventfd_read(gWake, &n);
+            if (gServiceDied.exchange(false)) reconnect();
             applyAll();
         } else if (ident == kAccept) {
             serveSnapshot(server);
@@ -445,10 +482,6 @@ void run() {
             }
         }
     }
-}
-
-void wake() {
-    if (gWake >= 0) eventfd_write(gWake, 1);
 }
 
 }  // namespace
