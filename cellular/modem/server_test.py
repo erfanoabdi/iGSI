@@ -80,6 +80,18 @@ try:
     send(writer, METHOD, 6, scalars=(1,))
     assert answer(writer)[0] == 0
     assert answer(reader)[0] != 0
+    # A registration that nothing happens to is never completed; asked and waited for, it is.
+    events = client(b"AppleIPAppender:appender")
+    send(events, 3, 20, scalars=(1, 2), wanted=16)
+    events.settimeout(0.2)
+    try:
+        events.recv(1)
+        raise AssertionError("a notification nobody sent")
+    except TimeoutError:
+        pass
+    other = client(b"AppleIPAppender:appender")
+    send(other, METHOD, 6)
+    assert answer(other)[0] == 0
     print("ok")
 finally:
     daemon.kill()

@@ -197,10 +197,10 @@ index 871bf646..22eda845 100644
  // A nonzero key binds a knote to the original port generation, checked under the IPC lock.
 diff --git a/kernel/modem.h b/kernel/modem.h
 new file mode 100644
-index 00000000..a575d217
+index 00000000..28f5e3a7
 --- /dev/null
 +++ b/kernel/modem.h
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,199 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// The phone's modem (iGSI). iOS drives a Qualcomm baseband over PCIe through two IOKit user
 +// clients, AppleBasebandPCIInterface (one service a channel: "qmux1" is QMI, "sahara" the
@@ -243,6 +243,8 @@ index 00000000..a575d217
 +
 +// Selectors of AppleBasebandPCIInterface that carry the caller's memory.
 +inline constexpr uint32_t kWrite = 2, kRead = 3;
++// The request's kind for a method nothing waits in, unlike iokit_package's kMethod.
++inline constexpr uint32_t kAsync = 3;
 +
 +struct Pending {
 +  int fd = -1;  // the connection to the daemon that will answer
@@ -362,7 +364,7 @@ index 00000000..a575d217
 +      }
 +    }
 +  }
-+  const iokit_package::Header h = {iokit_package::kMagic, iokit_package::kMethod, pid, selector,
++  const iokit_package::Header h = {iokit_package::kMagic, kAsync, pid, selector,
 +                                   static_cast<uint32_t>(scalars.size()),
 +                                   static_cast<uint32_t>(bytes.size()),
 +                                   iokit_package::kMaxScalars, p.capacity};

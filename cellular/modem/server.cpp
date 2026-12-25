@@ -39,6 +39,9 @@ constexpr char kSocket[] = IGSI_MODEM_ROOT "/idroid/modem.sock";
 
 // ikernel's kernel/iokit_package.h.
 constexpr uint32_t kMagic = 0x534b4449, kOpen = 1, kMethod = 2;
+// A method whose caller does not wait (kernel/modem.h): it is answered when what it asks for
+// happens. A registration for notifications is one: answering it at once delivers one.
+constexpr uint32_t kAsync = 3;
 constexpr uint32_t kMaxScalars = 16, kMaxBytes = 1u << 20;
 struct Header {
     uint32_t magic, kind, pid, code, scalars, bytes, scalars_wanted, bytes_wanted;
@@ -52,7 +55,6 @@ constexpr int32_t kAborted = static_cast<int32_t>(0xe00002eb);
 enum Interface : uint32_t {
     kOpenChannel = 0, kCloseChannel, kWrite, kRead, kSendImage, kReadRegister, kAbort, kStartChannel,
 };
-enum ControlClient : uint32_t { kOpenControl = 0, kCloseControl, kReadLogs };
 
 struct Client {
     std::string name;  // "Class:service"
@@ -125,7 +127,7 @@ class Server {
             if (h.kind == kOpen) {
                 c.name.assign(bytes.begin(), bytes.end());
                 answer(fd, kSuccess);
-            } else if (h.kind == kMethod) {
+            } else if (h.kind == kMethod || h.kind == kAsync) {
                 method(fd, c, h, scalars, bytes);
             } else {
                 return drop(fd);
@@ -159,8 +161,8 @@ class Server {
         if (c.name.rfind("AppleBasebandPCIInterface:", 0) != 0) {
             ALOGI("%s: method %u (%zu scalars, %zu bytes)", c.name.c_str(), h.code, scalars.size(),
                   bytes.size());
-            // Its log is read for as long as it is open: nothing ever comes.
-            if (c.name.rfind("AppleBasebandPCIControl:", 0) == 0 && h.code == kReadLogs) return;
+            // Nothing is ever said on these (the control service's log among them).
+            if (h.kind == kAsync) return;
             return answer(fd, kSuccess);
         }
         Channel& ch = channels_[channel];
@@ -187,6 +189,7 @@ class Server {
                 return answer(fd, kSuccess, h.scalars_wanted ? std::vector<uint64_t>{0, 0}
                                                              : std::vector<uint64_t>{});
             default:
+                if (h.kind == kAsync) return;  // time events and the like: none come
                 return answer(fd, kSuccess);
         }
     }
