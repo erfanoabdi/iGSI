@@ -983,10 +983,10 @@ index 00000000..7a314516
 +             Some(latest)
 diff --git a/gpu/patches/reims-vgpu/Android-a-shown-surface-has-two-buffers-drawn-into-t.patch b/gpu/patches/reims-vgpu/Android-a-shown-surface-has-two-buffers-drawn-into-t.patch
 new file mode 100644
-index 00000000..7441cc94
+index 00000000..5c147464
 --- /dev/null
 +++ b/gpu/patches/reims-vgpu/Android-a-shown-surface-has-two-buffers-drawn-into-t.patch
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,541 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: idroid-gsi <igsi@localhost>
 +Date: Fri, 25 Dec 2026 14:31:18 +0000
@@ -996,13 +996,13 @@ index 00000000..7441cc94
 +---
 + crates/reims-vgpu-c/include/reims_vgpu.h      |   9 +-
 + crates/reims-vgpu-c/src/window.rs             |   2 +-
-+ .../reims-vgpu-vulkan/src/rt_platform/blit.rs |  20 ++++
++ .../reims-vgpu-vulkan/src/rt_platform/blit.rs |  20 +++
 + .../src/rt_platform/command.rs                |  10 ++
 + .../src/rt_platform/compute.rs                |   4 +
 + .../src/rt_platform/descriptor.rs             |  15 +++
-+ .../src/rt_platform/scanout.rs                | 100 +++++++++++++++--
-+ .../src/rt_platform/texture.rs                | 104 +++++++++++++++++-
-+ 8 files changed, 247 insertions(+), 17 deletions(-)
++ .../src/rt_platform/scanout.rs                | 100 +++++++++++++--
++ .../src/rt_platform/texture.rs                | 118 ++++++++++++++++--
++ 8 files changed, 257 insertions(+), 21 deletions(-)
 +
 +diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
 +index f7f41592781e64ff9f503405b6641c87ac58f544..9e2c6c39b2790e3578a626448eea550ef4d16bd9 100644
@@ -1292,7 +1292,7 @@ index 00000000..7441cc94
 +         show: host.show,
 +         ctx: host.ctx,
 +diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
-+index 0efd3cfb1bf29dc69d91bbab47d8317f18692cc9..27fa87d95d0bdd72be87bb815f2d6d90378bd621 100644
++index 0efd3cfb1bf29dc69d91bbab47d8317f18692cc9..ae303085aa4af154823d30ba6150619f67787a8d 100644
 +--- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
 ++++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
 +@@ -287,6 +287,10 @@ const EMPTY: u64 = 4;
@@ -1360,7 +1360,18 @@ index 00000000..7441cc94
 +         let levels = match levels {
 +             None => 0..d.mipmap_level_count,
 +             Some(r) => match words(r) {
-+@@ -654,6 +688,8 @@ impl RtObj<RtTexture> {
++@@ -641,7 +675,9 @@ impl RtObj<RtTexture> {
++             channels,
++             index,
++         });
++-        let of = onto.as_ref().map_or_else(|| self.rt(), |onto| onto.rt());
+++        // Of its own image, its first buffer: a shown surface has this view of each further buffer
+++        // made of that buffer below, and rt() answers whichever is the surface now.
+++        let of = onto.as_ref().map_or_else(|| self.rt.get(), |onto| onto.rt());
++         let made = make_view(of, format, view_type, (levels, slices), channels, index);
++         if let Err(error) = &made {
++             super::unbuilt::refusal_detail(sel, error, Some(&asked));
++@@ -654,6 +690,8 @@ impl RtObj<RtTexture> {
 +         let view = self.device.made(sel, made, own, |texture| RtTexture {
 +             named: super::fault::Named::default(),
 +             rt: Current::new(texture),
@@ -1369,7 +1380,7 @@ index 00000000..7441cc94
 +             viewed,
 +             views: match &views {
 +                 Some(views) => OnceLock::from(Arc::clone(views)),
-+@@ -679,6 +715,22 @@ impl RtObj<RtTexture> {
++@@ -679,6 +717,22 @@ impl RtObj<RtTexture> {
 +             state.made.retain(|made| made.strong_count() > 0);
 +             state.made.push(view.downgrade());
 +         }
@@ -1392,7 +1403,7 @@ index 00000000..7441cc94
 +         view
 +     }
 + 
-+@@ -695,6 +747,11 @@ impl RtObj<RtTexture> {
++@@ -695,6 +749,11 @@ impl RtObj<RtTexture> {
 +         if self.viewed.is_some() || onto.views.get().is_none() {
 +             return None;
 +         }
@@ -1404,7 +1415,7 @@ index 00000000..7441cc94
 +         if crate::recorder::on() {
 +             refused_as(
 +                 RETARGET,
-+@@ -1022,6 +1079,8 @@ fn answered(
++@@ -1022,6 +1081,8 @@ fn answered(
 +     device.made(sel, made, own, |texture| RtTexture {
 +         named: super::fault::Named::default(),
 +         rt: Current::new(texture),
@@ -1413,7 +1424,7 @@ index 00000000..7441cc94
 +         viewed: None,
 +         views: OnceLock::new(),
 +         device: device.clone_ref(),
-+@@ -1089,6 +1148,8 @@ pub(super) fn drawable(
++@@ -1089,6 +1150,8 @@ pub(super) fn drawable(
 +     let drawable = RtObj::new(RtTexture {
 +         named: super::fault::Named::default(),
 +         rt: Current::new(texture),
@@ -1422,7 +1433,7 @@ index 00000000..7441cc94
 +         viewed: None,
 +         views: OnceLock::new(),
 +         device: device.clone_ref(),
-+@@ -1233,6 +1294,43 @@ fn scanout_texture(device: &RtObj<RtDevice>, desc: &TextureDesc) -> Option<RtObj
++@@ -1233,6 +1296,43 @@ fn scanout_texture(device: &RtObj<RtDevice>, desc: &TextureDesc) -> Option<RtObj
 +         return None;
 +     }
 +     let (width, height) = (u32::try_from(desc.width).ok()?, u32::try_from(desc.height).ok()?);
@@ -1466,7 +1477,7 @@ index 00000000..7441cc94
 +     let buffer_of = scanout::Scanout::new(width, height)?;
 +     let pitch = buffer_of.pitch;
 +     let Some(buffer) = super::buffer::over_scanout(device, &buffer_of, pitch * desc.height) else {
-+@@ -1249,10 +1347,8 @@ fn scanout_texture(device: &RtObj<RtDevice>, desc: &TextureDesc) -> Option<RtObj
++@@ -1249,10 +1349,8 @@ fn scanout_texture(device: &RtObj<RtDevice>, desc: &TextureDesc) -> Option<RtObj
 +         scanout::once!("no texture over a {width}x{height} buffer, pitch {pitch}: {shared:?}");
 +         return None;
 +     };
@@ -1479,6 +1490,44 @@ index 00000000..7441cc94
 + }
 + 
 + fn recorded_image(
++@@ -1811,7 +1909,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
++ 
++     /// rt's: its index and the translator's word of its format and swizzle.
++     fn gpu_resource_id(&self) -> u64 {
++-        crate::recorder::plain_resource_id(self, || self.rt().gpu_resource_id().to_bits())
+++        crate::recorder::plain_resource_id(self, || self.rt.get().gpu_resource_id().to_bits())
++     }
++ 
++     fn height(&self) -> u64 {
++@@ -2071,6 +2169,10 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
++             // Over a copy of host pages rt writes the copy: the chunks the texture lies over take
++             // their bases first (`super::copied`'s docs, "Written on the CPU through rt").
++             super::copied::before_cpu_write(self);
+++            #[cfg(target_os = "android")]
+++            if self.is_pooled() {
+++                super::scanout::once!("a shown surface is written by the CPU, which turns to no other buffer");
+++            }
++             if let Err(error) =
++                 self.rt()
++                     .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)
++@@ -2085,7 +2187,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
++ 
++     /// Its index (the module's docs): 0 for a texture no shader reaches.
++     fn resource_index(&self) -> u64 {
++-        u64::from(self.rt().gpu_resource_id().index)
+++        u64::from(self.rt.get().gpu_resource_id().index)
++     }
++ 
++     fn sample_count(&self) -> u64 {
++@@ -2098,7 +2200,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
++ 
++     /// Its index, as [`Texture::resource_index`].
++     fn unique_identifier(&self) -> u64 {
++-        u64::from(self.rt().gpu_resource_id().index)
+++        u64::from(self.rt.get().gpu_resource_id().index)
++     }
++ 
++     /// Metal's answer (the module's docs).
 diff --git a/gpu/patches/reims-vgpu/Android-a-surface-s-own-buffer-goes-to-the-host-s-di.patch b/gpu/patches/reims-vgpu/Android-a-surface-s-own-buffer-goes-to-the-host-s-di.patch
 new file mode 100644
 index 00000000..bdf5fe46
