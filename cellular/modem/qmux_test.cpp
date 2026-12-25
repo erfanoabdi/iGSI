@@ -371,7 +371,7 @@ static void mobileData() {
     assert(d.answer(1, request(kDsd, 0x24), phone, &r, &more));
     assert(find(r.tlvs, 0x10) == (Bytes{1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
     Phone none = phone;
-    none.slots[0].data = false;
+    none.slots[1].data = false;  // the data line, as iOS last had it
     told = d.changed(phone, none);
     assert(told.size() == 1 && told[0].message.id == 0x26 && find(told[0].message.tlvs, 0x10) == Bytes{0});
 }
