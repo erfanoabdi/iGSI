@@ -1,5 +1,6 @@
 // igsi-power: what system_server tells the power HAL, for a phone that runs iOS without it.
-// Only android.hardware.power (AIDL) is used; nothing here knows the vendor.
+// Only android.hardware.power is used (AIDL, else HIDL 1.0-1.3 through AOSP's libpowermanager);
+// nothing here knows the vendor.
 //
 //   igsi-power [--boost] [--hint] [--load-up] [--mode N]... [--proc NAME]... [--active SECONDS]
 //
@@ -9,6 +10,8 @@
 //   --hint     an ADPF session for gpuhost's and iOS's UI threads, reporting late frames
 //   --load-up  the session's CPU_LOAD_UP and GPU_LOAD_UP hints (needs --hint)
 //   --mode N   holds the Mode numbered N (Mode.aidl)
+// A HIDL HAL takes INTERACTIVE, INTERACTION and a few modes (LAUNCH, SUSTAINED_PERFORMANCE,
+// EXPENSIVE_RENDERING...); what it has no hint for is not sent, and it has no sessions.
 // --active SECONDS counts as touched for that long and then exits: for measurements.
 #include <aidl/android/hardware/power/IPower.h>
 #include <android/binder_manager.h>
@@ -16,6 +19,8 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <powermanager/PowerHalController.h>
+#include <powermanager/PowerHalLoader.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -46,6 +51,35 @@ static int64_t now_ns() {
 static void check(const char* what, const ndk::ScopedAStatus& s) {
     if (!s.isOk()) fprintf(stderr, "%s: %s\n", what, s.getDescription().c_str());
 }
+
+// The phone's power HAL.
+struct Power {
+    std::shared_ptr<IPower> aidl;
+    std::unique_ptr<android::power::PowerHalController> hidl;
+
+    // False if the vendor has none: a service that is not declared would be waited for forever.
+    bool open() {
+        const std::string name = std::string(IPower::descriptor) + "/default";
+        if (AServiceManager_isDeclared(name.c_str())) {
+            aidl = IPower::fromBinder(
+                    ndk::SpAIBinder(AServiceManager_waitForService(name.c_str())));
+            return aidl != nullptr;
+        }
+        if (android::power::PowerHalLoader::loadHidlV1_0() == nullptr) return false;
+        hidl = std::make_unique<android::power::PowerHalController>();
+        return true;
+    }
+
+    void setMode(const char* what, Mode mode, bool on) {
+        if (aidl) check(what, aidl->setMode(mode, on));
+        else hidl->setMode(mode, on);  // logs its failures, and finds a HAL that died again
+    }
+
+    void setBoost(const char* what, Boost boost, int ms) {
+        if (aidl) check(what, aidl->setBoost(boost, ms));
+        else hidl->setBoost(boost, ms);
+    }
+};
 
 // The touchscreens: input devices that report multitouch positions.
 static std::vector<pollfd> touchscreens() {
@@ -122,10 +156,13 @@ int main(int argc, char** argv) {
         else return fprintf(stderr, "unknown option %s\n", argv[i]), 2;
     }
 
-    std::shared_ptr<IPower> power = IPower::fromBinder(ndk::SpAIBinder(
-            AServiceManager_waitForService((std::string(IPower::descriptor) + "/default").c_str())));
-    if (!power) return fprintf(stderr, "no power HAL\n"), 1;
-    check("INTERACTIVE", power->setMode(Mode::INTERACTIVE, true));
+    Power power;
+    if (!power.open()) {
+        fprintf(stderr, "no power HAL\n");
+        if (forced) return 1;
+        for (;;) pause();  // not to be started again and again
+    }
+    power.setMode("INTERACTIVE", Mode::INTERACTIVE, true);
 
     signal(SIGINT, [](int) { gStop = 1; });
     signal(SIGTERM, [](int) { gStop = 1; });
@@ -134,7 +171,7 @@ int main(int argc, char** argv) {
     // Ask for half the fastest rate the HAL wants to hear about, and report missing it
     // twice over: the way to say "go faster" that every HAL with sessions understands.
     int64_t rate = 0;
-    const bool sessions = hint && power->getHintSessionPreferredRate(&rate).isOk();
+    const bool sessions = hint && power.aidl && power.aidl->getHintSessionPreferredRate(&rate).isOk();
     const int64_t target = 8000000;
 
     std::vector<pollfd> touch = touchscreens();
@@ -152,7 +189,7 @@ int main(int argc, char** argv) {
         const bool was = active;
         active = forced || (touched && now_ns() - touched < 1000000000LL);
         if (active != was) {
-            for (Mode m : modes) check("mode", power->setMode(m, active));
+            for (Mode m : modes) power.setMode("mode", m, active);
         }
         if (active && !was && sessions) {
             int32_t tgid = 0, uid = 0;
@@ -163,7 +200,7 @@ int main(int argc, char** argv) {
                                           tids.begin() + std::min(i + 31, tids.size()));
                 std::shared_ptr<IPowerHintSession> session;
                 check("createHintSession",
-                      power->createHintSession(tgid, uid, part, target, &session));
+                      power.aidl->createHintSession(tgid, uid, part, target, &session));
                 if (!session) break;
                 if (loadUp) {
                     check("CPU_LOAD_UP", session->sendHint(SessionHint::CPU_LOAD_UP));
@@ -174,9 +211,8 @@ int main(int argc, char** argv) {
             fprintf(stderr, "%zu hint sessions of %zu threads\n", running.size(), tids.size());
         }
         if (active && boost) {
-            check("INTERACTION", power->setBoost(Boost::INTERACTION, 200));
-            check("DISPLAY_UPDATE_IMMINENT",
-                  power->setBoost(Boost::DISPLAY_UPDATE_IMMINENT, 0));
+            power.setBoost("INTERACTION", Boost::INTERACTION, 200);
+            power.setBoost("DISPLAY_UPDATE_IMMINENT", Boost::DISPLAY_UPDATE_IMMINENT, 0);
         }
         for (auto& session : active ? running : std::vector<std::shared_ptr<IPowerHintSession>>{}) {
             WorkDuration d;
@@ -191,7 +227,7 @@ int main(int argc, char** argv) {
         }
     }
     for (auto& session : running) session->close();
-    for (Mode m : modes) power->setMode(m, false);
+    for (Mode m : modes) power.setMode("mode", m, false);
     fprintf(stderr, "preferred rate %lld ns, %d reports, %d failed\n",
             static_cast<long long>(rate), reports, failed);
     return 0;
