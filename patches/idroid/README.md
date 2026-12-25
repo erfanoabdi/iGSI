@@ -3,7 +3,7 @@
 iDroid is GPL-3.0; these are changes to it, under the same license. They apply to
 [b0020f9](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3)
 with `git apply`, one patch per feature, in the order of [`series`](series). The binaries in
-`prebuilt/` have them (2026-12-25), except passcode.patch and gpu-compute-pipelines.patch.
+`prebuilt/` have all of them (2026-12-25).
 
 ## Building
 
