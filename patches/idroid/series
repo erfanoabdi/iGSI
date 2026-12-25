@@ -9,3 +9,4 @@ video-decoder-open.patch
 multiuser-config.patch
 video-surfaces.patch
 modem.patch
+ambient-job.patch

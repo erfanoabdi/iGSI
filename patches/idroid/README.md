@@ -155,3 +155,9 @@ socket (`cellular/modem/`). `kernel/modem.h` has the protocol.
 
 Stage 1: Settings shows the modem's firmware and IMEIs (checked 2026-12-25 on the test phone).
 Calls, SMS and data are not implemented. `ikernel` and `fwprep` belong together here.
+
+## ambient-job.patch: igsi-ambient's job without /var/jb
+
+`fwprep` registers `/usr/libexec/igsi-ambient` (StandBy and the Always-On display, `ambient/`)
+with iDroid's own daemons wherever the program is. As a package's job it needed
+`/var/jb/Library/LaunchDaemons` in iOS, which apps take for a jailbreak.

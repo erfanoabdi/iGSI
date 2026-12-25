@@ -5,23 +5,11 @@
 root=$2/root
 case $1 in
 job)
-    # iOS's side (guest/igsi-ambient.m) and its job, which `fwprep job -packages` registers.
+    # iOS's side (guest/igsi-ambient.m). `fwprep job` registers its job where the program is
+    # (patches/idroid/ambient-job.patch).
     daemon=$root/usr/libexec/igsi-ambient
-    job=$root/private/var/jb/Library/LaunchDaemons/dev.igsi.ambient.plist
     rm -f $root/private/var/idroid/always-on  # the last boot's
     cp /system_ext/etc/igsi/igsi-ambient $daemon && chmod 755 $daemon || exit 1
-    mkdir -p ${job%/*}
-    {
-        echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
-        echo '<key>Label</key><string>dev.igsi.ambient</string>'
-        echo '<key>UserName</key><string>root</string>'
-        echo '<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>'
-        echo '<key>ProcessType</key><string>Background</string>'
-        echo '<key>ProgramArguments</key><array><string>/usr/libexec/igsi-ambient</string>'
-        echo '<string>standby</string>'
-        echo '<string>always-on</string>'
-        echo '</array></dict></plist>'
-    } >$job
     ;;
 gestalt)
     on="always-on action-button"

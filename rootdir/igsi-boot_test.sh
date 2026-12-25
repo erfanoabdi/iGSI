@@ -105,7 +105,7 @@ for unknown in "" nonsense; do
     has '^ikernel --root /data/igsi/root ' iOS
     has '--phone-display 1170x2598@3 ' iOS
     has 'CA_VIBRANT_CLAMP_LIMIT=1' iOS
-    has '^fwprep job -root /data/igsi/root -island-fill no -lockscreen yes -packages' iOS
+    has '^fwprep job -root /data/igsi/root -island-fill no -lockscreen yes$' iOS
     hasnt '--panel [0-9]\|--keyboard\|--gpu-not\|--bluetooth-hci' iOS
 done
 [ "$(sums "$t/data")" = "$before" ] || fail "iOS: its data changed"
@@ -175,11 +175,17 @@ run "" >/dev/null
 [ ! -e "$keys/keychain-2.db.lost.lost" ] || fail "iOS: a lost keychain is moved again"
 mv "$t/aks.key" "$t/data/aks.key"
 [ ! -L "$t/data/volume.sock" ] || fail "iOS: another system's volume.sock is left"
-job=$t/data/root/private/var/jb/Library/LaunchDaemons/dev.igsi.ambient.plist
+# Nothing in /var/jb: what an earlier image made there goes, anything else stays.
+jb=$t/data/root/private/var/jb
+mkdir -p "$jb/Library/LaunchDaemons"
+: >"$jb/Library/LaunchDaemons/dev.igsi.ambient.plist"
 run "" >/dev/null
 has "^igsi-gestalt /data/igsi/root/.*MobileGestalt.plist /data/igsi/gestalt.igsi always-on action-button$" "gestalt"
 has "^igsi-usdz 4$" "the Action Button page's model"
-got=$(sed -n '/ProgramArguments/,$s/.*<string>\([a-z-]*\)<.string>$/\1/p' "$job" 2>/dev/null | tr '\n' ,)
-[ "$got" = "standby,always-on," ] || fail "igsi-ambient: '$got'"
+[ -x "$t/data/root/usr/libexec/igsi-ambient" ] || fail "no igsi-ambient"
+[ ! -e "$jb" ] || fail "iOS: /var/jb is there"
+mkdir -p "$jb/usr"
+run "" >/dev/null
+[ -d "$jb/usr" ] || fail "iOS: someone else's /var/jb is gone"
 [ $failed = 0 ] && echo PASS
 exit $failed
