@@ -124,8 +124,8 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 
 ## Source of iDroid's binaries
 
-`ikernel`, `fwprep`, `gpuhost`, `libreims_vgpu` and `libreims_vgpu_compile` in `prebuilt/`, and `idroid-location` in
-`guest.tar`, are built with the changes in [`patches/idroid/`](patches/idroid/README.md), which says how. The other
+`ikernel`, `fwprep`, `gpuhost`, `libreims_vgpu`, `libreims_vgpu_compile` and the camera provider
+`ISP.mediacapture` in `prebuilt/`, and `idroid-location` in `guest.tar`, are built with the changes in [`patches/idroid/`](patches/idroid/README.md), which says how. The other
 iDroid binaries there and in `cellular/prebuilt/` are unmodified, built by the iDroid project. All are from
 [this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
 [`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact

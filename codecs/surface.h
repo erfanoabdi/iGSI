@@ -37,36 +37,9 @@ class Surfaces {
         uint8_t mode = 0;
         int fds[2] = {-1, -1};
         int count = receive(socket, &mode, fds);
-        Result result = Result::Failed;
-        if (count == 0 && mode == 0) {
-            result = Result::Socket;
-        } else if (count == 0 && mode == 2) {
-            result = Result::Discarded;
-        } else if (count == 2 && (mode == 1 || mode == 3)) {
-            int32_t start, uv, stride = static_cast<int32_t>(row);
-            uint8_t claim = 0;
-            struct stat fence;
-            if (readInt(socket, &start) && readInt(socket, &uv) &&
-                (mode == 1 || readInt(socket, &stride)) && stride >= 0 && size_t(stride) >= row &&
-                size_t(stride) - row <= 4096 && !fstat(fds[0], &fence) && S_ISFIFO(fence.st_mode) &&
-                check(fds[1], start, uv, size_t(stride) * height) &&
-                // The guest takes this byte back if it gives up. Claimed, the read end is held
-                // until the last write: the guest waits for that before it reuses the surface.
-                read(fds[0], &claim, 1) == 1 && claim == 1) {
-                pack(map_ + start, map_ + start + uv, size_t(stride));
-                result = Result::Written;
-            } else {
-                LOGW("video surface refused or cancelled");
-            }
-        } else {
-            LOGW("unexpected surface message %d with %d descriptors", mode, count);
-        }
-        for (int fd : fds)
-            if (fd >= 0) close(fd);
-        return result;
+        return answer(socket, mode, count, fds, row, height, pack);
     }
 
-  private:
     // The mode byte and the descriptors with it; how many came, or -1.
     static int receive(int socket, uint8_t* mode, int (&fds)[2]) {
         iovec io{mode, 1};
@@ -98,6 +71,42 @@ class Surfaces {
         return message.msg_flags & MSG_CTRUNC ? -1 : count;
     }
 
+    // The rest of a message `receive` started: deliver()'s second half. Closes the descriptors.
+    template <typename Pack>
+    Result answer(int socket, uint8_t mode, int count, int (&fds)[2], size_t row, size_t height,
+                  Pack pack) {
+        Result result = Result::Failed;
+        if (count == 0 && mode == 0) {
+            result = Result::Socket;
+        } else if (count == 0 && mode == 2) {
+            result = Result::Discarded;
+        } else if (count == 2 && (mode == 1 || mode == 3)) {
+            int32_t start, uv, stride = static_cast<int32_t>(row);
+            uint8_t claim = 0;
+            struct stat fence;
+            if (readInt(socket, &start) && readInt(socket, &uv) &&
+                (mode == 1 || readInt(socket, &stride)) && stride >= 0 && size_t(stride) >= row &&
+                size_t(stride) - row <= 4096 && !fstat(fds[0], &fence) && S_ISFIFO(fence.st_mode) &&
+                check(fds[1], start, uv, size_t(stride) * height) &&
+                // The guest takes this byte back if it gives up. Claimed, the read end is held
+                // until the last write: the guest waits for that before it reuses the surface.
+                read(fds[0], &claim, 1) == 1 && claim == 1) {
+                pack(map_ + start, map_ + start + uv, size_t(stride));
+                result = Result::Written;
+            } else {
+                LOGW("video surface refused or cancelled");
+            }
+        } else {
+            LOGW("unexpected surface message %d with %d descriptors", mode, count);
+        }
+        for (int& fd : fds) {
+            if (fd >= 0) close(fd);
+            fd = -1;
+        }
+        return result;
+    }
+
+  private:
     // The range lies in the surfaces' RAM, a memfd of our own user's; mapped for the session.
     bool check(int fd, int32_t start, int32_t uv, size_t luma) {
         struct stat st;

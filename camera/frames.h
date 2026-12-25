@@ -5,6 +5,7 @@
 #pragma once
 
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -66,6 +67,43 @@ inline void to_nv12(uint8_t* dst, int w, int h, int rotation,
     copy_plane(y, y_row, y_pixel, w, h, dst, 1, rotation);
     copy_plane(u, u_row, u_pixel, w / 2, h / 2, dst + w * h, 2, rotation);
     copy_plane(v, v_row, v_pixel, w / 2, h / 2, dst + w * h + 1, 2, rotation);
+}
+
+// The centre of a source of width x height that has the aspect of dw x dh, at even numbers. The
+// guest's provider cuts the same out of a frame it scales itself, and meters by it.
+struct Crop { int left, top, width, height; };
+
+inline Crop center_crop(int width, int height, int dw, int dh) {
+    int cw = width, ch = height;
+    if (static_cast<int64_t>(width) * dh > static_cast<int64_t>(height) * dw) {
+        cw = static_cast<int>(static_cast<int64_t>(height) * dw / dh) & ~1;
+    } else if (static_cast<int64_t>(width) * dh < static_cast<int64_t>(height) * dw) {
+        ch = static_cast<int>(static_cast<int64_t>(width) * dh / dw) & ~1;
+    }
+    return {((width - cw) / 2) & ~1, ((height - ch) / 2) & ~1, cw, ch};
+}
+
+// copy_plane's rotation, of only the rectangle left, top, cw x ch of the rotated picture, into
+// rows of dst_row bytes.
+inline void copy_rect(const uint8_t* src, int src_row, int src_pixel, int w, int h, int rotation,
+                      int left, int top, int cw, int ch, uint8_t* dst, int dst_row, int step) {
+    int x = left, y = top;                  // the source of the rectangle's first sample
+    ptrdiff_t dx = src_pixel, dy = src_row;  // from there, per sample and per row of the output
+    switch (rotation) {
+        case 90:  x = top; y = h - 1 - left; dx = -src_row; dy = src_pixel; break;
+        case 180: x = w - 1 - left; y = h - 1 - top; dx = -src_pixel; dy = -src_row; break;
+        case 270: x = w - 1 - top; y = left; dx = src_row; dy = -src_pixel; break;
+    }
+    const uint8_t* first = src + static_cast<ptrdiff_t>(y) * src_row + x * src_pixel;
+    for (int row = 0; row < ch; row++) {
+        const uint8_t* in = first + row * dy;
+        uint8_t* out = dst + static_cast<ptrdiff_t>(row) * dst_row;
+        if (dx == 1 && step == 1) {
+            memcpy(out, in, cw);
+            continue;
+        }
+        for (int i = 0; i < cw; i++, in += dx, out += step) *out = *in;
+    }
 }
 
 // A tap (command byte 128 | u << 3 | v) in the guest's crop of the delivered picture, as a

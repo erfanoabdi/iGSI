@@ -1,0 +1,385 @@
+From: idroid-gsi
+Subject: [PATCH] Camera: frames written straight into the pool buffers' surfaces
+
+The guest's provider opens a second connection, /dev/idroid-camera-surfaces, on
+which it names each buffer's IOSurface to ikernel as the video decoder does, and
+igsi-camera (camera/surfaces.h) writes the picture into the surface RAM.
+
+diff --git a/guest/camera/provider.m b/guest/camera/provider.m
+index fa11a1a8..ca44ff7b 100644
+--- a/guest/camera/provider.m
++++ b/guest/camera/provider.m
+@@ -3,6 +3,7 @@
+ // observed at the provider boundary on the iPhone14,7 guest.
+ #include <Accelerate/Accelerate.h>
+ #include <CoreFoundation/CoreFoundation.h>
++#include <IOSurface/IOSurfaceRef.h>
+ #include <CoreMedia/CMFormatDescription.h>
+ #include <CoreMedia/CMSync.h>
+ #include <CoreVideo/CoreVideo.h>
+@@ -13,6 +14,7 @@
+ #include <poll.h>
+ #include <pthread.h>
+ #include <stdio.h>
++#include <sys/ioctl.h>
+ #include <sys/socket.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -65,6 +67,7 @@ struct StreamState {
+   CFStringRef port;
+   CFStringRef unique;
+   int control; /* fd + 1 while active, zero-initialized by Core Media */
++  int surfaces; /* the surface connection's fd + 1 while the pump has one */
+   uint8_t bias, point, focusPoint, exposurePoint;
+   uint16_t cropWidth, cropHeight;
+   int torchFd; /* /dev/idroid-torch fd + 1 while active */
+@@ -523,6 +526,8 @@ static int stop_stream(CFTypeRef stream) {
+   state->torchGen++;
+   int fd = state->control ? state->control - 1 : -1;
+   state->control = 0;
++  // The pump may wait for an answer on it, in ioctl. The pump closes it.
++  if (state->surfaces) shutdown(state->surfaces - 1, SHUT_RDWR);
+   // Close the torch descriptor without sending an explicit OFF so ikernel emits
+   // ownership-aware RELEASE (preserving a flashlight turned back on from Android).
+   int tfd = state->torchFd ? state->torchFd - 1 : -1;
+@@ -546,14 +551,23 @@ static int stop_stream(CFTypeRef stream) {
+   pthread_mutex_unlock(&state->lock);
+   return 0;
+ }
++// The centre of a width x height frame that has the destination's aspect. The host cuts the
++// same out of a frame it writes into a surface itself (igsi-camera).
++static void center_crop(size_t width, size_t height, size_t dstWidth, size_t dstHeight,
++                        size_t *cropW, size_t *cropH) {
++  *cropW = width;
++  *cropH = height;
++  if (width * dstHeight > height * dstWidth)
++    *cropW = (height * dstWidth / dstHeight) & ~(size_t)1;
++  else if (width * dstHeight < height * dstWidth)
++    *cropH = (width * dstHeight / dstWidth) & ~(size_t)1;
++}
++
+ static bool scale_nv12(vImage_Buffer planes[2], uint8_t *bytes, size_t width, size_t height,
+                        uint16_t *cropW, uint16_t *cropH) {
+   const size_t dstWidth = planes[0].width, dstHeight = planes[0].height;
+-  size_t cropWidth = width, cropHeight = height;
+-  if (width * dstHeight > height * dstWidth)
+-    cropWidth = (height * dstWidth / dstHeight) & ~(size_t)1;
+-  else if (width * dstHeight < height * dstWidth)
+-    cropHeight = (width * dstHeight / dstWidth) & ~(size_t)1;
++  size_t cropWidth, cropHeight;
++  center_crop(width, height, dstWidth, dstHeight, &cropWidth, &cropHeight);
+   // NV12 shares one CbCr pair among four luma samples. Use the same even origin for both planes.
+   const size_t left = ((width - cropWidth) / 2) & ~(size_t)1;
+   const size_t top = ((height - cropHeight) / 2) & ~(size_t)1;
+@@ -643,6 +657,91 @@ static bool fill_bgra(CVPixelBufferRef pixel, uint8_t *bytes, size_t width, size
+   return ok;
+ }
+ 
++// ikernel's avc::VideoSurface (kernel/avc.h): the planes of a locked IOSurface, into which the
++// host then writes a picture itself, without the pixels going through the socket.
++struct SurfaceRange {
++  uint64_t y, uv;
++  uint32_t id, luma, stride, reserved;
++};
++#define SURFACE_IOCTL 0x80205601u
++#define SURFACE_MAX_OUTPUTS 8
++
++static bool send_all(int fd, const void *bytes, size_t length) {
++  const uint8_t *p = bytes;
++  while (length) {
++    ssize_t n = send(fd, p, length, 0);
++    if (n < 0 && errno == EINTR) continue;
++    if (n <= 0) return false;
++    p += n;
++    length -= n;
++  }
++  return true;
++}
++
++// The second connection, on which the host is told of surfaces. -1 with an ikernel or a host
++// that knows none: the frames then come through the stream.
++static int open_surfaces(void) {
++  int fd = open("/dev/idroid-camera-surfaces", O_RDWR | O_CLOEXEC);
++  if (fd < 0) return -1;
++  int one = 1;
++  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
++  uint8_t hello = 0;
++  if (!read_all(fd, &hello, 1) || hello != 1) {
++    close(fd);
++    return -1;
++  }
++  return fd;
++}
++
++// 1: the picture is in the buffer. 0: it is not, so it comes as bytes. -1: the connection is
++// over.
++static int fill_surface(int fd, CVPixelBufferRef pixel, size_t width, size_t height,
++                        uint16_t *cropW, uint16_t *cropH) {
++  IOSurfaceRef surface = CVPixelBufferGetIOSurface(pixel);
++  size_t w = CVPixelBufferGetWidth(pixel), h = CVPixelBufferGetHeight(pixel);
++  if (!surface || CVPixelBufferGetPlaneCount(pixel) != 2 ||
++      !supported_size((struct FrameSize){w, h}) || w > UINT16_MAX || h > UINT16_MAX)
++    return 0;
++  if (CVPixelBufferLockBaseAddress(pixel, 0)) return 0;
++  uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(pixel, 0);
++  uint8_t *uv = CVPixelBufferGetBaseAddressOfPlane(pixel, 1);
++  size_t stride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
++  int result = 0;
++  if (y && uv && stride >= w && stride - w <= 4096 &&
++      CVPixelBufferGetBytesPerRowOfPlane(pixel, 1) == stride &&
++      CVPixelBufferGetHeightOfPlane(pixel, 0) >= h &&
++      CVPixelBufferGetHeightOfPlane(pixel, 1) >= h / 2) {
++    const uint8_t size[] = {4, w >> 8, w & 255, h >> 8, h & 255};
++    struct SurfaceRange range = {(uint64_t)y, (uint64_t)uv, IOSurfaceGetID(surface),
++                                 (uint32_t)(stride * h), stride == w ? 0 : (uint32_t)stride, 0};
++    if (!send_all(fd, size, sizeof(size))) {
++      result = -1;
++    } else {
++      int got = ioctl(fd, SURFACE_IOCTL, &range);
++      // EIO: nothing could be sent. Refused otherwise (no surface RAM): the bytes will do.
++      result = got == 0 ? 1 : got < 0 && errno == EIO ? -1 : 0;
++    }
++  }
++  CVPixelBufferUnlockBaseAddress(pixel, 0);
++  if (result == 1) {
++    size_t cw, ch;
++    center_crop(width, height, w, h, &cw, &ch);
++    *cropW = cw;
++    *cropH = ch;
++  }
++  return result;
++}
++
++static void close_surfaces(struct StreamState *state, int *surfaces) {
++  if (*surfaces < 0) return;
++  pthread_mutex_lock(&state->lock);
++  if (state->surfaces == *surfaces + 1) state->surfaces = 0;
++  pthread_mutex_unlock(&state->lock);
++  shutdown(*surfaces, SHUT_RDWR);
++  close(*surfaces);
++  *surfaces = -1;
++}
++
+ // Fig supplies a handler and pool per enabled output. A video-data consumer
+ // can have a different pool from the preview. Only StillImage takes tag 1.
+ // Called with the stream lock held. The pump owns the snapshot during callbacks.
+@@ -682,7 +781,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
+   struct NV12Scratch scratch = {0};
+   struct StreamState *state = CMBaseObjectGetDerivedStorage(stream);
+   uint8_t *buf = NULL;
+-  int count = 0;
++  int count = 0, surfaces = -1, surfaceFrames = 0, byteFrames = 0;
+   bool active;
+   pthread_mutex_lock(&state->lock);
+   state->pumpThread = pthread_self();
+@@ -705,11 +804,22 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
+     // Allow up to 400 ms more at 30 fps, including the first replies after setup.
+     NSDictionary *startupLimits = @{(id)kCVPixelBufferPoolAllocationThresholdKey : @18};
+     int drainFrames = 0;
++    // The host has the stream now that it has said its sizes.
++    if (buf) surfaces = open_surfaces();
++    if (surfaces >= 0) {
++      pthread_mutex_lock(&state->lock);
++      if (state->session == session && state->control) state->surfaces = surfaces + 1;
++      pthread_mutex_unlock(&state->lock);
++    }
+     while (buf && active) {
+       uint8_t tag = 0;
+-      if (!read_all(fd, &tag, 1) || tag > 1) break;
++      if (!read_all(fd, &tag, 1) || tag > 3) break;
++      // Tags 2 and 3 offer a frame for surfaces: only its time follows.
++      const bool offered = tag > 1;
++      tag &= 1;
+       int frameWidth = sizes[tag].width, frameHeight = sizes[tag].height;
+-      if (!read_all(fd, buf, 8 + (size_t)frameWidth * frameHeight * 3 / 2)) break;
++      size_t length = (size_t)frameWidth * frameHeight * 3 / 2;
++      if (!read_all(fd, buf, offered ? 8 : 8 + length)) break;
+       @autoreleasepool {
+         NSArray *previous = nil;
+         pthread_mutex_lock(&state->lock);
+@@ -739,54 +849,93 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
+             limits = startupLimits;
+           }
+         }
++        // A buffer for each output, filled from a surface offer before any handler runs:
++        // the host holds the camera's picture, and a handler can stop the stream.
++        struct {
++          NSDictionary *output;
++          CVPixelBufferRef pixel;
++          uint16_t cropW, cropH;
++          bool filled;
++        } taken[SURFACE_MAX_OUTPUTS];
++        int buffers = 0;
++        bool needBytes = false;
+         for (NSDictionary *output in outputs) {
+           BOOL still = [output[@"StillImage"] boolValue];
+-          if (still != (tag == 1))
++          if (still != (tag == 1) || buffers == SURFACE_MAX_OUTPUTS)
+             continue;
+           CVPixelBufferPoolRef pool = (CVPixelBufferPoolRef)output[@"BufferPool"];
+-          FrameHandler emit = output[@"PixelBufferHandler"];
+           CVPixelBufferRef pixel = NULL;
+           if (CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+                   NULL, pool, still ? NULL : (CFDictionaryRef)limits, &pixel))
+             continue;  // a busy pool must not starve the other consumers
++          taken[buffers].output = output;
++          taken[buffers].pixel = pixel;
++          taken[buffers].cropW = frameWidth;
++          taken[buffers].cropH = frameHeight;
++          taken[buffers].filled = false;
+           OSType format = CVPixelBufferGetPixelFormatType(pixel);
+-          uint16_t cropW = frameWidth, cropH = frameHeight;
+-          bool nv12 = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+-                      format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+-          bool filled = nv12 ? fill_nv12(pixel, buf + 8, frameWidth, frameHeight, &cropW, &cropH)
+-                             : !still && format == kCVPixelFormatType_32BGRA &&
+-                                   fill_bgra(pixel, buf + 8, frameWidth, frameHeight, &scratch, &cropW, &cropH);
+-          if (!filled) {
+-            CVPixelBufferRelease(pixel);
+-            continue;
++          if (offered && surfaces >= 0 &&
++              (format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
++               format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)) {
++            int result = fill_surface(surfaces, pixel, frameWidth, frameHeight,
++                                      &taken[buffers].cropW, &taken[buffers].cropH);
++            if (result < 0) close_surfaces(state, &surfaces);
++            taken[buffers].filled = result == 1;
+           }
+-          if ([output[@"Preview"] boolValue]) {
+-            pthread_mutex_lock(&state->lock);
+-            if (state->session == session) preview_crop(state, cropW, cropH);
+-            pthread_mutex_unlock(&state->lock);
++          needBytes |= !taken[buffers].filled;
++          ++buffers;
++        }
++        bool bytes = !offered;
++        if (offered) {
++          if (surfaces >= 0) {
++            const uint8_t end = needBytes ? 0 : 2;
++            if (!send_all(surfaces, &end, 1)) close_surfaces(state, &surfaces);
+           }
+-          if (nv12)
+-            CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey,
+-                                  kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+-                                  kCVAttachmentMode_ShouldPropagate);
+-          CVBufferSetAttachment(pixel, CFSTR("MetadataDictionary"),
+-                                (CFTypeRef) @{@"PortType" : (NSString *)port},
+-                                kCVAttachmentMode_ShouldPropagate);
+-          emit(pixel, pts);
+-          if (output == outputs.firstObject)
+-            count++;
+-          CVPixelBufferRelease(pixel);
++          // The verdict comes on the stream, whatever became of the surface connection.
++          uint8_t verdict = 0;
++          if (!read_all(fd, &verdict, 1) || (verdict && !read_all(fd, buf + 8, length))) {
++            for (int i = 0; i < buffers; ++i) CVPixelBufferRelease(taken[i].pixel);
++            break;
++          }
++          bytes = verdict != 0;
++        }
++        bytes ? ++byteFrames : ++surfaceFrames;
++        for (int i = 0; i < buffers; ++i) {
++          NSDictionary *output = taken[i].output;
++          CVPixelBufferRef pixel = taken[i].pixel;
++          FrameHandler emit = output[@"PixelBufferHandler"];
++          OSType format = CVPixelBufferGetPixelFormatType(pixel);
++          uint16_t cropW = taken[i].cropW, cropH = taken[i].cropH;
++          bool nv12 = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
++                      format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
++          bool filled = taken[i].filled;
++          if (!filled && bytes)
++            filled = nv12 ? fill_nv12(pixel, buf + 8, frameWidth, frameHeight, &cropW, &cropH)
++                          : tag != 1 && format == kCVPixelFormatType_32BGRA &&
++                                fill_bgra(pixel, buf + 8, frameWidth, frameHeight, &scratch, &cropW, &cropH);
+           // A handler can stop its own stream without waiting for the pump.
+-          if (output != outputs.lastObject) {
+-            pthread_mutex_lock(&state->lock);
+-            active = state->session == session && state->control != 0;
+-            pthread_mutex_unlock(&state->lock);
+-            if (!active) break;
++          pthread_mutex_lock(&state->lock);
++          active = state->session == session && state->control != 0;
++          if (active && filled && [output[@"Preview"] boolValue]) preview_crop(state, cropW, cropH);
++          pthread_mutex_unlock(&state->lock);
++          if (active && filled) {
++            if (nv12)
++              CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey,
++                                    kCVImageBufferYCbCrMatrix_ITU_R_601_4,
++                                    kCVAttachmentMode_ShouldPropagate);
++            CVBufferSetAttachment(pixel, CFSTR("MetadataDictionary"),
++                                  (CFTypeRef) @{@"PortType" : (NSString *)port},
++                                  kCVAttachmentMode_ShouldPropagate);
++            emit(pixel, pts);
++            if (output == outputs.firstObject)
++              count++;
+           }
++          CVPixelBufferRelease(pixel);
+         }
+       }
+     }
+   }
++  close_surfaces(state, &surfaces);
+   [outputs release];
+   free(scratch.bytes);
+   free(buf);
+@@ -805,7 +954,8 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
+   pthread_cond_broadcast(&state->done);
+   pthread_mutex_unlock(&state->lock);
+   if (staleControl >= 0) close(staleControl);
+-  fprintf(stderr, "camera-provider stopped after %d frames\n", count);
++  fprintf(stderr, "camera-provider stopped after %d frames (%d from surfaces only, %d with bytes)\n",
++          count, surfaceFrames, byteFrames);
+   CFRelease(stream);
+ }
+ static int start_stream(CFTypeRef stream) {
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+index a86dd313..836f9e7c 100644
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -251,10 +251,11 @@ bool folder_provider() {
+   return match;
+ }
+ 
+-// A decoder can fill a locked IOSurface in place. Only send the device
+-// RAM to the app's authenticated video socket, never an arbitrary fd.
++// A decoder or the camera can fill a locked IOSurface in place. Only send the
++// device RAM to their authenticated sockets, never an arbitrary fd.
+ Sys send_video_surface(int fd, uint64_t arg) {
+-  if (!(avc::requested & avc::kVideo) || !arg) return Sys::fail(d::EINVAL_);
++  const bool camera = !strcmp(g_exe_path, "/usr/libexec/cameracaptured");
++  if ((!camera && !(avc::requested & avc::kVideo)) || !arg) return Sys::fail(d::EINVAL_);
+   sockaddr_un peer{};
+   socklen_t len = sizeof(peer);
+   ucred owner{};
+@@ -264,7 +265,8 @@ Sys send_video_surface(int fd, uint64_t arg) {
+   if (getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &len) || peer.sun_family != AF_UNIX ||
+       peer.sun_path[0] != '/' || !memchr(peer.sun_path, 0, sizeof(peer.sun_path)) ||
+       getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &owner, &size) || owner.uid != getuid() ||
+-      (static_cast<unsigned>(snprintf(expected, sizeof(expected), "%s/../avc.sock", path::root())) >= sizeof(expected)) ||
++      (static_cast<unsigned>(snprintf(expected, sizeof(expected), "%s/../%s", path::root(),
++                                      camera ? "camera.sock" : "avc.sock")) >= sizeof(expected)) ||
+       lstat(expected, &a) || !S_ISSOCK(a.st_mode) || lstat(peer.sun_path, &b) ||
+       a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+     return Sys::fail(d::EACCES_);
+@@ -1002,6 +1004,7 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
+     return open_bridge(lflags, "camera.sock", 8);
+   }
+   if (!strcmp(host_path, "/dev/idroid-camera-encoder")) return open_camera(lflags, 8);
++  if (!strcmp(host_path, "/dev/idroid-camera-surfaces")) return open_camera(lflags, 11);
+   if (!strcmp(host_path, "/dev/idroid-screen-encoder")) return open_screen_encoder(lflags);
+   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
+   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
+diff --git a/scripts/build-camera.sh b/scripts/build-camera.sh
+index f98ce048..2edfebe9 100755
+--- a/scripts/build-camera.sh
++++ b/scripts/build-camera.sh
+@@ -7,7 +7,8 @@ mkdir -p build/camera
+ # cameracaptured loads Core Media, CMCapture and CMCaptureDevice before the ISP factory.
+ xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O2 \
+     -dynamiclib -Wl,-not_for_dyld_shared_cache -fno-objc-arc -fno-objc-msgsend-selector-stubs -framework Foundation -framework CoreMedia -framework CoreVideo \
+-    -framework Accelerate -framework CoreFoundation -framework VideoToolbox -Wl,-U,_BWCMSampleBufferCreateCopyWithNewPixelBuffer \
++    -framework Accelerate -framework CoreFoundation -framework VideoToolbox \
++    -framework IOSurface -Wl,-U,_BWCMSampleBufferCreateCopyWithNewPixelBuffer \
+     -Wl,-U,_CMBaseObjectGetDerivedStorage,-U,_CMDerivedObjectCreate \
+     -Wl,-U,_FigCaptureDeviceGetClassID,-U,_FigCaptureStreamGetClassID \
+     -Wl,-install_name,/System/Library/MediaCapture/ISP.mediacapture \
