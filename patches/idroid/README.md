@@ -3,7 +3,7 @@
 iDroid is GPL-3.0; these are changes to it, under the same license. They apply to
 [b0020f9](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3)
 with `git apply`, one patch per feature, in the order of [`series`](series). The binaries in
-`prebuilt/` have them (2026-12-25), except passcode.patch.
+`prebuilt/` have them (2026-12-25), except passcode.patch and gpu-compute-pipelines.patch.
 
 ## Building
 
@@ -76,3 +76,26 @@ with Xcode 26.6; upstream's was built with the iOS 27.2 SDK).
 `ikernel --passcode-socket PATH` gives iOS a passcode that igsi-keys (security/) checks on the
 phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Builds; its host test passes
 (`passcodetest` in scripts/test-host.sh); not run on a device.
+
+## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
+
+Adds three patches to iDroid's `gpu/patches/metal2vulkan`; `libreims_vgpu.so` and
+`libreims_vgpu_compile.so` change, and belong together.
+
+- ARM's r44p1 (seen on a Mali-G615, MT6897) writes a pipeline's stage creation feedback even when
+  asked for none, through a null pointer: `vkCreateComputePipelines` crashed for every kernel, an
+  empty one's too, so nothing iOS computes on the GPU ran. We now ask for the stage's feedback,
+  which is valid on every driver: no driver or phone is named. Same chip:
+  [tiann/iDroid#4630](https://github.com/tiann/iDroid/issues/4630).
+- A compute pipeline the driver refuses is not asked for again at each dispatch. Upstream's
+  patch did this for render pipelines only. Its work is lost all the same: a kernel that iOS runs
+  once to fill a texture leaves it empty.
+- A compute pipeline that fails is described in `gpu.log`, and `M2V_DUMP_SPIRV` keeps its module.
+
+`gpu-compute-pipelines-repro.c` shows the driver's bug without iDroid.
+
+Checked on the phone in a program of its own, not in iOS: Core Animation's `compute_average_luma`
+equals a CPU's sums in all 10,554 threadgroups tried. All 29 of SceneKit's `compute_*`
+kernels are made, where none was before; what they compute was not checked. Of the workloads of metal2vulkan's own
+harness, `texel_buffer_r8_write` and `texel_buffer_b5g6r5_write` give wrong values (writes to a
+texture buffer); the cause is not known, and nothing says that iOS uses them.

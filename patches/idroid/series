@@ -4,3 +4,4 @@ bluetooth-hci.patch
 trackpad-pointer.patch
 location.patch
 passcode.patch
+gpu-compute-pipelines.patch
