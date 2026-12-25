@@ -4,7 +4,7 @@
 // ikernel's actuator socket, as iDroid's app is it (HapticLink.java, Haptics.java): iOS's side
 // writes the actuator's waveform (16-bit, 48 kHz, one channel) to /dev/idroid-haptic, ikernel
 // connects that to haptic.sock beside the root, the events in it are found (detector.h) and
-// played on the vibrator HAL (AIDL, else HIDL: hidl.cpp).
+// played on the vibrator HAL.
 //
 //   igsi-haptics           serve
 //   igsi-haptics --test    print what the motor can do, then tap three times and buzz
@@ -14,6 +14,7 @@
 #include <aidl/android/hardware/vibrator/IVibrator.h>
 #include <android/binder_manager.h>
 #include <log/log.h>
+#include <math.h>
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,12 +25,10 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <memory>
 #include <vector>
 
 #include "detector.h"
-#include "hidl.h"
-#include "simple.h"
+#include "strength.h"
 
 using aidl::android::hardware::vibrator::CompositeEffect;
 using aidl::android::hardware::vibrator::CompositePrimitive;
@@ -57,7 +56,7 @@ int64_t nowMs() {
 
 class Motor : public igsi::haptics::Sink {
   public:
-    // False if the device has no AIDL vibrator HAL.
+    // False if the device has no vibrator HAL.
     bool open() {
         const std::string name = std::string(IVibrator::descriptor) + "/default";
         if (!AServiceManager_isDeclared(name.c_str())) return false;
@@ -190,11 +189,8 @@ int listenSocket() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    Motor aidl;
-    std::unique_ptr<igsi::haptics::Sink> hidl;
-    igsi::haptics::Sink* motor = nullptr;
-    if (aidl.open()) motor = &aidl;
-    else if ((hidl = igsi::haptics::openHidl())) motor = hidl.get();
+    Motor hal;
+    igsi::haptics::Sink* motor = hal.open() ? &hal : nullptr;
     if (argc == 2 && !strcmp(argv[1], "--test")) {
         if (!motor) {
             puts("no vibrator HAL");

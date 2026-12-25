@@ -1,9 +1,0 @@
-package {
-    default_applicable_licenses: ["igsi_hidl_license"],
-}
-
-// A root of its own: the interface's old place is under hardware/interfaces' "android.hardware".
-hidl_package_root {
-    name: "android.hardware.light",
-    use_current: true,
-}

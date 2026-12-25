@@ -13,9 +13,11 @@
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
 #include <android/hardware/gatekeeper/1.0/IGatekeeper.h>
+#include <android/hidl/manager/1.0/IServiceManager.h>
 #include <android/service/gatekeeper/IGateKeeperService.h>
 #include <binder/IServiceManager.h>
 #include <cutils/sockets.h>
+#include <hidl/ServiceManagement.h>
 #include <log/log.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -43,7 +45,7 @@ class Services : public Backend {
         if (ready_) return true;
         // gatekeeperd answers without a HAL too, with the same error as for a wrong passcode.
         if (!AServiceManager_isDeclared("android.hardware.gatekeeper.IGatekeeper/default") &&
-            !android::hardware::gatekeeper::V1_0::IGatekeeper::tryGetService())
+            !hidlGatekeeper())
             return false;
         if (!gatekeeper() || !level()) return false;
         // A HAL that is only software, or none, shows in a key: made and thrown away.
@@ -128,6 +130,17 @@ class Services : public Backend {
     }
 
   private:
+    // Whether the vendor declares a HIDL one: it may not have registered yet.
+    static bool hidlGatekeeper() {
+        using android::hidl::manager::V1_0::IServiceManager;
+        const auto manager = android::hardware::defaultServiceManager();
+        if (manager == nullptr) return false;
+        return manager->getTransport(android::hardware::gatekeeper::V1_0::IGatekeeper::descriptor,
+                                     "default")
+                       .withDefault(IServiceManager::Transport::EMPTY) !=
+               IServiceManager::Transport::EMPTY;
+    }
+
     static ks2::KeyDescriptor key(const std::string& alias) {
         return {.domain = ks2::Domain::SELINUX, .nspace = kNamespace, .alias = alias, .blob = std::nullopt};
     }

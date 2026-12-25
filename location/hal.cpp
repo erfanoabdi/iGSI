@@ -206,7 +206,7 @@ struct Died : android::hardware::hidl_death_recipient {
 
 class HidlGnss : public Gnss {
   public:
-    explicit HidlGnss(sp<V1_0::IGnss> hal) : mHal(std::move(hal)) {}
+    explicit HidlGnss(sp<V2_0::IGnss> hal) : mHal(std::move(hal)) {}
 
     bool init(Listener* l) {
         mCallback = new HidlCallback(l);
@@ -215,18 +215,14 @@ class HidlGnss : public Gnss {
         // The newest the HAL has: it then delivers that version's callbacks.
         sp<V2_1::IGnss> v21 = V2_1::IGnss::castFrom(mHal).withDefault(nullptr);
         if (v21 != nullptr) return check(v21->setCallback_2_1(mCallback), "setCallback_2_1");
-        sp<V2_0::IGnss> v20 = V2_0::IGnss::castFrom(mHal).withDefault(nullptr);
-        if (v20 != nullptr) return check(v20->setCallback_2_0(mCallback), "setCallback_2_0");
-        sp<V1_1::IGnss> v11 = V1_1::IGnss::castFrom(mHal).withDefault(nullptr);
-        if (v11 != nullptr) return check(v11->setCallback_1_1(mCallback), "setCallback_1_1");
-        return check(mHal->setCallback(mCallback), "setCallback");
+        return check(mHal->setCallback_2_0(mCallback), "setCallback_2_0");
     }
 
     bool start() override {
-        check(mHal->setPositionMode(V1_0::IGnss::GnssPositionMode::STANDALONE,
-                                    V1_0::IGnss::GnssPositionRecurrence::RECURRENCE_PERIODIC,
-                                    kIntervalMs, 0, 0),
-              "setPositionMode");
+        check(mHal->setPositionMode_1_1(V1_0::IGnss::GnssPositionMode::STANDALONE,
+                                        V1_0::IGnss::GnssPositionRecurrence::RECURRENCE_PERIODIC,
+                                        kIntervalMs, 0, 0, false /* not low power */),
+              "setPositionMode_1_1");
         return check(mHal->start(), "start");
     }
 
@@ -243,7 +239,7 @@ class HidlGnss : public Gnss {
         return ok;
     }
 
-    sp<V1_0::IGnss> mHal;
+    sp<V2_0::IGnss> mHal;
     sp<HidlCallback> mCallback;
     sp<Died> mDeath;
 };
@@ -264,7 +260,7 @@ std::unique_ptr<Gnss> openGnss(Listener* listener) {
             return gnss;
         }
     }
-    sp<V1_0::IGnss> hal = V1_0::IGnss::getService();
+    sp<V2_0::IGnss> hal = V2_0::IGnss::getService();
     if (hal == nullptr) return nullptr;
     android::hardware::configureRpcThreadpool(1, false /* callerWillJoin */);
     android::hardware::ProcessState::self()->startThreadPool();  // or no callback arrives

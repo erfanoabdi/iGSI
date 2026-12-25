@@ -6,7 +6,7 @@ A client of the radio HAL has to implement every method of its response and indi
 interfaces, a few hundred in all, of which cellular/ reads a handful. Each stub tells only that
 a response came (onInfo) or an indication (onType), which wants acknowledging.
 
-  gen_stubs.py DIR   # DIR: headers made by aidl --lang=ndk (frozen version 4) and hidl-gen
+  gen_stubs.py DIR   # DIR: headers made by aidl --lang=ndk (frozen version 4) and hidl-gen -Lc++-headers
 """
 import pathlib
 import re
@@ -19,7 +19,7 @@ HEAD = "// SPDX-License-Identifier: GPL-3.0-or-later\n// Made by gen_stubs.py; d
 
 def pure(path):
     """(name, parameters) of the header's pure virtual methods."""
-    found = re.findall(r"virtual\s+([\w:<>]+)\s+(\w+)\((.*)\)\s*= 0;",
+    found = re.findall(r"virtual\s+([\w:<>]+)\s+(\w+)\((.*)\)\s*(?:override\s*)?= 0;",
                        re.sub(r'\s*__attribute__\(\(deprecated\("[^"]*"\)\)\)', "", path.read_text()))
     return [(n, p) for _, n, p in found if not n.startswith("getInterface")]
 
@@ -74,16 +74,22 @@ def aidl(root):
 
 
 def hidl(root):
+    # IRadio 1.5 and 1.6 (radio_hidl.cpp): 1.6's callbacks, whose headers list the older methods
+    # too, as Android's own telephony gives them.
+    radio = "::android::hardware::radio"
     out = HEAD
-    ns = "::android::hardware::radio::V1_0"
-    for kind in ("Response", "Indication"):
-        out += f"#include <android/hardware/radio/1.0/IRadio{kind}.h>\n"
+    out += "#include <android/hardware/radio/1.6/IRadioResponse.h>\n"
+    out += "#include <android/hardware/radio/1.6/IRadioIndication.h>\n"
     out += "\nnamespace igsi::stubs {\n"
-    for kind, hook, arg in (("Response", "onInfo", f"const {ns}::RadioResponseInfo&"),
-                            ("Indication", "onType", f"{ns}::RadioIndicationType")):
-        header = next(root.glob(f"**/radio/1.0/IRadio{kind}.h"))
+    for kind, version, hook, args in (
+            ("Response", "1.6", "onInfo",
+             [f"const {radio}::V1_0::RadioResponseInfo&", f"const {radio}::V1_6::RadioResponseInfo&"]),
+            ("Indication", "1.6", "onType", [f"{radio}::V1_0::RadioIndicationType"])):
+        header = next(root.glob(f"**/radio/{version}/IRadio{kind}.h"))
+        ns = f"{radio}::V{version.replace('.', '_')}"
         out += f"\nclass Hidl{kind} : public {ns}::IRadio{kind} {{\n  public:\n"
-        out += f"    virtual void {hook}({arg}) {{}}\n"
+        for arg in args:
+            out += f"    virtual void {hook}({arg}) {{}}\n"
         for name, params in pure(header):
             out += method("::android::hardware::Return<void>", "::android::hardware::Void()", name, params)
         out += "};\n"
