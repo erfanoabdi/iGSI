@@ -2,14 +2,15 @@
 // QMI's network access (NAS), card (UIM), message (WMS) and voice services, from what the
 // radio HAL says. TLVs as libqmi documents them. Pure: modem/qmux_test.cpp.
 //
-// Not here: the card's files (without them iOS does not use a card), and data (WDS): mobile
-// data reaches iOS as Android's network (../main.cpp).
+// Not here: PINs (never entered: a locked card stays locked), writing to the card, and data
+// (WDS): mobile data reaches iOS as Android's network (../main.cpp).
 #pragma once
 #include <deque>
 #include <set>
 
 #include "phone.h"
 #include "qmux.h"
+#include "uim.h"
 
 namespace igsi::modem {
 
@@ -20,7 +21,8 @@ inline void put32(Bytes& b, uint32_t v) {
 
 // What a request needs of the radio before it can be answered.
 struct Action {
-    enum Kind { kNone, kSendSms, kAckSms, kDial, kAnswer, kHangup } kind = kNone;
+    enum Kind { kNone, kSendSms, kAckSms, kDial, kAnswer, kHangup, kFile } kind = kNone;
+    FileRequest file;
     int slot = 0;
     Bytes pdu;
     std::string number;
@@ -31,6 +33,7 @@ struct Action {
 struct Outcome {
     bool ok = false;
     uint16_t ref = 0;
+    FileAnswer file;
 };
 
 class Services {
@@ -47,7 +50,7 @@ class Services {
         action->slot = subscription_[request.service][request.client];
         switch (request.service) {
             case kNas: network(channel, request, phone.slots[action->slot], r); break;
-            case kUim: card(channel, request, phone, r); break;
+            case kUim: card(channel, request, phone, r, action); break;
             case kWms: messages(channel, request, r, action); break;
             case kVoice: voice(channel, request, phone.slots[action->slot], r, action); break;
             default: result(r.tlvs, kQmiInvalidCommand);
@@ -62,7 +65,9 @@ class Services {
         Message r = request;
         r.tlvs.clear();
         result(r.tlvs, outcome.ok ? 0 : kQmiGeneral);
-        if (outcome.ok) {
+        if (action.kind == Action::kFile) {
+            fileTlvs(action.file, outcome.file, r.tlvs);
+        } else if (outcome.ok) {
             if (action.kind == Action::kSendSms) {
                 Bytes id;
                 put16(id, outcome.ref);
@@ -265,19 +270,113 @@ class Services {
 
     // ---- UIM ----
 
-    // Only that there is no card: with one, iOS must read its files, which is not done, and a
-    // card it cannot read is worse than no answer. Empty while a slot has a card or is unknown.
+    // Empty while the HAL has not said what is in a slot.
     static void cardStatus(const Phone& phone, Bytes& b) {
         for (const Slot& s : phone.slots)
-            if (!s.known || s.present) return;
+            if (!s.known || (s.present && s.apps.empty())) return;
         Bytes v;
-        for (int i = 0; i < 4; i++) put16(v, 0xffff);  // no application is primary
+        // The applications the two lines are, as slot and number: GW and 1x of each.
+        for (int i = 0; i < kSlots; i++) {
+            const Slot& s = phone.slots[i];
+            for (int app : {s.gsmApp, s.cdmaApp})
+                put16(v, s.present && app >= 0 && app < static_cast<int>(s.apps.size())
+                                 ? i << 8 | app
+                                 : 0xffff);
+        }
         v.push_back(kSlots);
-        for (int i = 0; i < kSlots; i++) v.insert(v.end(), {0, 0, 0, 0, 0, 0});  // absent
+        for (const Slot& s : phone.slots) {
+            if (!s.present) {
+                v.insert(v.end(), {0, 0, 0, 0, 0, 0});  // absent
+                continue;
+            }
+            // Present; the universal PIN, its and its PUK's tries (not the HAL's to say: a new
+            // card's); no error.
+            v.insert(v.end(), {1, s.universalPin, 3, 10, 0, static_cast<uint8_t>(s.apps.size())});
+            for (const App& app : s.apps) {
+                // QMI's "ready" is 7 where the HAL's is 5; the others are the same.
+                const bool ready = app.state == 5;
+                v.insert(v.end(), {app.type, static_cast<uint8_t>(ready ? 7 : app.state),
+                                   static_cast<uint8_t>(ready ? 2 : 0), 0, 0, 0,
+                                   static_cast<uint8_t>(app.aid.size())});
+                v.insert(v.end(), app.aid.begin(), app.aid.end());
+                v.insert(v.end(), {static_cast<uint8_t>(app.pin1Replaced), app.pin1, 3, 10,
+                                   app.pin2, 3, 10});
+            }
+        }
         tlv(b, 0x10, v);
     }
 
-    void card(int channel, const Message& request, const Phone& phone, Message& r) {
+    static std::string hex(const uint8_t* p, size_t n) {
+        std::string out;
+        for (size_t i = 0; i < n; i++) {
+            out += "0123456789ABCDEF"[p[i] >> 4];
+            out += "0123456789ABCDEF"[p[i] & 15];
+        }
+        return out;
+    }
+
+    // Read transparent, read record, get file attributes: the session (whose application) and
+    // the file, then what of it.
+    static bool fileRequest(const Message& request, const Phone& phone, Action* action) {
+        const Bytes session = find(request.tlvs, 0x01), file = find(request.tlvs, 0x02);
+        if (session.size() < 2 || session.size() != 2u + session[1]) return false;
+        if (file.size() < 3 || file.size() != 3u + file[2] || file[2] % 2) return false;
+        // Session types: 0 to 3 the lines' (GW, 1x, of slot 1 then 2), 4 and 5 an application
+        // of slot 1 or 2, 6 and 7 the card itself.
+        const uint8_t type = session[0];
+        if (type > 7) return false;
+        const int slot = type < 4 ? type / 2 : type % 2;
+        const Slot& s = phone.slots[slot];
+        if (!s.present) return false;
+        FileRequest& f = action->file;
+        f = {};
+        if (type < 6) {
+            std::vector<uint8_t> aid(session.begin() + 2, session.end());
+            const int app = type < 4 ? (type % 2 ? s.cdmaApp : s.gsmApp) : -1;
+            if (aid.empty() && app >= 0 && app < static_cast<int>(s.apps.size())) aid = s.apps[app].aid;
+            f.io.aid = hex(aid.data(), aid.size());
+        }
+        f.io.file = get16(&file[0]);
+        // QMI's path has each directory's low byte first; the HAL's is as it is written.
+        for (size_t i = 3; i + 1 < file.size(); i += 2) {
+            const uint8_t id[] = {file[i + 1], file[i]};
+            f.io.path += hex(id, 2);
+        }
+        if (f.io.path.empty()) f.io.path = "3F00";
+        const Bytes what = find(request.tlvs, 0x03);
+        if (request.id == 0x0024) {
+            f.what = FileRequest::kAttributes;
+        } else {
+            if (what.size() != 4) return false;
+            f.what = request.id == 0x0020 ? FileRequest::kTransparent : FileRequest::kRecord;
+            f.at = get16(&what[0]);
+            f.length = get16(&what[2]);
+        }
+        action->slot = slot;
+        action->kind = Action::kFile;
+        return true;
+    }
+
+    static void fileTlvs(const FileRequest& request, const FileAnswer& a, Bytes& b) {
+        if (!a.answered) return;
+        tlv(b, 0x10, {a.sw1, a.sw2});
+        if (!a.ok()) return;
+        Bytes v;
+        if (request.what == FileRequest::kAttributes) {
+            put16(v, a.info.size);
+            put16(v, a.info.id);
+            v.push_back(a.info.type);
+            put16(v, a.info.recordSize);
+            put16(v, a.info.records);
+            // Reading "always", the rest "never": what the card allows it says when asked.
+            v.insert(v.end(), {0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0});
+        }
+        put16(v, a.data.size());
+        v.insert(v.end(), a.data.begin(), a.data.end());
+        tlv(b, 0x11, v);
+    }
+
+    void card(int channel, const Message& request, const Phone& phone, Message& r, Action* action) {
         switch (request.id) {
             case 0x002e: {  // register events
                 const Bytes mask = find(request.tlvs, 0x01);
@@ -295,6 +394,11 @@ class Services {
                 r.tlvs.insert(r.tlvs.end(), status.begin(), status.end());
                 break;
             }
+            case 0x0020:  // read transparent
+            case 0x0021:  // read record
+            case 0x0024:  // get file attributes
+                if (!fileRequest(request, phone, action)) result(r.tlvs, kQmiInvalidArgument);
+                break;
             default: result(r.tlvs, kQmiInvalidCommand);
         }
     }

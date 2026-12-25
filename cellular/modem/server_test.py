@@ -97,6 +97,7 @@ try:
     # An abort ends the reads that wait.
     reader = client(name)
     send(reader, METHOD, 3, scalars=(0x1000, 4096), wanted=16, capacity=4096)
+    time.sleep(0.2)  # the read first: they come over two connections
     send(writer, METHOD, 6, scalars=(1,))
     assert answer(writer)[0] == 0
     assert answer(reader)[0] != 0

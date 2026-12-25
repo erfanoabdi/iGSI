@@ -30,7 +30,23 @@ struct SimState {
     uint16_t mcc = 0, mnc = 0;
     int rssi = 0, rsrp = 0, rsrq = 0;  // dBm, dBm, dB; 0: not known
     std::vector<igsi::modem::Call> calls;
+    std::vector<igsi::modem::App> apps;
+    int gsmApp = -1, cdmaApp = -1;
+    uint8_t universalPin = 0;
 };
+
+inline std::vector<uint8_t> unhex(const std::string& s) {
+    auto digit = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+               : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    };
+    std::vector<uint8_t> out;
+    for (size_t i = 0; i + 1 < s.size(); i += 2) {
+        if (digit(s[i]) < 0 || digit(s[i + 1]) < 0) return {};
+        out.push_back(digit(s[i]) << 4 | digit(s[i + 1]));
+    }
+    return out;
+}
 
 // What the HAL says unasked. Called on its threads.
 struct Events {

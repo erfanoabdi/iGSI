@@ -7,8 +7,8 @@
 // then the SIM card's, and iOS uses it as any other.
 //
 // It is also the modem iOS's CommCenter drives (modem/): registration, messages and calls go
-// between it and the radio HAL. iOS cannot read a SIM card's files yet, so it does not use a
-// card for those, and there is no sound in a call.
+// between it and the radio HAL, and iOS reads the card's files through it. No PIN is entered
+// and nothing is written to a card. There is no sound in a call.
 //
 //   persist.igsi.cellular.roaming=1  ... while roaming too
 //   persist.igsi.cellular.slot=2     ... over the second SIM card, not the first
@@ -231,7 +231,8 @@ int main(int argc, char** argv) {
                 const SimState& s = sims[i];
                 phone.slots[i] = {known[i], s.present, s.registered, s.dataRegistered, s.roaming,
                                   s.rat,    s.mcc,     s.mnc,        s.carrier,        s.rssi,
-                                  s.rsrp,   s.rsrq,    s.calls};
+                                  s.rsrp,   s.rsrq,    s.calls,
+                                  s.apps,   s.gsmApp,  s.cdmaApp,    s.universalPin};
             }
             // A phone with one slot has no card in the other.
             for (int i = radio->slots(); i < kSims; i++) phone.slots[i].known = true;

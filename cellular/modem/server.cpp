@@ -146,6 +146,10 @@ Outcome perform(const Action& a) {
             break;
         case Action::kAnswer: o.ok = g_backend->answerCall(a.slot); break;
         case Action::kHangup: o.ok = g_backend->hangup(a.slot, a.index); break;
+        case Action::kFile:
+            o.file = readFile(*g_backend, a.slot, a.file);
+            o.ok = o.file.ok();
+            break;
         case Action::kNone: break;
     }
     return o;

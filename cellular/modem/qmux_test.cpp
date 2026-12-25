@@ -94,6 +94,85 @@ static void services() {
     assert(s.changed(empty, in).empty());
 }
 
+// A made-up USIM: one transparent file of 300 bytes and one of records.
+struct Card : Backend {
+    std::vector<SimIo> sent;
+    bool simIo(int, const SimIo& io, uint8_t* sw1, uint8_t* sw2, std::vector<uint8_t>* data) override {
+        sent.push_back(io);
+        *sw1 = 0x90;
+        *sw2 = 0;
+        if (io.file == 0x1234) {
+            *sw1 = 0x6a, *sw2 = 0x82;  // no such file
+            return true;
+        }
+        const bool records = io.file == 0x6f40;
+        if (io.command == kGetResponse) {
+            *data = records ? std::vector<uint8_t>{0x62, 11, 0x82, 5, 0x42, 0x21, 0, 30, 2, 0x83, 2, 0x6f, 0x40}
+                            : std::vector<uint8_t>{0x62, 12, 0x82, 2, 0x41, 0x21, 0x83, 2, 0x6f, 0x07, 0x80, 2, 1, 44};
+        } else if (io.command == kReadBinary) {
+            data->assign(io.p3, static_cast<uint8_t>(io.p2));
+        } else {
+            data->assign(io.p3, static_cast<uint8_t>(io.p1));
+        }
+        return true;
+    }
+};
+
+static void files() {
+    Services s;
+    Phone phone;
+    phone.slots[0].known = phone.slots[1].known = true;
+    phone.slots[0].present = true;
+    Message r;
+    Action a;
+    // A card whose applications the HAL has not listed yet is not spoken of.
+    assert(s.answer(1, request(kUim, 0x2f), phone, &r, &a) && find(r.tlvs, 0x02)[0] == 1);
+    phone.slots[0].apps = {{2, 5, 3, 1, false, {0xa0, 0x87}}};
+    phone.slots[0].gsmApp = 0;
+    assert(s.answer(1, request(kUim, 0x2f), phone, &r, &a));
+    assert(find(r.tlvs, 0x10) == (Bytes{0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2,
+                                        1, 0, 3, 10, 0, 1,
+                                        2, 7, 2, 0, 0, 0, 2, 0xa0, 0x87, 0, 3, 3, 10, 1, 3, 10,
+                                        0, 0, 0, 0, 0, 0}));
+    Card card;
+    auto file = [&](uint16_t id, uint16_t ef, Bytes extra, Outcome* o) {
+        Bytes t;
+        tlv(t, 0x01, {0, 0});                                   // the first line's application
+        tlv(t, 0x02, {static_cast<uint8_t>(ef & 0xff), static_cast<uint8_t>(ef >> 8), 4,
+                      0x00, 0x3f, 0xff, 0x7f});                 // 3F00 7FFF
+        if (!extra.empty()) tlv(t, 0x03, extra);
+        const Message m = request(kUim, id, t);
+        assert(!s.answer(1, m, phone, &r, &a) && a.kind == Action::kFile && a.slot == 0);
+        o->file = readFile(card, a.slot, a.file);
+        o->ok = o->file.ok();
+        return s.completed(m, a, *o).tlvs;
+    };
+    Outcome o;
+    // All of a 300-byte file: in two commands.
+    Bytes t = file(0x20, 0x6f07, {0, 0, 0, 0}, &o);
+    assert(card.sent.size() == 3 && card.sent[1].p3 == 255 && card.sent[2].p2 == 255 && card.sent[2].p3 == 45);
+    assert(card.sent[0].path == "3F007FFF" && card.sent[0].aid == "A087" && card.sent[0].file == 0x6f07);
+    assert(find(t, 0x10) == (Bytes{0x90, 0}) && find(t, 0x11).size() == 302 && get16(find(t, 0x11).data()) == 300);
+    t = file(0x21, 0x6f40, {2, 0, 0, 0}, &o);
+    assert(card.sent.back().command == kReadRecord && card.sent.back().p1 == 2 && card.sent.back().p2 == 4);
+    assert(find(t, 0x11).size() == 32);
+    t = file(0x24, 0x6f40, {}, &o);
+    const Bytes attributes = find(t, 0x11);
+    assert(Bytes(attributes.begin(), attributes.begin() + 9) == (Bytes{0, 0, 0x40, 0x6f, 2, 30, 0, 2, 0}));
+    // The card's refusal reaches iOS with its status words.
+    t = file(0x24, 0x1234, {}, &o);
+    assert(find(t, 0x02)[0] == 1 && find(t, 0x10) == (Bytes{0x6a, 0x82}) && find(t, 0x11).empty());
+    // Nothing but reads was sent; a PIN request is not answered at all.
+    for (const SimIo& io : card.sent)
+        assert(io.command == kReadBinary || io.command == kReadRecord || io.command == kGetResponse);
+    assert(s.answer(1, request(kUim, 0x26), phone, &r, &a) && find(r.tlvs, 0x02)[0] == 1);
+    // A SIM's answer to GET RESPONSE (TS 51.011).
+    FileInfo info;
+    assert(parseFileInfo({0, 0, 0, 56, 0x6f, 0x40, 4, 0, 0, 0, 0, 1, 2, 1, 28}, &info));
+    assert(info.size == 56 && info.type == 2 && info.recordSize == 28 && info.records == 2);
+    assert(!parseFileInfo({0x62, 40}, &info));
+}
+
 int main() {
     // CTL get client id for DMS, transaction 3.
     const Bytes request{1, 0x0f, 0, 0, 0, 0, 0, 3, 0x22, 0, 4, 0, 1, 1, 0, 2};
@@ -144,5 +223,6 @@ int main() {
     pds(0x21, {1, 1, 0, 0});
     assert(find(pds(0x20), 0x01) == (Bytes{1, 1}));
     services();
+    files();
     printf("ok\n");
 }

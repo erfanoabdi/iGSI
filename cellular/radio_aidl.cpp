@@ -46,6 +46,8 @@ using radio::network::RegStateResult;
 using radio::network::SignalStrength;
 using radio::sim::AppStatus;
 using radio::sim::CardStatus;
+using radio::sim::IccIo;
+using radio::sim::IccIoResult;
 using radio::sim::IRadioSim;
 using ::ndk::ScopedAStatus;
 
@@ -86,6 +88,9 @@ struct Indication : Stub {
 
 struct SimResponse : Response<stubs::SimResponse, IRadioSim> {
     ScopedAStatus getIccCardStatusResponse(const RadioResponseInfo& i, const CardStatus& v) override {
+        return ok(i, v);
+    }
+    ScopedAStatus iccIoForAppResponse(const RadioResponseInfo& i, const IccIoResult& v) override {
         return ok(i, v);
     }
     ScopedAStatus getImsiForAppResponse(const RadioResponseInfo& i, const std::string& v) override {
@@ -315,6 +320,14 @@ class AidlRadio : public Radio {
         if (!get(s, n, s.sim->getIccCardStatus(n), &card)) return false;
         if (card.cardState != CardStatus::STATE_PRESENT) return true;
         out->present = true;
+        for (const auto& a : card.applications) {
+            out->apps.push_back({static_cast<uint8_t>(a.appType), static_cast<uint8_t>(a.appState),
+                                 static_cast<uint8_t>(a.pin1), static_cast<uint8_t>(a.pin2),
+                                 a.pin1Replaced, unhex(a.aidPtr)});
+        }
+        out->gsmApp = card.gsmUmtsSubscriptionAppIndex;
+        out->cdmaApp = card.cdmaSubscriptionAppIndex;
+        out->universalPin = static_cast<uint8_t>(card.universalPinState);
         if (s.voice) calls(s, &out->calls);
 
         RegStateResult voice, data;
@@ -418,6 +431,33 @@ class AidlRadio : public Radio {
         const int32_t n = s.replies.next();
         Done done;
         return get(s, n, s.voice->hangup(n, index), &done);
+    }
+
+    bool simIo(int slot, const igsi::modem::SimIo& io, uint8_t* sw1, uint8_t* sw2,
+               std::vector<uint8_t>* data) override {
+        Slot& s = *slots_[slot];
+        IccIo c;
+        c.command = io.command;
+        c.fileId = io.file;
+        c.path = io.path;
+        c.p1 = io.p1;
+        c.p2 = io.p2;
+        c.p3 = io.p3;
+        c.aid = io.aid;
+        const int32_t n = s.replies.next();
+        const auto sent = s.sim->iccIoForApp(n, c);
+        if (!sent.isOk()) {
+            s.replies.drop(n);
+            return false;
+        }
+        // The card's refusal is an answer too: the status words are with it, whatever the error.
+        auto r = s.replies.take(n);
+        const IccIoResult* result = r ? std::any_cast<IccIoResult>(&r->value) : nullptr;
+        if (!result || (!result->sw1 && !result->sw2)) return false;
+        *sw1 = result->sw1;
+        *sw2 = result->sw2;
+        *data = unhex(result->simResponse);
+        return true;
     }
 
     bool canData(int slot) const override { return slots_[slot]->data != nullptr; }
