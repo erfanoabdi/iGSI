@@ -469,7 +469,12 @@ void sendTouches(Device& d, uint64_t nanos) {
         const float sx = float(f.x - d.x.minimum) * gWidth / (d.x.maximum - d.x.minimum + 1);
         const float sy = float(f.y - d.y.minimum) * gHeight / (d.y.maximum - d.y.minimum + 1);
         if (is("tv")) {
-            tvTouch(f, sx, sy, nanos);
+            // Along the picture's own axes, turned where it is.
+            if (igsi_rotated(size >> 32, uint32_t(size), gWidth, gHeight)) {
+                tvTouch(f, sy, gWidth - sx, nanos);
+            } else {
+                tvTouch(f, sx, sy, nanos);
+            }
             continue;
         }
         // A finger that went down below a watch's picture presses the Digital Crown.

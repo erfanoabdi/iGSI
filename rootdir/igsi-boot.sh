@@ -34,8 +34,8 @@ hz=$(/system_ext/bin/igsi-display --print-refresh)
 while [ ! -e $H/root/sbin/launchd ]; do sleep 5; done
 
 # The other systems' pictures (Gpu.java): a Mac's panel takes the screen's shape lying down,
-# a watch's frames are left to gpuhost, the rest have the panel their firmware was
-# installed with.
+# the rest have the panel their firmware was installed with. So has a watch here: the app
+# leaves its frames an iPhone's size and squeezes them into the watch's shape itself.
 identity() { sed -n "s/^$1=//p" $H/root/System/Library/Caches/idroid/identity; }
 case $S in
 "") gpu_mode="--mode $mode" ;;
@@ -44,7 +44,6 @@ mac)
     panel=${panel:-1920x1080@160}
     gpu_mode="--mode ${panel%@*}"
     ;;
-watch) gpu_mode= ;;
 *)
     w=$(identity panel_width)
     h=$(identity panel_height)
@@ -188,9 +187,13 @@ kernel)
     pad) args="--wifi-socket $LOG/wifi.sock" ;;
     mac)
         args="--wifi-socket $LOG/wifi.sock --panel $panel --touch-rotate 0"
+        # igsi-display types the login password on it.
         args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 iGSI"
         ;;
     esac
+    # As the app does where no camera is set up; the iPhone's is left as it was.
+    [ -z "$S" ] || [ -f $H/root/System/Library/MediaCapture/ISP.mediacapture ] ||
+        args="$args --gpu-not cameracaptured"
     $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
         --battery-socket $LOG/battery.sock \
         --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args \
