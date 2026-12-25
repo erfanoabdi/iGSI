@@ -368,3 +368,14 @@ they go. It goes after `audio-routes.patch`. Without it sound still reaches head
 Android routes the media stream there, but iOS goes on believing it plays on the speaker.
 Builds; never run on a phone: whether Virtual Audio takes the device is not known. iOS records
 from the built-in microphone by name, though Android takes a headset's.
+
+## display-cache.patch: the display keeps no more than 16 buffers
+
+Black flicker, seen with zero copy on and off: the composer's commits failed with -12
+while the display's SMMU could not map a buffer. The kernel's WARN was in `__arm_lpae_map` at IOVA
+0xe1800000, inside the boot splash's region (0xdfc00000, 35 MB), which by that is still mapped
+where the IOVA allocator does not know of it (inferred, not read from the page table). IOVAs go
+down from 4 GB and a full-screen buffer takes a 16 MB step, so about 30 mapped buffers reach it.
+igsi-display kept up to 32, most of them of surfaces long gone. Now gpuhost sends all again after
+16 handles and display/link.c keeps 16. Push the two together. Not covered: a screen whose buffers
+are over 16 MB steps 32 MB, where 16 buffers are too many for such a kernel.
