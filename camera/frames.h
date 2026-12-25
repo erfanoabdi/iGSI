@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <algorithm>
@@ -152,6 +153,36 @@ inline float zoom_ratio(float base, float guest, float min, float max) {
 inline float max_guest_zoom(float base, float max) {
     const float relative = base > 0 ? max / base : max;
     return isfinite(relative) && relative > 1.0f ? relative : 1.0f;
+}
+
+// A telephoto lens of the back camera: from this guest zoom factor on it gives the picture.
+struct TeleStep { float from; bool usable; };
+
+// Which of them (ascending) for the guest's factor, -1 for the main lens. The one in use stays a
+// little below its factor, or a finger resting there would switch back and forth.
+inline int pick_tele(const std::vector<TeleStep>& steps, float guest, int current) {
+    int best = -1;
+    for (int i = 0; i < static_cast<int>(steps.size()); i++) {
+        if (steps[i].usable && guest >= steps[i].from * (i <= current ? 0.95f : 1.0f)) best = i;
+    }
+    return best;
+}
+
+// How much longer than the main lens a camera has to be to count as a telephoto one.
+constexpr float kTeleRatio = 1.5f;
+
+// The largest of the sizes of want's shape (to 1%) between least and want, want itself first:
+// what a telephoto sensor with fewer pixels takes stills at.
+inline Size same_shape(const std::vector<Size>& sizes, Size want, Size least) {
+    Size best;
+    for (const Size& s : sizes) {
+        if (s == want) return s;
+        const int64_t a = static_cast<int64_t>(s.width) * want.height;
+        const int64_t b = static_cast<int64_t>(s.height) * want.width;
+        if (std::abs(a - b) * 100 > b || s.width > want.width || s.width < least.width) continue;
+        if (s.width > best.width) best = s;
+    }
+    return best;
 }
 
 // Pixel pitch in micrometres of a width x height output of a sensor of this size in mm.

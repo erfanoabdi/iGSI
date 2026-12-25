@@ -6,6 +6,10 @@
 //   igsi-camera SOCKET                  serve
 //   igsi-camera --capabilities FILE     write the lenses, for "fwprep camera"
 //
+// On the back camera, iOS's zoom goes to the phone's telephoto lenses where it reaches them. A
+// logical first camera does that itself. Else the telephoto camera is opened in the main one's
+// place from its factor on (find_teles).
+//
 // A connection's first byte says what it is: 5 back, 6 back at its widest zoom, 7 front,
 // 8 and 9 an encoder (encoder.cpp), 10 the back camera's zoom, 11 the surfaces of the current
 // stream's frames (surfaces.h).
@@ -83,6 +87,39 @@ struct Source {
     Size still;
     float zoom = 1.0f;  // the ratio that is this source's 1x: below 1 for the ultra wide
 };
+
+// A camera that gives the back camera's picture from the guest's factor `from` on.
+struct Tele {
+    std::string id;
+    float from;
+    float zoom;  // its Source's: 1/from of its own lens, 1 of a logical camera that switches
+    float max;   // the guest's largest factor on it
+    bool flash;
+    bool failed = false;
+};
+
+struct Rotation {
+    int mount;     // clockwise, what the guest's picture needs
+    int scaler;    // what the camera is asked to do of it, -1 to leave it alone
+    int left;      // and what is left for this process
+};
+
+Rotation rotation_of(const Metadata& info) {
+    const auto orientation = info.get(ACAMERA_SENSOR_ORIENTATION);
+    Rotation r{orientation.count ? (orientation.data.i32[0] + 270) % 360 : 0, -1, 0};
+    r.left = r.mount;
+    // Always said where there is a choice: the template's AUTO leaves it to cameraserver.
+    if (info.get(ACAMERA_SCALER_AVAILABLE_ROTATE_AND_CROP_MODES).count) {
+        const int wanted = r.mount / 90;  // NONE, 90, 180, 270
+        if (info.has_u8(ACAMERA_SCALER_AVAILABLE_ROTATE_AND_CROP_MODES, wanted)) {
+            r.scaler = wanted;
+            r.left = 0;
+        } else {
+            r.scaler = ACAMERA_SCALER_ROTATE_AND_CROP_NONE;
+        }
+    }
+    return r;
+}
 
 bool low_memory() {
     struct sysinfo s;
@@ -187,6 +224,83 @@ std::unique_ptr<Source> find_source(ACameraManager* manager, int lens) {
     }
     ACameraManager_deleteCameraIdList(ids);
     return found ? std::move(found) : std::move(logical);
+}
+
+// The back camera's telephoto lenses beyond `main`, ascending: cameras of their own; without
+// one, a logical camera with a telephoto sensor that is no camera of its own behind it. Each has
+// to stream the preview's size, turned as the main camera's is, for the guest keeps its sizes.
+std::vector<Tele> find_teles(ACameraManager* manager, const Source& main, Size preview) {
+    std::vector<Tele> teles;
+    const float own = reach(*main.info);
+    ACameraIdList* ids = nullptr;
+    if (own <= 0 || ACameraManager_getCameraIdList(manager, &ids) != ACAMERA_OK) return teles;
+    const std::set<std::string> listed(ids->cameraIds, ids->cameraIds + ids->numCameras);
+
+    // The factor of the longest telephoto sensor behind a logical camera, 0 for none.
+    auto behind = [&](const Metadata& info, bool hidden_only) {
+        size_t count = 0;
+        const char* const* physical = nullptr;
+        float longest = 0;
+        if (!ACameraMetadata_isLogicalMultiCamera(info.data, &count, &physical)) return longest;
+        for (size_t i = 0; i < count; i++) {
+            if (hidden_only && listed.count(physical[i])) continue;
+            const auto p = characteristics(manager, physical[i]);
+            if (p && reach(*p) >= kTeleRatio * own) longest = std::max(longest, reach(*p) / own);
+        }
+        return longest;
+    };
+    // What a camera can stand in with; nullptr if it cannot.
+    auto usable = [&](const char* id) -> std::unique_ptr<Source> {
+        auto info = characteristics(manager, id);
+        if (!info || id == main.id) return nullptr;
+        const auto facing = info->get(ACAMERA_LENS_FACING);
+        if (facing.count == 0 || facing.data.u8[0] != ACAMERA_LENS_FACING_BACK ||
+            !info->has_u8(ACAMERA_REQUEST_AVAILABLE_CAPABILITIES,
+                          ACAMERA_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE) ||
+            info->get(ACAMERA_CONTROL_ZOOM_RATIO_RANGE).count < 2 ||
+            rotation_of(*info).left % 180 != rotation_of(*main.info).left % 180) {
+            return nullptr;
+        }
+        auto s = make_source(id, std::move(info), 1.0f);
+        if (!s || std::find(s->sizes.begin(), s->sizes.end(), preview) == s->sizes.end()) {
+            return nullptr;
+        }
+        return s;
+    };
+    auto add = [&](const Source& s, float from, float zoom) {
+        const auto range = s.info->get(ACAMERA_CONTROL_ZOOM_RATIO_RANGE);
+        teles.push_back({s.id, from, zoom, max_guest_zoom(zoom, range.data.f[1]),
+                         s.info->has_u8(ACAMERA_FLASH_INFO_AVAILABLE,
+                                        ACAMERA_FLASH_INFO_AVAILABLE_TRUE)});
+    };
+
+    if (behind(*main.info, false) == 0) {  // else the main camera switches to it by itself
+        for (int i = 0; i < ids->numCameras; i++) {
+            const auto s = usable(ids->cameraIds[i]);
+            size_t count = 0;
+            const char* const* physical = nullptr;
+            if (!s || ACameraMetadata_isLogicalMultiCamera(s->info->data, &count, &physical) ||
+                s->still.width < 1920 || reach(*s->info) < kTeleRatio * own) {
+                continue;  // still below 1920: a macro or depth camera
+            }
+            const float from = reach(*s->info) / own;
+            add(*s, from, 1.0f / from);
+        }
+        // Only for a sensor nothing else reaches: a vendor's logical camera may need its own
+        // Android (find_source).
+        for (int i = 0; teles.empty() && i < ids->numCameras; i++) {
+            const auto s = usable(ids->cameraIds[i]);
+            if (!s) continue;
+            const float from = behind(*s->info, true);
+            const auto range = s->info->get(ACAMERA_CONTROL_ZOOM_RATIO_RANGE);
+            if (from > 0 && range.data.f[1] >= from) add(*s, from, 1.0f);
+        }
+    }
+    ACameraManager_deleteCameraIdList(ids);
+    std::sort(teles.begin(), teles.end(),
+              [](const Tele& a, const Tele& b) { return a.from < b.from; });
+    for (const Tele& t : teles) ALOGI("telephoto: camera %s from %gx", t.id.c_str(), t.from);
+    return teles;
 }
 
 void lens_fields(FILE* f, const Metadata& info, const Size& still, float focal_scale) {
@@ -313,12 +427,15 @@ struct Stream {
     std::atomic<uint8_t> af_state{ACAMERA_CONTROL_AF_STATE_INACTIVE};
     std::atomic<float> guest_zoom{0};  // asked for on a zoom connection, 0 for none
     std::atomic<float> max_zoom{-1};
+    std::atomic<int> stills{0};  // still captures whose picture is to come
 
     // Told the guest once, at its first open, and kept for every open after.
     std::string camera_id;
     Size sent_preview, sent_still;
 
     std::unique_ptr<Source> source;
+    std::vector<Tele> teles;  // found at the first open
+    int tele = -1;            // the one `source` is, -1 for the main camera
     ACameraDevice* device = nullptr;
     ACameraCaptureSession* session = nullptr;
     ACaptureSessionOutputContainer* outputs = nullptr;
@@ -365,7 +482,16 @@ struct Stream {
         torch_on = false;
     }
 
-    void release() {
+    int wanted_tele() const {
+        std::vector<TeleStep> steps;
+        for (const Tele& t : teles) steps.push_back({t.from, !t.failed && (t.flash || !torch_on)});
+        return pick_tele(steps, guest_zoom, tele);
+    }
+
+    // A still is on its way from this camera: not the time to change it.
+    bool still_due() const { return shots > 0 || preview_shots > 0 || stills > 0; }
+
+    void release(bool keep_torch = false) {
         lost = true;  // a still that ends with the session is no reason to cut the guest
         if (session != nullptr) ACameraCaptureSession_close(session);
         if (device != nullptr) ACameraDevice_close(device);
@@ -383,7 +509,8 @@ struct Stream {
         still.close();
         scanning = false;
         af_state = ACAMERA_CONTROL_AF_STATE_INACTIVE;
-        detach_torch();
+        stills = 0;
+        if (!keep_torch) detach_torch();
     }
 };
 
@@ -457,6 +584,7 @@ void on_image(void* context, AImageReader* reader) {
     // Not before the guest has been told the sizes.
     std::unique_lock<std::mutex> lock(s.write);
     const bool told = !s.sent_preview.empty();
+    const Size still_told = s.sent_still;
     lock.unlock();
     if (ok && told) {
         // A shutter with no still stream takes a preview frame.
@@ -465,22 +593,28 @@ void on_image(void* context, AImageReader* reader) {
             s.preview_shots--;
             tag = 1;
         }
+        Picture p{data[0], data[1], data[2], row[0], pixel[0], row[1], pixel[1],
+                  row[2],  pixel[2], w,      h,      s.rotation};
+        // A still the guest was told is larger than this camera's: a telephoto one's.
+        std::vector<uint8_t> scaled, scratch;
+        if (tag == 1 && !(r.size == still_told)) {
+            p = scale_picture(p, still_told.width, still_told.height, scaled, scratch);
+        }
         if (s.channel >= 0 && !s.channel_lost) {
-            const Picture p{data[0], data[1], data[2], row[0], pixel[0], row[1], pixel[1],
-                            row[2],  pixel[2], w,      h,      s.rotation};
             lock.lock();
             send_to_surfaces(s, r, image, p, tag, ts);
         } else {
-            r.frame.resize(9 + static_cast<size_t>(w) * h * 3 / 2);
+            r.frame.resize(9 + static_cast<size_t>(p.width) * p.height * 3 / 2);
             r.frame[0] = tag;
             memcpy(&r.frame[1], &ts, sizeof(ts));
-            to_nv12(&r.frame[9], w, h, s.rotation, data[0], row[0], pixel[0], data[1], row[1],
-                    pixel[1], data[2], row[2], pixel[2]);
+            to_nv12(&r.frame[9], p.width, p.height, p.rotation, p.y, p.y_row, p.y_pixel, p.u,
+                    p.u_row, p.u_pixel, p.v, p.v_row, p.v_pixel);
             AImage_delete(image);  // the camera's again while the guest reads
             lock.lock();
             s.byte_frames++;
             if (!write_full(s.fd, r.frame.data(), r.frame.size())) s.cut();
         }
+        if (r.still) s.stills--;
         s.retries = 0;
         s.errors = 0;
         s.wakes = 0;
@@ -687,9 +821,19 @@ void torch_command(Stream& s) {
     if (!s.lost && !write_full(s.torch_fd, &on, 1)) s.detach_torch();
 }
 
+bool open_camera(ACameraManager* manager, Stream& s);
+
+// A telephoto camera that does not work is left out for the rest of the stream.
+bool without_tele(ACameraManager* manager, Stream& s) {
+    ALOGW("telephoto camera %s failed", s.teles[s.tele].id.c_str());
+    s.teles[s.tele].failed = true;
+    s.tele = -1;
+    return open_camera(manager, s);
+}
+
 // Opens the camera and starts the preview. False with s.dead set is for good.
 bool open_camera(ACameraManager* manager, Stream& s) {
-    s.release();
+    s.release(true);
     s.lost = false;
     s.available = false;
     allow_user();
@@ -700,33 +844,30 @@ bool open_camera(ACameraManager* manager, Stream& s) {
         s.dead = true;
         return false;
     }
-    const Metadata& info = *s.source->info;
-    const auto orientation = info.get(ACAMERA_SENSOR_ORIENTATION);
-    s.mount = orientation.count ? (orientation.data.i32[0] + 270) % 360 : 0;
-    s.scaler_rotate = -1;
-    s.rotation = s.mount;
-    // Always said where there is a choice: the template's AUTO leaves it to cameraserver.
-    if (info.get(ACAMERA_SCALER_AVAILABLE_ROTATE_AND_CROP_MODES).count) {
-        const int wanted = s.mount / 90;  // NONE, 90, 180, 270
-        if (info.has_u8(ACAMERA_SCALER_AVAILABLE_ROTATE_AND_CROP_MODES, wanted)) {
-            s.scaler_rotate = wanted;
-            s.rotation = 0;
-        } else {
-            s.scaler_rotate = ACAMERA_SCALER_ROTATE_AND_CROP_NONE;
-        }
+    if (s.torch_fd < 0 && s.source->info->has_u8(ACAMERA_FLASH_INFO_AVAILABLE,
+                                                 ACAMERA_FLASH_INFO_AVAILABLE_TRUE)) {
+        attach_torch(s);
     }
+    s.tele = s.wanted_tele();
+    if (s.tele >= 0) {
+        const Tele& t = s.teles[s.tele];
+        auto info = characteristics(manager, t.id.c_str());
+        auto source = info ? make_source(t.id.c_str(), std::move(info), t.zoom) : nullptr;
+        if (!source) return without_tele(manager, s);
+        s.source = std::move(source);
+    }
+    const Metadata& info = *s.source->info;
+    const Rotation turn = rotation_of(info);
+    s.mount = turn.mount;
+    s.scaler_rotate = turn.scaler;
+    s.rotation = turn.left;
     const auto range = info.get(ACAMERA_CONTROL_ZOOM_RATIO_RANGE);
     const float guest = s.guest_zoom;
     s.zoom = s.source->zoom;
+    float max_zoom = 1.0f;
     if (range.count >= 2) {
-        s.max_zoom = max_guest_zoom(s.source->zoom, range.data.f[1]);
+        max_zoom = max_guest_zoom(s.source->zoom, range.data.f[1]);
         if (guest > 0) s.zoom = zoom_ratio(s.source->zoom, guest, range.data.f[0], range.data.f[1]);
-    } else {
-        s.max_zoom = 1.0f;
-    }
-
-    if (info.has_u8(ACAMERA_FLASH_INFO_AVAILABLE, ACAMERA_FLASH_INFO_AVAILABLE_TRUE)) {
-        attach_torch(s);
     }
 
     ACameraDevice_StateCallbacks callbacks{};
@@ -738,13 +879,18 @@ bool open_camera(ACameraManager* manager, Stream& s) {
     if (status != ACAMERA_OK) {
         ALOGW("cannot open camera %s: %d", s.source->id.c_str(), status);
         s.device = nullptr;
-        return false;
+        return s.tele >= 0 ? without_tele(manager, s) : false;
     }
 
     const bool first = s.sent_preview.empty();
     Size still = first ? s.source->still : s.sent_still;
     Size preview = first ? preview_size(s.source->sizes) : s.sent_preview;
     if (preview.empty()) preview = still;
+    if (s.tele >= 0) {
+        // Its own largest still of that shape, scaled up (on_image); without one, a preview's.
+        const Size own = same_shape(s.source->sizes, still, preview);
+        still = own.empty() ? preview : own;
+    }
     bool with_still = !(still == preview);
     bool ok = configure(s, preview, still, with_still);
     if (!ok && first) {
@@ -761,6 +907,7 @@ bool open_camera(ACameraManager* manager, Stream& s) {
         still = preview;
         ok = configure(s, preview, still, false);
     }
+    if (!ok && s.tele >= 0) return without_tele(manager, s);
     if (!ok) {
         ALOGW("cannot configure camera %s", s.source->id.c_str());
         s.dead = true;  // as it would fail again
@@ -780,6 +927,12 @@ bool open_camera(ACameraManager* manager, Stream& s) {
         s.camera_id = s.source->id;
         s.sent_still = still;
         s.sent_preview = preview;
+    }
+    if (first) {
+        // Before the zoom connection reads the largest factor, which the telephoto lenses raise.
+        if (s.lens == kBack) s.teles = find_teles(manager, *s.source, preview);
+        for (const Tele& t : s.teles) max_zoom = std::max(max_zoom, t.max);
+        s.max_zoom = max_zoom;
     }
     ALOGI("camera %s preview %dx%d still %dx%d rotation %d/%d zoom %g", s.source->id.c_str(),
           preview.width, preview.height, still.width, still.height, s.mount, s.rotation, s.zoom);
@@ -833,6 +986,7 @@ void fire(Stream& s) {
     }
     s.shots_deadline = 0;
     for (; s.shots > 0; s.shots--) {
+        s.stills++;  // before the picture can come
         if (!submit(s, false, true)) {
             s.lost = true;
             return;
@@ -891,6 +1045,11 @@ void serve_stream(int fd, int lens) {
             }
             if (paused) continue;
             if (s.lost) {
+                // An error of a telephoto camera's: the main one from here on.
+                if (s.tele >= 0 && s.errors > 0) {
+                    s.teles[s.tele].failed = true;
+                    s.errors = 0;
+                }
                 // The guest stays: iOS does not reconnect a cut stream.
                 s.release();
                 if (retry_at == 0) {
@@ -908,6 +1067,11 @@ void serve_stream(int fd, int lens) {
                     retry_at = 0;
                     if (!open_camera(manager, s)) s.lost = true;
                 }
+                continue;
+            }
+            // The zoom has reached a telephoto lens, or left it.
+            if (s.wanted_tele() != s.tele && !s.still_due()) {
+                if (!open_camera(manager, s)) s.lost = true;
                 continue;
             }
             if (s.scanning && now_ms() >= s.scan_end) release_focus(s);

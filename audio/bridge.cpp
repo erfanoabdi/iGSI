@@ -80,7 +80,7 @@ void volumeLink(const std::string& path) {
 
 constexpr int kTargetMs = 25;   // cushion before playing: absorbs a 21.3 ms guest IO cycle
 constexpr int kMaxLagMs = 120;  // older samples are dropped beyond this
-// The phone's output takes a while to start from standby (650 ms seen on the test phone). What
+// The phone's output takes a while to start from standby (650 ms has been seen). What
 // iOS sends meanwhile is kept, or the start of every sound is lost, and a short one altogether.
 // The lag allowed above applies once this much has been played.
 constexpr int kBacklogMs = 1500;

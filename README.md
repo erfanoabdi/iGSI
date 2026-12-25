@@ -12,7 +12,7 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 
 ## Status
 
-Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
+Experimental. iOS boots, draws and reaches Wi-Fi on the hardware it was developed on. Much of
 it has not been tried on real hardware. Not supported yet: camera.
 
 ## Required patch
@@ -84,7 +84,7 @@ There is no network location: the first position can take minutes, outdoors.
 ## Bluetooth
 
 iOS's own Bluetooth on the phone's controller, only for the iPhone's iOS. The controller runs and
-scans on the test phone; not yet seen working in iOS. Where it does not start, Bluetooth is on in
+scans; not yet seen working in iOS. Where it does not start, Bluetooth is on in
 iOS and finds nothing. Call audio is not carried.
 
 ## Sleep
