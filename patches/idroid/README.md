@@ -131,6 +131,8 @@ Upstream's decoder factory, code of `ikernel` that runs as the guest's, opened
 `/dev/idroid-avc` (and `-hevc`) with the name in `ikernel`'s own image, below the guest's 4 GiB.
 `open` refused it with `EFAULT`, the factory fell back to iOS's software decoder without a word,
 and `--avc-decoder` and `--hevc-decoder` did nothing. It now passes a copy on the guest's stack.
+
+
 Not in `prebuilt/` yet.
 
 ## modem.patch: an iPhone's modem (stage 1)
