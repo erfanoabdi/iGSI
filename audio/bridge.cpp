@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <time.h>
 
 #include <algorithm>
@@ -42,6 +43,8 @@ int64_t nowMs() {
 
 // iOS's level until it says (what its audio driver starts from).
 std::atomic<float> gVolume{0.75f};
+// iOS plays to its receiver (the earpiece), not its speaker.
+std::atomic<bool> gReceiver{false};
 
 // Android's speaker curve for media: percent of the slider to millibels. iOS's level picks
 // the loudness the same step of Android's media volume would have.
@@ -58,6 +61,41 @@ float gainFor(float volume) {
     return powf(10, mb / 2000);
 }
 
+// The link to the guest's driver, for what it is told (call.h's hostHello).
+std::mutex gLinkLock;
+int gLink = -1;
+
+igsi::audio::Wired wired() {
+    return igsi::audio::parseWired(android::base::GetProperty(igsi::audio::kWiredProperty, ""));
+}
+
+void tellGuest() {
+    std::lock_guard<std::mutex> hold(gLinkLock);
+    if (gLink < 0) return;
+    const struct {
+        uint32_t magic;
+        float value;
+    } record = {kVolumeMagic, igsi::audio::hostHello(wired())};
+    send(gLink, &record, sizeof record, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+void setLink(int fd) {
+    std::lock_guard<std::mutex> hold(gLinkLock);
+    gLink = fd;
+}
+
+// Headphones come and go.
+void watchHeadphones() {
+    uint32_t serial = 0;
+    bool last = wired().any();
+    for (;;) {
+        __system_property_wait(nullptr, serial, &serial, nullptr);
+        const bool now = wired().any();
+        if (now != last) tellGuest();
+        last = now;
+    }
+}
+
 void volumeLink(const std::string& path) {
     for (;;) {
         const int fd = connectUnix(path);
@@ -66,8 +104,19 @@ void volumeLink(const std::string& path) {
                 uint32_t magic;
                 float volume;
             } record;
+            setLink(fd);
+            tellGuest();
             while (readFully(fd, &record, sizeof record)) {
                 if (record.magic != kVolumeMagic && record.magic != kVolumeReplayMagic) continue;
+                if (const auto f = igsi::audio::parseCallSpeaker(record.volume)) {
+                    android::base::SetProperty(igsi::audio::kSpeakerProperty, f->value ? "1" : "0");
+                    ALOGI("call on speaker: %d", f->value);
+                    continue;
+                }
+                if (const auto f = igsi::audio::parseReceiver(record.volume)) {
+                    gReceiver = f->value;
+                    continue;
+                }
                 const auto level = igsi::audio::parseLevel(record.volume);
                 if (level.percent < 0) continue;
                 if (!level.call) gVolume = record.volume;
@@ -77,6 +126,7 @@ void volumeLink(const std::string& path) {
                                            std::to_string(level.percent));
                 ALOGI("%svolume %d%%", level.call ? "call " : "", level.percent);
             }
+            setLink(-1);
             close(fd);
         }
         sleep(1);
@@ -174,13 +224,17 @@ void onError(AAudioStream*, void* user, aaudio_result_t error) {
     static_cast<Speaker*>(user)->disconnected = true;
 }
 
-AAudioStream* openSpeaker(Speaker* speaker, int rate, int channels) {
+// For the receiver: the stream of a voice, which audio policy gives to the earpiece (or to
+// headphones).
+AAudioStream* openSpeaker(Speaker* speaker, int rate, int channels, bool receiver) {
     AAudioStreamBuilder* builder;
     if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK) return nullptr;
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setSampleRate(builder, rate);
     AAudioStreamBuilder_setChannelCount(builder, channels);
-    AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_MEDIA);
+    AAudioStreamBuilder_setUsage(
+            builder, receiver ? AAUDIO_USAGE_VOICE_COMMUNICATION : AAUDIO_USAGE_MEDIA);
+    if (receiver) AAudioStreamBuilder_setContentType(builder, AAUDIO_CONTENT_TYPE_SPEECH);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setDataCallback(builder, onData, speaker);
     AAudioStreamBuilder_setErrorCallback(builder, onError, speaker);
@@ -214,6 +268,7 @@ void playFrom(int fd) {
     speaker.ring.resize(static_cast<size_t>(rate) * kBacklogMs / 1000 * channels);
     AAudioStream* stream = nullptr;
     bool playing = false;
+    bool receiver = false;  // what `stream` was opened for
     int64_t last = 0;
     std::vector<uint8_t> in(1 << 14);
     std::vector<float> samples;
@@ -243,14 +298,19 @@ void playFrom(int fd) {
             speaker.push(samples.data(), count);
             last = nowMs();
         }
-        if (speaker.disconnected.exchange(false) && stream != nullptr) {
+        // Speaker and receiver are two outputs.
+        const bool moved = stream != nullptr && receiver != gReceiver;
+        if ((speaker.disconnected.exchange(false) || moved) && stream != nullptr) {
             AAudioStream_close(stream);  // the output changed: open the new one
             stream = nullptr;
             playing = false;
         }
         const bool active = nowMs() - last < kIdleMs || !speaker.empty();
         if (active && !playing) {
-            if (stream == nullptr) stream = openSpeaker(&speaker, rate, channels);
+            if (stream == nullptr) {
+                receiver = gReceiver;
+                stream = openSpeaker(&speaker, rate, channels, receiver);
+            }
             if (stream != nullptr) {
                 const aaudio_result_t r = AAudioStream_requestStart(stream);
                 playing = r == AAUDIO_OK;
@@ -422,6 +482,7 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     umask(077);
     std::thread volume(volumeLink, dir + "/volume.sock");
+    std::thread headphones(watchHeadphones);
     std::thread mic(micLink, dir);
     setpriority(PRIO_PROCESS, 0, -16);
     speakerLink(dir + "/tmp/audio.sock");

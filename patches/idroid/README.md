@@ -303,3 +303,25 @@ iOS stores it there during a call is inferred. It changes `guest.tar`'s `iDroidA
 with `scripts/build-audio.sh` in the patched source and replace that one file in the archive.
 Never run on a phone.
 
+
+## audio-routes.patch: the receiver and the speaker button
+
+The guest's audio driver adds a second built-in device, `Receiver`, on an iPhone. Virtual Audio
+knows its built-in devices by their names (read from 24B156's `VirtualAudio`), so iOS has an
+earpiece: calls go there, and the speaker button has two routes to switch between. `igsi-audio`
+plays the receiver's samples as a voice stream, which Android gives to the earpiece. On the
+volume link the driver also says which of the two plays, whether iOS's call is on the speaker
+(`AVSystemController`'s active route while the active category is `PhoneCall`), and the active
+route's call volume. `igsi-audio-services` then prefers the phone's speaker for the call. It goes
+after `call-volume.patch` and changes `guest.tar`'s `iDroidAudio.driver` only. Builds; never run
+on a phone, so none of the above is seen to work, a rejected or unusable `Receiver` included.
+
+## audio-headphones.patch: headphones as iOS sees them
+
+While `igsi-audio` says headphones are in the jack or on USB, the driver has a third device,
+`Headphones`, of USB transport with a volume and a mute control, as `VirtualAudio` wants of a
+headphones port: iOS shows headphones, plays there, keeps their volume apart and pauses when
+they go. It goes after `audio-routes.patch`. Without it sound still reaches headphones, as
+Android routes the media stream there, but iOS goes on believing it plays on the speaker.
+Builds; never run on a phone: whether Virtual Audio takes the device is not known. iOS records
+from the built-in microphone by name, though Android takes a headset's.

@@ -16,8 +16,13 @@ struct Log : Policy {
     void scoDevices(const std::string& a, bool c) override {
         said.push_back((c ? "connect " : "disconnect ") + a.substr(0, 2));
     }
+    void wiredDevices(const Wired& w, bool c) override {
+        said.push_back((c ? "plug " : "unplug ") + formatWired(w));
+    }
     void halParameters(const std::string& p) override { said.push_back(p); }
-    void preferSco(const std::string& a) override { said.push_back("prefer " + a.substr(0, 2)); }
+    void prefer(Output o, const std::string& a) override {
+        said.push_back("prefer " + (o == Output::kSpeaker ? "speaker" : a.substr(0, 2)));
+    }
     void voiceVolume(int i) override { said.push_back("volume " + std::to_string(i)); }
     void micMute(bool m) override { said.push_back(m ? "mute" : "unmute"); }
     std::vector<std::string> take() {
@@ -115,5 +120,81 @@ int main() {
     audio.apply(s, log);
     said = log.take();
     assert(said.front() == "prefer " && said.back() == "unmute" && said.size() == 11);
+    // ---- headphones ----
+    assert(jackOf(false, false, false) == kNoJack && jackOf(true, false, false) == kHeadphones);
+    assert(jackOf(true, true, false) == kHeadset && jackOf(false, false, true) == kLineOut);
+    assert(jackOf(false, true, false) == kNoJack);
+    assert(!parseWired("").any() && !parseWired("9 0 0 0").any());
+    assert((parseWired("2 1 0 1") == Wired{kHeadset, 1, 0, true}));
+    assert(parseWired(formatWired({kNoJack, 2, 3, false})) == (Wired{kNoJack, 2, 3, false}));
+    assert(usbAddress(1, 0) == "card=1;device=0");
+    int card, device;
+    bool capture;
+    assert(parsePcm("pcmC1D0p", &card, &device, &capture) && card == 1 && device == 0 && !capture);
+    assert(parsePcm("pcmC12D3c", &card, &device, &capture) && card == 12 && capture);
+    assert(!parsePcm("controlC0", &card, &device, &capture));
+    assert(!parsePcm("pcmC0D0x", &card, &device, &capture));
+
+    s = {};
+    audio.apply(s, log);
+    log.take();
+    s.wired = {kHeadset, -1, 0, false};
+    audio.apply(s, log);
+    assert((log.take() == Said{"plug 2 -1 0 0"}));
+    // USB beside it, and out again: the jack stays.
+    s.wired.card = 1;
+    audio.apply(s, log);
+    assert((log.take() == Said{"plug 0 1 0 0"}));
+    s.wired.card = -1;
+    audio.apply(s, log);
+    assert((log.take() == Said{"unplug 0 1 0 0"}));
+    // A new audioserver hears of it again.
+    audio.reset();
+    audio.apply(s, log);
+    said = log.take();
+    assert(std::count(said.begin(), said.end(), "plug 2 -1 0 0") == 1);
+    s.wired = {};
+    audio.apply(s, log);
+    assert((log.take() == Said{"unplug 2 -1 0 0"}));
+    // ---- the speaker button ----
+    assert(!parseCallSpeaker(0.5f) && !parseCallSpeaker(3) && !parseCallSpeaker(6));
+    assert(!parseCallSpeaker(4)->value && parseCallSpeaker(5)->value);
+    assert(!parseReceiver(6)->value && parseReceiver(7)->value && !parseReceiver(5));
+    assert(parseLevel(4).percent == -1 && parseLevel(7).percent == -1);
+
+    assert(hostHello({}) == 10 && hostHello({kHeadset}) == 11 && hostHello({kNoJack, 1}) == 11);
+
+    audio.reset();
+    s = {};
+    audio.apply(s, log);
+    log.take();
+    // Said outside a call: nothing.
+    s.speaker = true;
+    audio.apply(s, log);
+    assert(log.take().empty());
+    // In one: before the mode, and back.
+    s.call = true;
+    audio.apply(s, log);
+    assert((log.take() == Said{"prefer speaker", "volume 13", "call"}));
+    s.speaker = false;
+    audio.apply(s, log);
+    assert((log.take() == Said{"prefer "}));
+    s.speaker = true;
+    audio.apply(s, log);
+    assert((log.take() == Said{"prefer speaker"}));
+    // A headset takes the call from the speaker, and gives it back when it goes.
+    s.sco = {"11:22:33:44:55:66", false};
+    audio.apply(s, log);
+    said = log.take();
+    assert(std::count(said.begin(), said.end(), "prefer 11") == 1 &&
+           std::count(said.begin(), said.end(), "prefer speaker") == 0);
+    s.sco = {};
+    audio.apply(s, log);
+    said = log.take();
+    assert(said.front() == "prefer " && std::count(said.begin(), said.end(), "prefer speaker") == 1);
+    // The call ends: the speaker goes with it, and the level is full again.
+    s.call = false;
+    audio.apply(s, log);
+    assert((log.take() == Said{"normal", "prefer ", "volume 15"}));
     puts("ok");
 }

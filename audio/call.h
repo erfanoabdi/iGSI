@@ -10,12 +10,16 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
+
+#include "wired.h"
 
 namespace igsi::audio {
 
 // Where the others say what is going on (system properties).
 constexpr char kCallProperty[] = "igsi.call";            // "1": a call has sound (cellular/)
 constexpr char kMuteProperty[] = "igsi.call.mute";       // "1": iOS's mute button (cellular/)
+constexpr char kSpeakerProperty[] = "igsi.call.speaker";  // "1": iOS's call is on speaker (bridge.cpp)
 constexpr char kScoProperty[] = "igsi.bluetooth.sco";    // "AA:BB:CC:DD:EE:FF nb|wb" (bluetooth/)
 constexpr char kVolumeProperty[] = "igsi.audio.volume";  // iOS's level in percent (bridge.cpp)
 constexpr char kCallVolumeProperty[] = "igsi.audio.call_volume";  // and its level for calls
@@ -39,9 +43,11 @@ inline Sco parseSco(const std::string& s) {
 struct State {
     bool call = false;
     bool muted = false;
+    bool speaker = false;  // the speaker button
     Sco sco;
     int volume = 75;      // percent, the media's
     int callVolume = -1;  // percent; -1: iOS has not said one
+    Wired wired;
 };
 
 inline int parseVolume(const std::string& s) {
@@ -76,14 +82,39 @@ inline Level parseLevel(float v) {
     return {};
 }
 
+// What else the guest's driver says on the volume link, past the levels: 4/5, iOS's call is
+// off/on the speaker; 6/7, what iOS plays now comes from its speaker/receiver.
+struct Flag {
+    bool value;
+};
+
+inline std::optional<Flag> parseFlag(float v, float off) {
+    if (v == off) return Flag{false};
+    if (v == off + 1) return Flag{true};
+    return {};
+}
+
+inline std::optional<Flag> parseCallSpeaker(float v) { return parseFlag(v, 4); }
+inline std::optional<Flag> parseReceiver(float v) { return parseFlag(v, 6); }
+
+// What the host says to the guest's driver on the same link, on connecting and on a change: 10,
+// nothing is plugged in; 11, headphones are. The driver answers with all of the above.
+inline float hostHello(const Wired& wired) { return 10 + wired.any(); }
+
+// Where the sound of calls is to go. kDefault: Android's choice, which is the earpiece, or
+// headphones where there are some.
+enum class Output { kDefault, kSpeaker, kSco };
+
 class Policy {
   public:
     virtual ~Policy() = default;
     virtual void phoneState(bool inCall) = 0;
     virtual void scoDevices(const std::string& address, bool connected) = 0;
+    // A jack's devices or a USB card's (one of the two is set).
+    virtual void wiredDevices(const Wired& wired, bool connected) = 0;
     virtual void halParameters(const std::string& pairs) = 0;
-    // The device for calls, and what follows them. No address: Android's choice.
-    virtual void preferSco(const std::string& address) = 0;
+    // The device for calls, and what follows them. The address is a headset's.
+    virtual void prefer(Output output, const std::string& address) = 0;
     virtual void voiceVolume(int index) = 0;
     virtual void micMute(bool muted) = 0;
 };
@@ -95,10 +126,20 @@ class CallAudio {
         const bool callEnds = !want.call && (!mCall || *mCall);
         if (callEnds) policy.phoneState(false);
 
+        // The jack and the USB card each on their own: one comes and goes while the other stays.
+        const Wired jack{want.wired.jack};
+        const Wired usb{kNoJack, want.wired.card, want.wired.device, want.wired.usbMic};
+        for (auto [now, last] : {std::pair{jack, &mJack}, std::pair{usb, &mUsb}}) {
+            if (*last == now) continue;
+            if (*last && (*last)->any()) policy.wiredDevices(**last, false);
+            if (now.any()) policy.wiredDevices(now, true);
+            *last = now;
+        }
+
         if (!mSco || *mSco != want.sco) {
             // Also when nothing is known: the HAL may still have an earlier link's.
             if (!mSco || !mSco->address.empty()) {
-                policy.preferSco("");
+                prefer(policy, Output::kDefault, "");
                 policy.halParameters("BT_SCO=off");
                 policy.halParameters("A2dpSuspended=false");
                 if (mSco) policy.scoDevices(mSco->address, false);
@@ -109,10 +150,15 @@ class CallAudio {
                                      (want.sco.wideband ? "on" : "off"));
                 policy.halParameters("A2dpSuspended=true");
                 policy.halParameters("BT_SCO=on");
-                policy.preferSco(want.sco.address);
+                prefer(policy, Output::kSco, want.sco.address);
             }
             mSco = want.sco;
             mVolume.reset();  // the level is kept for each device
+        }
+
+        // A headset's link comes first: iOS moves the call to the speaker by dropping it.
+        if (want.sco.address.empty()) {
+            prefer(policy, want.call && want.speaker ? Output::kSpeaker : Output::kDefault, "");
         }
 
         // Before the mode, so that a call does not start at another level.
@@ -120,6 +166,11 @@ class CallAudio {
             const int index = voiceIndex(want.callVolume, want.volume);
             if (mVolume != index) policy.voiceVolume(index);
             mVolume = index;
+        } else if (mVolume && *mVolume != kVolumeSteps) {
+            // Back to full: what iOS plays to its receiver outside calls has iOS's level applied
+            // to the samples already (bridge.cpp).
+            policy.voiceVolume(kVolumeSteps);
+            mVolume = kVolumeSteps;
         }
 
         if (want.call && (!mCall || !*mCall)) policy.phoneState(true);
@@ -138,13 +189,26 @@ class CallAudio {
         mSco.reset();
         mVolume.reset();
         mMuted.reset();
+        mJack.reset();
+        mUsb.reset();
+        mOutput.reset();
     }
 
   private:
+    void prefer(Policy& policy, Output output, const std::string& address) {
+        if (mOutput == output && mAddress == address) return;
+        policy.prefer(output, address);
+        mOutput = output;
+        mAddress = address;
+    }
+
     std::optional<bool> mCall;
     std::optional<Sco> mSco;
     std::optional<int> mVolume;
     std::optional<bool> mMuted;
+    std::optional<Wired> mJack, mUsb;
+    std::optional<Output> mOutput;
+    std::string mAddress;
 };
 
 }  // namespace igsi::audio

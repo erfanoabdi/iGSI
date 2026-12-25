@@ -1,0 +1,383 @@
+diff --git a/guest/audio/idroid_audio.c b/guest/audio/idroid_audio.c
+index dbf485a7..8be89676 100644
+--- a/guest/audio/idroid_audio.c
++++ b/guest/audio/idroid_audio.c
+@@ -50,9 +50,10 @@ enum { kSpeaker, kDeviceCount };
+ #else
+ enum {
+   kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjActuator, kObjActuatorStream,
+-  kObjMic, kObjInput, kObjSource, kObjReceiver, kObjReceiverStream
++  kObjMic, kObjInput, kObjSource, kObjReceiver, kObjReceiverStream,
++  kObjPhones, kObjPhonesStream, kObjPhonesVolume, kObjPhonesMute
+ };
+-enum { kSpeaker, kActuator, kInput, kReceiver, kDeviceCount };  // the devices, as the arrays below have them
++enum { kSpeaker, kActuator, kInput, kReceiver, kPhones, kDeviceCount };  // the devices, as the arrays below have them
+ #endif
+ 
+ #define kDeviceUID CFSTR("Speaker")
+@@ -62,6 +63,10 @@ enum { kSpeaker, kActuator, kInput, kReceiver, kDeviceCount };  // the devices,
+ // The earpiece: with it iOS plays calls there and has a speaker button that does something.
+ // Virtual Audio knows the built-in devices by these names.
+ #define kReceiverUID CFSTR("Receiver")
++// Headphones in the phone's jack or on USB, there while the host says so: a USB device to
++// Virtual Audio, as an iPhone's own wired ones are, which shows them, moves the sound to them
++// and pauses when they go.
++#define kPhonesUID CFSTR("iDroidHeadphones")
+ #endif
+ #define kSampleRate 48000.0
+ #define kChannels 2
+@@ -298,19 +303,34 @@ static float system_volume(void) { return category_volume(kVolumeValueKey); }
+ // What the host says: who is there to listen, on every connection.
+ #define kHostHello 10.0f
+ 
+-static atomic_bool gSpeakerRunning, gReceiverRunning;
++static atomic_bool gSpeakerRunning, gReceiverRunning, gPhonesRunning;
++static atomic_bool gPhones;  // plugged in
++static atomic_bool gPhonesMuted;
++static float gPhonesVolume = 0.5f;  // guarded by gLock: iOS sets it, as a device's own control
++
++// Headphones that are there and that iOS plays to.
++static bool phones_active(void) { return atomic_load(&gPhones) && atomic_load(&gPhonesRunning); }
+ 
+ // iOS's level for the route that plays, where that is not the speaker; -1: not known.
+ static _Atomic float gRouteVolume = -1;
+ 
+ // The receiver has the output while it alone runs: the two share one link to the host.
+-static bool receiver_active(void) { return atomic_load(&gReceiverRunning) && !atomic_load(&gSpeakerRunning); }
++static bool receiver_active(void) {
++  return atomic_load(&gReceiverRunning) && !atomic_load(&gSpeakerRunning) && !phones_active();
++}
+ 
+ static void receiver_report(void) { volume_report(kReceiverBase + receiver_active()); }
+ 
+ // The level of what the host plays: iOS keeps one for each route.
+ static float media_volume(void) {
+   const float route = atomic_load(&gRouteVolume);
++  if (phones_active()) {
++    if (route >= 0) return route;
++    pthread_mutex_lock(&gLock);
++    const float v = gPhonesVolume;  // until MediaExperience says one
++    pthread_mutex_unlock(&gLock);
++    return v;
++  }
+   return receiver_active() && route >= 0 ? route : gVolume;
+ }
+ 
+@@ -396,7 +416,7 @@ static void call_poll(void) {
+       told = true;
+     }
+     if (!call) gCallVolume = -1;  // the next call says its level anew
+-    if (!call && receiver_active() && v >= 0 && v <= 1 && v != atomic_load(&gRouteVolume)) {
++    if (!call && (receiver_active() || phones_active()) && v >= 0 && v <= 1 && v != atomic_load(&gRouteVolume)) {
+       atomic_store(&gRouteVolume, v);
+       told = true;
+     }
+@@ -437,6 +457,27 @@ static void report_all(void) {
+   media_report();
+ }
+ 
++// The device list changes with them.
++static void phones_plugged(bool in) {
++  if (!gHasReceiver || atomic_exchange(&gPhones, in) == in) return;  // an iPhone's only
++  os_log(gLog, "headphones: %d", in);
++  if (!in) {
++    // The IO of a device that has gone need not be stopped, and the speaker waits on it.
++    pthread_mutex_lock(&gLock);
++    gIOClients[kPhones] = 0;
++    pthread_mutex_unlock(&gLock);
++    atomic_store(&gPhonesRunning, false);
++    atomic_store(&gPhonesMuted, false);
++    atomic_store(&gRouteVolume, -1);
++  }
++  if (gHost) {
++    static const AudioObjectPropertyAddress list[2] = {
++        {kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
++        {kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
++    };
++    gHost->PropertiesChanged(gHost, kObjPlugIn, 2, list);
++  }
++}
+ // Half a second's pace: the HUD and the players change it, no notification comes to a HAL
+ // plug-in.
+ static void* volume_reader(void* arg) {
+@@ -458,7 +499,10 @@ static void* volume_reader(void* arg) {
+           float v;
+           memcpy(&magic, r, 4);
+           memcpy(&v, r + 4, 4);
+-          if (magic == kVolumeMagic && (v == kHostHello || v == kHostHello + 1)) report_all();
++          if (magic == kVolumeMagic && (v == kHostHello || v == kHostHello + 1)) {
++            phones_plugged(v == kHostHello + 1);
++            report_all();
++          }
+           if (magic == kVolumeMagic && v >= 0 && v <= 1) {
+             float d = v > gVolume ? v - gVolume : gVolume - v;
+             if (gVolume < 0 || d > 0.002f) {
+@@ -488,6 +532,13 @@ static void* volume_reader(void* arg) {
+ 
+ // ---- properties ----
+ 
++#if !IDROID_AUDIO_MAC
++// The headphones' level control: its scale is linear in decibels.
++#define kPhonesMinDB (-96.0f)
++static float phones_db(float v) { return kPhonesMinDB * (1 - (v < 0 ? 0 : v > 1 ? 1 : v)); }
++static float phones_scalar(float db) { return db <= kPhonesMinDB ? 0 : db >= 0 ? 1 : 1 - db / kPhonesMinDB; }
++#endif
++
+ // One value of a fixed size.
+ #define PUT(type, value)                                                \
+   do {                                                                  \
+@@ -534,23 +585,28 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+   AudioObjectID kDevices[kDeviceCount] = {kObjDevice, kObjActuator};
+   UInt32 count = 2;
+   if (gHasReceiver) kDevices[count++] = kObjReceiver;
++  if (atomic_load(&gPhones)) kDevices[count++] = kObjPhones;
+   if (mic_available()) kDevices[count++] = kObjInput;
+   const bool input = object == kObjInput || object == kObjMic || object == kObjSource;
+   const bool receiver = object == kObjReceiver || object == kObjReceiverStream;
++  const bool phones = object >= kObjPhones && object <= kObjPhonesMute;
++  if (phones && !atomic_load(&gPhones)) return kAudioHardwareBadObjectError;
+   if (input && !mic_available()) return kAudioHardwareBadObjectError;
+   if (receiver && !gHasReceiver) return kAudioHardwareBadObjectError;
+   const int index = input                                                    ? kInput
+                     : object == kObjActuator || object == kObjActuatorStream ? kActuator
+                     : receiver                                               ? kReceiver
++                    : phones                                                 ? kPhones
+                                                                              : kSpeaker;
+-  const CFStringRef uid = input ? kMicUID : index == kActuator ? kActuatorUID : receiver ? kReceiverUID : kDeviceUID;
++  const CFStringRef uid = input ? kMicUID : index == kActuator ? kActuatorUID : receiver ? kReceiverUID
++                          : phones ? kPhonesUID : kDeviceUID;
+   const AudioStreamBasicDescription* format =
+       input ? &kStereoFormat : index == kActuator ? &kActuatorFormat : speaker_format();
+   const UInt32 channels = format->mChannelsPerFrame;
+   const AudioObjectID device[1] = {input ? kObjInput : index == kActuator ? kObjActuator
+-                                   : receiver ? kObjReceiver : kObjDevice};
++                                   : receiver ? kObjReceiver : phones ? kObjPhones : kObjDevice};
+   const AudioObjectID stream[1] = {input ? kObjMic : index == kActuator ? kObjActuatorStream
+-                                   : receiver ? kObjReceiverStream : kObjStream};
++                                   : receiver ? kObjReceiverStream : phones ? kObjPhonesStream : kObjStream};
+ #endif
+   const bool present = input ? a->mScope == kAudioObjectPropertyScopeInput || a->mScope == kAudioObjectPropertyScopeGlobal
+                              : output_side;
+@@ -574,6 +630,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+           if (wanted && CFEqual(wanted, kActuatorUID)) found = kObjActuator;
+           if (wanted && mic_available() && CFEqual(wanted, kMicUID)) found = kObjInput;
+           if (wanted && gHasReceiver && CFEqual(wanted, kReceiverUID)) found = kObjReceiver;
++          if (wanted && atomic_load(&gPhones) && CFEqual(wanted, kPhonesUID)) found = kObjPhones;
+ #endif
+           PUT(AudioObjectID, found);
+         }
+@@ -598,6 +655,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+     case kObjInput:
+     case kObjActuator:
+     case kObjReceiver:
++    case kObjPhones:
+ #endif
+     case kObjDevice:
+       switch (a->mSelector) {
+@@ -607,12 +665,17 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+ #if IDROID_AUDIO_MAC
+         case kAudioObjectPropertyName: PUT(CFStringRef, CFSTR("iDroid Speakers"));
+ #else
+-        case kAudioObjectPropertyName: PUT(CFStringRef, uid);
++        case kAudioObjectPropertyName: PUT(CFStringRef, phones ? CFSTR("Headphones") : uid);
+ #endif
+         case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
+         case kAudioDevicePropertyDeviceUID: PUT(CFStringRef, uid);
+         case kAudioDevicePropertyModelUID: PUT(CFStringRef, CFSTR("iDroidAudio"));
++#if IDROID_AUDIO_MAC
+         case kAudioDevicePropertyTransportType: PUT(UInt32, kAudioDeviceTransportTypeBuiltIn);
++#else
++        case kAudioDevicePropertyTransportType:
++          PUT(UInt32, phones ? kAudioDeviceTransportTypeUSB : kAudioDeviceTransportTypeBuiltIn);
++#endif
+         case kAudioDevicePropertyRelatedDevices: return put_array(device, 1, sizeof(AudioObjectID), inSize, outSize, out);
+         case kAudioDevicePropertyClockDomain: PUT(UInt32, 0);
+         case kAudioDevicePropertyDeviceIsAlive: PUT(UInt32, 1);
+@@ -627,7 +690,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+ #if IDROID_AUDIO_MAC
+           PUT(UInt32, present);
+ #else
+-          PUT(UInt32, present && (input || index == kSpeaker || index == kReceiver));  // no sound on the motor
++          PUT(UInt32, present && (input || index == kSpeaker || index == kReceiver || index == kPhones));  // no sound on the motor
+ #endif
+         case kAudioDevicePropertyLatency:
+         case kAudioDevicePropertySafetyOffset: PUT(UInt32, 0);
+@@ -655,10 +718,16 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+             static const AudioObjectID children[] = {kObjMic, kObjSource};
+             return put_array(children, present ? 2 : 0, sizeof(AudioObjectID), inSize, outSize, out);
+           }
++          if (phones) {
++            static const AudioObjectID children[] = {kObjPhonesStream, kObjPhonesVolume, kObjPhonesMute};
++            return put_array(children, present ? 3 : 0, sizeof(AudioObjectID), inSize, outSize, out);
++          }
+           // fall through
+         case kAudioDevicePropertyStreams: return put_array(stream, present, sizeof(AudioObjectID), inSize, outSize, out);
+         case kAudioObjectPropertyControlList: {
+           static const AudioObjectID source = kObjSource;
++          static const AudioObjectID levels[] = {kObjPhonesVolume, kObjPhonesMute};
++          if (phones) return put_array(levels, present ? 2 : 0, sizeof(AudioObjectID), inSize, outSize, out);
+           return put_array(&source, input && present, sizeof(AudioObjectID), inSize, outSize, out);
+         }
+ #endif
+@@ -708,6 +777,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+ #if !IDROID_AUDIO_MAC
+     case kObjActuatorStream:
+     case kObjReceiverStream:
++    case kObjPhonesStream:
+     case kObjMic:
+ #endif
+       switch (a->mSelector) {
+@@ -723,7 +793,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+ #else
+           PUT(UInt32, input ? kAudioStreamTerminalTypeMicrophone :
+                       index == kActuator ? kAudioStreamTerminalTypeUnknown :
+-                      index == kReceiver ? kAudioStreamTerminalTypeReceiverSpeaker : kAudioStreamTerminalTypeSpeaker);
++                      index == kReceiver ? kAudioStreamTerminalTypeReceiverSpeaker :
++                      index == kPhones ? kAudioStreamTerminalTypeHeadphones : kAudioStreamTerminalTypeSpeaker);
+ #endif
+         case kAudioStreamPropertyStartingChannel: PUT(UInt32, 1);
+         case kAudioStreamPropertyLatency: PUT(UInt32, 0);
+@@ -790,6 +861,48 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+         case kAudioBooleanControlPropertyValue: PUT(UInt32, atomic_load(&gMuted) ? 1 : 0);
+       }
+       break;
++#else
++    case kObjPhonesVolume:
++    case kObjPhonesMute: {
++      const bool level = object == kObjPhonesVolume;
++      switch (a->mSelector) {
++        case kAudioObjectPropertyBaseClass:
++          PUT(AudioClassID, level ? kAudioLevelControlClassID : kAudioBooleanControlClassID);
++        case kAudioObjectPropertyClass:
++          PUT(AudioClassID, level ? kAudioVolumeControlClassID : kAudioMuteControlClassID);
++        case kAudioObjectPropertyOwner: PUT(AudioObjectID, kObjPhones);
++        case kAudioObjectPropertyOwnedObjects: return put_array(stream, 0, sizeof(AudioObjectID), inSize, outSize, out);
++        case kAudioControlPropertyScope: PUT(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
++        case kAudioControlPropertyElement: PUT(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
++      }
++      if (!level) {
++        if (a->mSelector == kAudioBooleanControlPropertyValue) PUT(UInt32, atomic_load(&gPhonesMuted) ? 1 : 0);
++        break;
++      }
++      switch (a->mSelector) {
++        case kAudioLevelControlPropertyScalarValue:
++        case kAudioLevelControlPropertyDecibelValue: {
++          pthread_mutex_lock(&gLock);
++          const Float32 v = gPhonesVolume;
++          pthread_mutex_unlock(&gLock);
++          PUT(Float32, a->mSelector == kAudioLevelControlPropertyScalarValue ? v : phones_db(v));
++        }
++        case kAudioLevelControlPropertyDecibelRange: {
++          static const AudioValueRange kRange = {kPhonesMinDB, 0};
++          PUT(AudioValueRange, kRange);
++        }
++        case kAudioLevelControlPropertyConvertScalarToDecibels:
++        case kAudioLevelControlPropertyConvertDecibelsToScalar:
++          *outSize = sizeof(Float32);
++          if (out) {
++            if (inSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
++            Float32* v = out;
++            *v = a->mSelector == kAudioLevelControlPropertyConvertScalarToDecibels ? phones_db(*v) : phones_scalar(*v);
++          }
++          return kAudioHardwareNoError;
++      }
++      break;
++    }
+ #endif
+     default:
+       return kAudioHardwareBadObjectError;
+@@ -809,9 +922,14 @@ static bool settable(AudioObjectID object, AudioObjectPropertySelector selector)
+   if (object == kObjMute) return selector == kAudioBooleanControlPropertyValue;
+ #else
+   if ((object == kObjInput || object == kObjMic) && !mic_available()) return false;
+-  if (object == kObjDevice || object == kObjActuator || object == kObjInput || object == kObjReceiver)
++  if (object == kObjPhonesVolume)
++    return selector == kAudioLevelControlPropertyScalarValue || selector == kAudioLevelControlPropertyDecibelValue;
++  if (object == kObjPhonesMute) return selector == kAudioBooleanControlPropertyValue;
++  if (object == kObjDevice || object == kObjActuator || object == kObjInput || object == kObjReceiver ||
++      object == kObjPhones)
+     return selector == kAudioDevicePropertyNominalSampleRate;
+-  if (object == kObjStream || object == kObjActuatorStream || object == kObjMic || object == kObjReceiverStream)
++  if (object == kObjStream || object == kObjActuatorStream || object == kObjMic || object == kObjReceiverStream ||
++      object == kObjPhonesStream)
+     return selector == kAudioStreamPropertyIsActive || selector == kAudioStreamPropertyVirtualFormat ||
+            selector == kAudioStreamPropertyPhysicalFormat;
+ #endif
+@@ -878,6 +996,34 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
+       return *(const Float64*)inData == kSampleRate ? kAudioHardwareNoError : kAudioHardwareIllegalOperationError;
+     case kAudioStreamPropertyIsActive:
+       return kAudioHardwareNoError;
++#if !IDROID_AUDIO_MAC
++    case kAudioLevelControlPropertyScalarValue:
++    case kAudioLevelControlPropertyDecibelValue: {
++      if (inDataSize != sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
++      float v = *(const Float32*)inData;
++      if (address->mSelector == kAudioLevelControlPropertyDecibelValue) v = phones_scalar(v);
++      v = v < 0 ? 0 : v > 1 ? 1 : v;
++      pthread_mutex_lock(&gLock);
++      gPhonesVolume = v;
++      pthread_mutex_unlock(&gLock);
++      atomic_store(&gRouteVolume, -1);
++      media_report();
++      if (gHost) {
++        static const AudioObjectPropertyAddress changed[2] = {
++            {kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
++            {kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
++        };
++        gHost->PropertiesChanged(gHost, object, 2, changed);
++      }
++      return kAudioHardwareNoError;
++    }
++    case kAudioBooleanControlPropertyValue: {
++      if (inDataSize != sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
++      atomic_store(&gPhonesMuted, *(const UInt32*)inData != 0);
++      if (gHost) gHost->PropertiesChanged(gHost, object, 1, address);
++      return kAudioHardwareNoError;
++    }
++#endif
+ #if IDROID_AUDIO_MAC
+     case kAudioDevicePropertyBufferFrameSize: {
+       if (inDataSize != sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+@@ -1033,6 +1179,7 @@ static int device_index(AudioObjectID device) {
+ #else
+   if (device == kObjInput) return mic_available() ? kInput : -1;
+   if (device == kObjReceiver) return gHasReceiver ? kReceiver : -1;
++  if (device == kObjPhones) return kPhones;  // its IO may stop after it has gone
+   return device == kObjDevice ? kSpeaker : device == kObjActuator ? kActuator : -1;
+ #endif
+ }
+@@ -1056,8 +1203,8 @@ static OSStatus StartIO(AudioServerPlugInDriverRef driver, AudioObjectID device,
+   UInt32 n = gIOClients[i];
+   pthread_mutex_unlock(&gLock);
+ #if !IDROID_AUDIO_MAC
+-  if (i == kSpeaker || i == kReceiver) {
+-    atomic_store(i == kSpeaker ? &gSpeakerRunning : &gReceiverRunning, true);
++  if (i == kSpeaker || i == kReceiver || i == kPhones) {
++    atomic_store(i == kSpeaker ? &gSpeakerRunning : i == kPhones ? &gPhonesRunning : &gReceiverRunning, true);
+     atomic_store(&gRouteVolume, -1);
+     receiver_report();  // before the first samples
+     media_report();
+@@ -1075,8 +1222,8 @@ static OSStatus StopIO(AudioServerPlugInDriverRef driver, AudioObjectID device,
+   UInt32 n = gIOClients[i];
+   pthread_mutex_unlock(&gLock);
+ #if !IDROID_AUDIO_MAC
+-  if ((i == kSpeaker || i == kReceiver) && n == 0) {
+-    atomic_store(i == kSpeaker ? &gSpeakerRunning : &gReceiverRunning, false);
++  if ((i == kSpeaker || i == kReceiver || i == kPhones) && n == 0) {
++    atomic_store(i == kSpeaker ? &gSpeakerRunning : i == kPhones ? &gPhonesRunning : &gReceiverRunning, false);
+     atomic_store(&gRouteVolume, -1);
+     receiver_report();
+     media_report();
+@@ -1160,7 +1307,11 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
+ #if !IDROID_AUDIO_MAC
+   // The receiver's samples go the speaker's way, and give way to the speaker's.
+   if (stream == kObjReceiverStream) {
+-    if (atomic_load(&gSpeakerRunning)) return kAudioHardwareNoError;
++    if (atomic_load(&gSpeakerRunning) || phones_active()) return kAudioHardwareNoError;
++  } else if (stream == kObjPhonesStream) {
++    if (atomic_load(&gPhonesMuted)) return kAudioHardwareNoError;
++  } else if (stream == kObjStream && phones_active()) {
++    return kAudioHardwareNoError;
+   } else
+ #endif
+   if (stream != kObjStream) return kAudioHardwareNoError;

@@ -24,21 +24,22 @@ void check(const char* what, status_t status) {
     if (status != OK) ALOGW("%s: %s", what, statusToString(status).c_str());
 }
 
-void connectDevice(audio_devices_t type, const std::string& address, bool connected) {
+void connectDevice(audio_devices_t type, const char* name, const std::string& address,
+                   bool connected) {
     const bool input = audio_is_input_device(type);
     audio_port_v7 port = {};
     port.role = input ? AUDIO_PORT_ROLE_SOURCE : AUDIO_PORT_ROLE_SINK;
     port.type = AUDIO_PORT_TYPE_DEVICE;
-    strlcpy(port.name, "Bluetooth headset", sizeof(port.name));
+    strlcpy(port.name, name, sizeof(port.name));
     port.ext.device.type = type;
     strlcpy(port.ext.device.address, address.c_str(), sizeof(port.ext.device.address));
     const auto aidl = legacy2aidl_audio_port_v7_AudioPort(port, input);
     if (!aidl.ok()) {
-        ALOGE("the headset's port: %s", statusToString(aidl.error()).c_str());
+        ALOGE("the port of %s: %s", name, statusToString(aidl.error()).c_str());
         return;
     }
-    // The vendor's policy has to declare SCO devices: an error here means it does not.
-    check(connected ? "connecting the headset" : "disconnecting the headset",
+    // The vendor's policy has to declare the device: an error here means it does not.
+    check((std::string(connected ? "connecting " : "disconnecting ") + name).c_str(),
           AudioSystem::setDeviceConnectionState(
                   connected ? AUDIO_POLICY_DEVICE_STATE_AVAILABLE
                             : AUDIO_POLICY_DEVICE_STATE_UNAVAILABLE,
@@ -54,15 +55,37 @@ class AudioserverPolicy : public Policy {
 
     void scoDevices(const std::string& address, bool connected) override {
         ALOGI("Bluetooth voice link %s", connected ? "up" : "down");
-        connectDevice(AUDIO_DEVICE_OUT_BLUETOOTH_SCO_HEADSET, address, connected);
-        connectDevice(AUDIO_DEVICE_IN_BLUETOOTH_SCO_HEADSET, address, connected);
+        constexpr char kName[] = "Bluetooth headset";
+        connectDevice(AUDIO_DEVICE_OUT_BLUETOOTH_SCO_HEADSET, kName, address, connected);
+        connectDevice(AUDIO_DEVICE_IN_BLUETOOTH_SCO_HEADSET, kName, address, connected);
+    }
+
+    void wiredDevices(const Wired& w, bool connected) override {
+        ALOGI("%s %s", w.card >= 0 ? "USB audio" : "the jack", connected ? "in" : "out");
+        if (w.card >= 0) {
+            const std::string address = usbAddress(w.card, w.device);
+            // A headset records too; what only plays may be headphones or speakers.
+            connectDevice(w.usbMic ? AUDIO_DEVICE_OUT_USB_HEADSET : AUDIO_DEVICE_OUT_USB_DEVICE,
+                          "USB audio", address, connected);
+            if (w.usbMic) {
+                connectDevice(AUDIO_DEVICE_IN_USB_HEADSET, "USB audio", address, connected);
+            }
+            return;
+        }
+        connectDevice(w.jack == kHeadset    ? AUDIO_DEVICE_OUT_WIRED_HEADSET
+                      : w.jack == kLineOut ? AUDIO_DEVICE_OUT_LINE
+                                           : AUDIO_DEVICE_OUT_WIRED_HEADPHONE,
+                      "h2w", "", connected);
+        if (w.jack == kHeadset) {
+            connectDevice(AUDIO_DEVICE_IN_WIRED_HEADSET, "h2w", "", connected);
+        }
     }
 
     void halParameters(const std::string& pairs) override {
         check(pairs.c_str(), AudioSystem::setParameters(String8(pairs.c_str())));
     }
 
-    void preferSco(const std::string& address) override {
+    void prefer(Output output, const std::string& address) override {
         audio_attributes_t voice = AUDIO_ATTRIBUTES_INITIALIZER;
         voice.usage = AUDIO_USAGE_VOICE_COMMUNICATION;
         voice.content_type = AUDIO_CONTENT_TYPE_SPEECH;
@@ -72,14 +95,17 @@ class AudioserverPolicy : public Policy {
             check("the strategy for calls", status);
             return;
         }
-        if (address.empty()) {
+        if (output == Output::kDefault) {
             // An error where there was none to clear.
             AudioSystem::clearDevicesRoleForStrategy(strategy, DEVICE_ROLE_PREFERRED);
         } else {
-            check("preferring the headset",
-                  AudioSystem::setDevicesRoleForStrategy(
-                          strategy, DEVICE_ROLE_PREFERRED,
-                          {AudioDeviceTypeAddr(AUDIO_DEVICE_OUT_BLUETOOTH_SCO_HEADSET, address)}));
+            const audio_devices_t type = output == Output::kSco
+                                                 ? AUDIO_DEVICE_OUT_BLUETOOTH_SCO_HEADSET
+                                                 : AUDIO_DEVICE_OUT_SPEAKER;
+            // No address matches the vendor's speaker, whatever it calls it.
+            check(output == Output::kSco ? "preferring the headset" : "preferring the speaker",
+                  AudioSystem::setDevicesRoleForStrategy(strategy, DEVICE_ROLE_PREFERRED,
+                                                         {AudioDeviceTypeAddr(type, address)}));
         }
     }
 

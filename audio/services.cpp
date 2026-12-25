@@ -7,7 +7,8 @@
 // user (2900) is made known. Runs as system, which audioserver demands for that push.
 //
 // It is also AudioService for calls and Bluetooth headsets (call.h): the audio mode, the
-// headset's devices, the call's volume and the microphone's mute.
+// headset's devices, the call's volume and the microphone's mute. And it is who tells audio
+// policy of headphones in the jack or on USB (wired.h).
 //
 // Cameras and codecs need two more: "processinfo", without which no camera opens, and
 // "media.camera.proxy", without which cameraserver takes the camera for disabled by policy.
@@ -242,6 +243,7 @@ int main() {
     // Again each time audioserver restarts.
     sp<IBinder> told;
     calls::CallAudio call;
+    calls::watchWired();
     uint32_t serial = 0;
     for (;;) {
         sp<IBinder> policy = sm->checkService(String16("media.audio_policy"));
@@ -257,6 +259,8 @@ int main() {
             state.muted = base::GetProperty(calls::kMuteProperty, "") == "1";
             state.callVolume =
                     calls::parseCallVolume(base::GetProperty(calls::kCallVolumeProperty, ""));
+            state.speaker = base::GetProperty(calls::kSpeakerProperty, "") == "1";
+            state.wired = calls::parseWired(base::GetProperty(calls::kWiredProperty, ""));
             call.apply(state, calls::audioserverPolicy());
         }
         // Until a property changes, or a second to look for a new audioserver.

@@ -2,7 +2,7 @@
 # Stands in for system_server towards audioserver, which waits for it (services.cpp).
 service igsi-audio-services /system_ext/bin/igsi-audio-services
     user system
-    group system audio
+    group system audio input
     capabilities SYS_NICE
     seclabel u:r:su:s0
     disabled
