@@ -76,6 +76,7 @@ class Session {
     int width_ = 0, height_ = 0;
     Bytes csd0_, csd1_, sample_, picture_;
     std::set<int64_t> pending_;
+    size_t held_ = 0;  // pictures the codec keeps back until it gets more input
     int64_t submitted_ = 0, delivered_ = 0, direct_ = 0;
     Codec codec_;
 };
@@ -179,18 +180,20 @@ bool Session::submit(int size) {
     if (AMediaCodec_queueInputBuffer(codec_.get(), index, 0, size, pts,
                                      eos ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0) != AMEDIA_OK)
         return false;
-    // Wait briefly for a first picture, then take what is ready. A drain takes all there is.
-    int64_t wait = submitted_ == 1 ? 250 : 18;
-    deadline = nowMs() + (eos ? 3000 : wait);
-    int64_t before = delivered_;
+    // A player may send nothing more until it has this picture (Safari's media source does), and
+    // the pictures only travel while a request is open: wait for all but those the codec is known
+    // to keep back for more input (B frames), which a wait that ran out tells. A drain takes all
+    // there is.
+    deadline = nowMs() + (eos ? 3000 : 250);
     while (!outputEos_) {
+        bool due = pending_.size() > held_;
         int64_t left = deadline - nowMs();
         if (left <= 0) break;
-        int64_t waitUs = eos ? 10000 : delivered_ == before ? left * 1000 : 0;
-        int got = receive(waitUs);
+        int got = receive(eos ? 10000 : due ? left * 1000 : 0);
         if (got < 0) return false;
-        if (!got && !eos) break;
+        if (!got && !eos && !due) break;
     }
+    if (!eos) held_ = pending_.size();
     return outputEos_ == eos && !(outputEos_ && !pending_.empty());
 }
 
