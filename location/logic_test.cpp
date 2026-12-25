@@ -15,7 +15,12 @@ int main() {
     State s;
     EXPECT(!shouldRun(s));  // iOS not running
     s.linked = true;
-    EXPECT(shouldRun(s));  // nothing known
+    EXPECT(!shouldRun(s));  // iOS has not said
+    s.pref = "1";
+    EXPECT(shouldRun(s));
+    s.wanted = 0;
+    EXPECT(!shouldRun(s));
+    s.wanted = -1;
     s.screen = "0";
     EXPECT(!shouldRun(s));
     s.pref = "always";

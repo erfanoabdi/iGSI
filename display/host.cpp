@@ -647,6 +647,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--print-refresh")) return printRefresh();
     if (argc == 2 && !strcmp(argv[1], "--print-mac-panel")) return printMacPanel();
     __system_property_get("persist.igsi.system", gSystem);
+    __system_property_set("igsi.screen", "1");  // whatever an earlier run left
     const char* path = kSocket;
     int32_t z = kLayerZ;
     for (int i = 1; i + 1 < argc; i += 2) {

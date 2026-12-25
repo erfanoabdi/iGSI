@@ -5,6 +5,10 @@
 // battery link, which igsi-battery holds and passes it on (battery/relay.h), and iDroid's
 // idroid-location in iOS hands it to locationd. The receiver runs only while logic.h says
 // so; whether iOS wants fixes comes from ikernel, where it has patches/idroid/location.patch.
+//   persist.igsi.location=0       never
+//   (unset)                       while iOS wants fixes and its screen is on: never without the patch
+//   persist.igsi.location=1       also where iOS cannot say (no patch): whenever its screen is on
+//   persist.igsi.location=always  whenever iOS runs
 // The time the HAL asks for comes from an NTP server, as system_server's does.
 //
 //   igsi-location SOCKET     serve (SOCKET: ikernel's --location-wanted-socket)
@@ -43,9 +47,9 @@ static_assert(kFixMagic == igsi::kLocationRecord);
 // Set while the receiver runs: a restart of ours must not leave it on.
 constexpr char kRunning[] = "igsi.location.running";
 constexpr char kNtpServer[] = "time.android.com";  // AOSP's config_ntpServers
-// Before stopping: after iOS wants nothing, long enough for one request's first fix; else
-// (screen off, switched off) just past a flicker.
-constexpr int64_t kIdleLingerMs = 60000, kOffLingerMs = 5000;
+// Before stopping: after iOS wants nothing, in case it asks again at once; else (screen off,
+// switched off) just past a flicker.
+constexpr int64_t kIdleLingerMs = 15000, kOffLingerMs = 5000;
 constexpr int64_t kNtpAgeMs = 24 * 3600 * 1000LL;
 
 int64_t elapsedMs() { return boottimeNs() / 1000000; }
@@ -64,12 +68,14 @@ bool ntpTime(int64_t* utcMs, int64_t* atElapsedMs, int* uncertaintyMs) {
     bool ok = false;
     const int fd = socket(found->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd >= 0 && connect(fd, found->ai_addr, found->ai_addrlen) == 0) {
-        uint8_t packet[48] = {0x23};  // version 4, client
+        uint8_t packet[48] = {0x23}, cookie[8];  // version 4, client
+        arc4random_buf(cookie, sizeof cookie);  // our "time", which the answer has to repeat
+        memcpy(packet + 40, cookie, sizeof cookie);
         const int64_t sent = elapsedMs();
         pollfd p = {fd, POLLIN, 0};
         if (send(fd, packet, sizeof packet, 0) == sizeof packet && poll(&p, 1, 5000) == 1 &&
             recv(fd, packet, sizeof packet, 0) == sizeof packet && (packet[0] & 7) == 4 &&
-            packet[1] != 0) {
+            packet[1] != 0 && !memcmp(packet + 24, cookie, sizeof cookie)) {
             const int64_t received = elapsedMs();
             uint32_t seconds, fraction;
             memcpy(&seconds, packet + 40, 4);
@@ -133,15 +139,17 @@ class Receiver : public Listener {
     void set(bool run) {
         if (run == mRunning || !open()) return;
         if (run) {
-            if (!mGnss->start()) return;
+            __system_property_set(kRunning, "1");  // first: we may be killed in between
+            if (!mGnss->start()) {
+                __system_property_set(kRunning, "0");
+                return;
+            }
             injectTime();
         } else {
             mGnss->stop();
-            std::lock_guard<std::mutex> hold(mLock);
-            mFresh = false;
+            __system_property_set(kRunning, "0");
         }
         mRunning = run;
-        __system_property_set(kRunning, run ? "1" : "0");
         ALOGI("receiver %s", run ? "on" : "off");
     }
 
@@ -246,7 +254,7 @@ int serve(const char* path) {
             }
         }
         Record record;
-        if (fds[1].revents && receiver->takeFix(&record)) {
+        if (fds[1].revents && receiver->takeFix(&record) && receiver->running()) {
             // No igsi-battery just now: the next fix will do.
             sendto(out, &record, sizeof record, MSG_DONTWAIT | MSG_NOSIGNAL,
                    reinterpret_cast<const sockaddr*>(&relay), relayLen);

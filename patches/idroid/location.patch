@@ -106,7 +106,7 @@ index 25152333..22f4a396 100644
      update_receivers(manager.connectedAccessories);
      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ watch_fixes(); });
 diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
-index e44ab09f..5ac22cd2 100644
+index e44ab09f..184bffb1 100644
 --- a/kernel/bsd_sysctl.cpp
 +++ b/kernel/bsd_sysctl.cpp
 @@ -372,6 +372,7 @@ struct Dyn { char name[96]; uint8_t val[256]; uint32_t len; bool set; };
@@ -125,10 +125,10 @@ index e44ab09f..5ac22cd2 100644
  
  pthread_mutex_t g_location_reader_mu = PTHREAD_MUTEX_INITIALIZER;
  char g_location_reader_checked[sizeof g_exe_path];
-@@ -481,6 +483,18 @@ bool location_reader() {
- // read only, and only by a program entitled to it (EPERM for any other: an app gets where
- // it is from locationd, as the user lets it). The value: u32 count of fixes, u32 0, i64 age
- // in ms (since Android made the fix), then sensors::Fix. ENOENT before the first fix.
+@@ -477,6 +479,18 @@ bool location_reader() {
+   return g_location_reader_allowed;
+ }
+ 
 +// net.idroid.location.wanted: guest/location says whether iOS wants fixes now (int 1 or 0),
 +// for a host that runs its positioning hardware only then (hostlink.h's location socket).
 +Sys location_wanted_value(const uint64_t* a) {
@@ -141,9 +141,9 @@ index e44ab09f..5ac22cd2 100644
 +  return Sys::ok();
 +}
 +
- Sys location_value(const uint64_t* a, bool blocking_wait, ThreadHost* th) {
-   struct __attribute__((packed)) Value {
-     uint32_t generation, zero;
+ // net.idroid.location: the host's last location fix (kernel/sensors.h) for guest/location,
+ // read only, and only by a program entitled to it (EPERM for any other: an app gets where
+ // it is from locationd, as the user lets it). The value: u32 count of fixes, u32 0, i64 age
 @@ -805,6 +819,10 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
        int oid = kLocationWaitOid;
        return reply_oid(&oid, sizeof oid);
@@ -303,18 +303,9 @@ index 2ca3338b..720779d8 100644
  // Serves the torch link from the first process. Status goes to and requests come from
  // kernel/torch.h.
 diff --git a/kernel/main.cpp b/kernel/main.cpp
-index efc00331..7d0fee77 100644
+index efc00331..e9a6a78b 100644
 --- a/kernel/main.cpp
 +++ b/kernel/main.cpp
-@@ -66,7 +66,7 @@ void usage() {
-           "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-           "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
-           "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
--          "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
-+          "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--location-wanted-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
-           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
-           "[--p-cores PROGRAMS] [--e-cores PROGRAMS] "
-           "[--avc-decoder] [--hevc-decoder] [--vp9-decoder] [--av1-decoder] "
 @@ -118,6 +118,7 @@ int main(int argc, char** argv) {
    const char* scratch = nullptr;
    const char* fold_volume = nullptr;

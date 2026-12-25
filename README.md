@@ -14,7 +14,7 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
 it has not been tried on real hardware. Known: iOS does not dim and lock by itself when idle,
-and the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth.
+and the CPU does not suspend. Not supported yet: camera, sensors, Bluetooth.
 
 ## Required patch
 
@@ -75,6 +75,17 @@ stays on until the phone restarts, and a text message sent to the phone meanwhil
 SMS**, and Settings and apps find no SIM card. Mobile data needs an AIDL radio HAL (with HIDL only
 the status bar works) and an APN that gives an IPv4 address.
 
+## Location
+
+The phone's GPS as iOS's location, untested on hardware. The receiver runs only while iOS asks for
+the location and its screen is on. The `ikernel` in `prebuilt/` cannot say when that is (it needs
+[`patches/idroid/location.patch`](patches/idroid/location.patch)), so with it location is off unless
+you choose, as root, to have the receiver on whenever the screen is:
+
+    setprop persist.igsi.location 1          # 0: never
+
+There is no network location: the first position can take minutes, outdoors.
+
 ## ADB
 
 **Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
@@ -90,6 +101,7 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `display/` | puts iOS's picture on the screen; touch, keys, brightness |
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
 | `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
+| `location/` | the phone's GNSS receiver as iOS's location |
 | `haptics/` | iOS's haptics on the vibrator HAL |
 | `sensors/` | motion and light sensors for iOS, through AOSP's sensor service |
 | `perf/` | power HAL hints |

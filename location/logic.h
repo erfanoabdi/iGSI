@@ -35,18 +35,18 @@ struct State {
     bool linked = false;   // iOS runs (init.svc.igsi-kernel)
     std::string system;    // persist.igsi.system
     std::string screen;    // igsi.screen (igsi-display): iOS's screen
-    std::string pref;      // persist.igsi.location: 0 never, always, else as iOS asks
+    std::string pref;      // persist.igsi.location: 0, 1, always (locationd.cpp), else as iOS asks
     int wanted = -1;       // what iOS said (Wanted)
 };
 
-// Whether the GNSS receiver is to run. What is not known counts as yes, as iDroid's app
-// runs it whenever iOS is in front.
+// Whether the GNSS receiver is to run: not unless iOS is known to want it, or the user chose
+// to have it on without that, as iDroid's app has it whenever iOS is in front.
 inline bool shouldRun(const State& s) {
     if (!s.linked || s.pref == "0") return false;
     // iDroid's location daemon is in the iPhone's and the iPad's system only.
     if (!s.system.empty() && s.system != "phone" && s.system != "pad") return false;
     if (s.pref == "always") return true;
-    return s.screen != "0" && s.wanted != 0;
+    return s.screen != "0" && (s.wanted == 1 || (s.wanted < 0 && s.pref == "1"));
 }
 
 // A fix as a HAL gives it; NaN for what it does not.
