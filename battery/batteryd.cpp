@@ -43,6 +43,7 @@
 #include "idroid/kernel/battery.h"
 #include "protect.h"
 #include "relay.h"
+#include "watch.h"
 
 namespace {
 
@@ -297,6 +298,10 @@ int main(int argc, char** argv) {
         Record record = {kMagic, {}};
         // A HAL that died: init starts us again, and we find the new one.
         if (!readReport(&record.report)) return 1;
+        // Read each time: this starts with ikernel, but another system may come next.
+        if (!print && android::base::GetProperty("persist.igsi.system", "") == "watch") {
+            igsi::onItsBattery(&record.report);
+        }
         if (!sent || memcmp(&record, &last, sizeof(record))) {
             const Report& r = record.report;
             if (print) {
