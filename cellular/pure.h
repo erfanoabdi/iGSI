@@ -81,13 +81,10 @@ inline uint8_t bars(int rat, const Signal& s) {
 // else the only one there is. With two, which one is to pay is the user's to say.
 inline int dataSlot(const bool (&present)[kSims], int chosen) {
     if (chosen >= 1 && chosen <= kSims) return present[chosen - 1] ? chosen - 1 : -1;
-    int only = -1;
-    for (int i = 0; i < kSims; i++) {
-        if (!present[i]) continue;
-        if (only >= 0) return -1;
-        only = i;
-    }
-    return only;
+    // Where none is chosen, the first one there is, as an iPhone has a line for data from the start.
+    for (int i = 0; i < kSims; i++)
+        if (present[i]) return i;
+    return -1;
 }
 
 // The name in UTF-8 with a NUL after it, cut between characters where it is too long.

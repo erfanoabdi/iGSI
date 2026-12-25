@@ -32,7 +32,7 @@ int main() {
 
     assert(dataSlot({false, false}, 0) == -1 && dataSlot({true, false}, 0) == 0 &&
            dataSlot({false, true}, 0) == 1);
-    assert(dataSlot({true, true}, 0) == -1);  // whose bill is not for us to choose
+    assert(dataSlot({true, true}, 0) == 0);  // the first line, unless one is chosen
     assert(dataSlot({true, true}, 2) == 1 && dataSlot({true, false}, 2) == -1);
 
     char name[61];

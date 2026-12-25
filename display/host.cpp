@@ -178,7 +178,7 @@ void setLowPower(bool low) {
 }
 
 // igsi-ambient (ambient/guest) keeps a file there while iOS shows its Always-On display.
-// Only with persist.igsi.always_on.doze=1: some panels may draw nothing in that mode.
+// As an iPhone does, the panel goes into its low-power mode under it.
 void watchAlwaysOn() {
     constexpr char kDir[] = "/data/igsi/root/private/var/idroid";
     constexpr char kFile[] = "/data/igsi/root/private/var/idroid/always-on";
@@ -189,9 +189,7 @@ void watchAlwaysOn() {
                                                            IN_DELETE_SELF | IN_MOVE_SELF) >= 0) {
             alignas(inotify_event) char events[4096];
             do {
-                char doze[PROP_VALUE_MAX] = "";
-                __system_property_get("persist.igsi.always_on.doze", doze);
-                setLowPower(access(kFile, F_OK) == 0 && strcmp(doze, "1") == 0);
+                setLowPower(access(kFile, F_OK) == 0);
             } while (access(kDir, F_OK) == 0 && read(fd, events, sizeof events) > 0);
         }
         if (fd >= 0) close(fd);

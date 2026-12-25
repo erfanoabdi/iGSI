@@ -64,7 +64,7 @@ Press Volume Down while "Press Volume Down for Recovery" is on screen to open it
 iOS's status bar shows the signal and carrier of a card that is in the phone, and mobile data is
 used while there is no Wi-Fi: **your carrier may charge for it**. Untested on hardware.
 
-With two SIM cards mobile data also needs `persist.igsi.cellular.slot` (1 or 2). It stays off while
+With two SIM cards mobile data uses the first one (`persist.igsi.cellular.slot` picks the other). It stays off while
 roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
 ([`cellular/main.cpp`](cellular/main.cpp)). iOS and its apps may use a lot of data by themselves.
 A SIM card locked by a PIN stays locked: nothing here asks for it. Turned off again, the radio
@@ -90,7 +90,7 @@ iOS and finds nothing. Call audio is not carried.
 ## Sleep
 
 With iOS's screen off the phone suspends, as it does under Android, and wakes for the power key and
-iOS's alarms and timers. Untested on hardware. It stays awake on a charger, with adb connected, with
+iOS's alarms and timers. Untested on hardware. It stays awake with adb connected, with
 a Bluetooth device connected, and while there is sound or a download. Notifications wait until it
 wakes. An alarm set by an app other than Clock keeps it awake for good.
 

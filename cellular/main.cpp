@@ -7,7 +7,7 @@
 // then the SIM card's, and iOS uses it as any other. iOS itself has no modem: no calls, no SMS.
 //
 //   persist.igsi.cellular.roaming=1  ... while roaming too
-//   persist.igsi.cellular.slot=2     ... over the second SIM card (needed where there are two)
+//   persist.igsi.cellular.slot=2     ... over the second SIM card, not the first
 //   persist.igsi.cellular.apn=NAME   ... through this APN, not the one of /product/etc
 //
 //   igsi-cellular --print            the status records to stdout instead, and never mobile data;
