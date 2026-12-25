@@ -32,5 +32,6 @@ cc_test_host {
     cflags: [
         "-Wall",
         "-Werror",
+        "-UNDEBUG",
     ],
 }
