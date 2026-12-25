@@ -95,7 +95,7 @@ bool ntpTime(int64_t* utcMs, int64_t* atElapsedMs, int* uncertaintyMs) {
     return ok;
 }
 
-class Receiver : public Listener {
+class Receiver final : public Listener {
   public:
     Receiver() : mWake(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
 

@@ -5,7 +5,7 @@ It keeps only enough of Android to run the device's own vendor HALs.
 
 **iGSI is based on [iDroid](https://github.com/tiann/idroid).** It is a changed version and is
 not made or endorsed by the iDroid project. The programs `ikernel`, `gpuhost`, `libreims_vgpu`,
-`libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, unmodified.
+`libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, some with [our patches](patches/idroid/README.md).
 
 The image holds no Apple software. iGSI Recovery downloads the iOS firmware from Apple on the
 phone itself. Apple's license limits iOS to Apple devices: using it here is your own risk.
@@ -13,8 +13,7 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet: camera,
-Bluetooth.
+it has not been tried on real hardware. Not supported yet: camera.
 
 ## Required patch
 
@@ -82,13 +81,28 @@ works) and an APN that gives an IPv4 address.
 ## Location
 
 The phone's GPS as iOS's location, untested on hardware. The receiver runs while iOS's screen is on
-and iOS asks for the location. The `ikernel` in `prebuilt/` cannot say when that is (it needs
-[`patches/idroid/location.patch`](patches/idroid/location.patch)): with it, the receiver runs
-whenever the screen is on. To turn it off, as root:
+and iOS asks for the location, or whenever the screen is on until iOS has said. To turn it off, as
+root:
 
     setprop persist.igsi.location 0
 
 There is no network location: the first position can take minutes, outdoors.
+
+## Bluetooth
+
+iOS's own Bluetooth on the phone's controller, untested on hardware. Only for the iPhone's iOS. To
+turn it off, as root, from the next start of iOS:
+
+    setprop persist.igsi.bluetooth 0
+
+## Sleep
+
+With iOS's screen off the phone suspends, as it does under Android, and wakes for the power key and
+iOS's alarms and timers. Untested on hardware. It stays awake on a charger, with adb connected, with
+a Bluetooth device connected, and while there is sound or a download. Notifications wait until it
+wakes. An alarm set by an app other than Clock keeps it awake for good. To turn it off, as root:
+
+    setprop persist.igsi.sleep 0
 
 ## ADB
 
@@ -107,9 +121,11 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
 | `location/` | the phone's GNSS receiver as iOS's location |
 | `ambient/` | iOS's Always-On display, StandBy and Action button: changes to the installed iOS, undone when turned off |
+| `bluetooth/` | the phone's Bluetooth controller, through its HCI HAL, for iOS's own stack |
 | `haptics/` | iOS's haptics on the vibrator HAL |
 | `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
 | `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
+| `sleep/` | suspends the phone while iOS's screen is off |
 | `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
@@ -117,13 +133,12 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 
 ## Source of iDroid's binaries
 
-The binaries in `prebuilt/` and `cellular/prebuilt/` are unmodified and were built by the iDroid project from
+`ikernel`, `gpuhost` and `fwprep` in `prebuilt/`, and `idroid-location` in `guest.tar`, are built with the
+changes in [`patches/idroid/`](patches/idroid/README.md), which says how. The other iDroid binaries there and in
+`cellular/prebuilt/` are unmodified, built by the iDroid project. All are from
 [this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
 [`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact
 sources of the graphics libraries. If you update the binaries, update these links with them.
-
-[`patches/idroid/`](patches/idroid/README.md) holds changes that these binaries do **not** have:
-proximity needs `ikernel` and `fwprep` built with them.
 
 ## License
 

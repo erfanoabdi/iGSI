@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// CPU suspend while iOS's screen is off (sleep.cpp).
+cc_binary {
+    name: "igsi-sleep",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["sleep.cpp"],
+    cflags: ["-Wall", "-Werror", "-Wno-inconsistent-missing-override"],
+    defaults: ["android.hardware.power-ndk_shared"],
+    static_libs: ["android.system.suspend.control.internal-cpp"],
+    shared_libs: [
+        "libaudioclient",
+        "libbase",
+        "libbinder",
+        "libbinder_ndk",
+        "libgui",
+        "liblog",
+        "libsqlite",
+        "libui",
+        "libutils",
+    ],
+    init_rc: ["igsi-sleep.rc"],
+}
+
+cc_test_host {
+    name: "igsi-sleep-test",
+    srcs: ["schedule_test.cpp"],
+    gtest: false,
+    shared_libs: ["libsqlite"],
+    cflags: ["-Wall", "-Werror", "-UNDEBUG"],
+}

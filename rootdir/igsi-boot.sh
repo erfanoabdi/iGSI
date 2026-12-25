@@ -244,6 +244,15 @@ kernel)
         args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 iGSI"
         ;;
     esac
+    # Bluetooth (bluetooth/): only an ikernel built with patches/idroid takes a real
+    # controller, and only the iPhone's iOS gets one. Not without a HAL for it: iOS's bluetoothd
+    # is then restarted forever, where without the flag it stays idle. persist.igsi.bluetooth=0
+    # turns it off.
+    if [ -z "$S" ] && [ "$(getprop persist.igsi.bluetooth)" != 0 ] &&
+        grep -qF -e --bluetooth-hci $B/ikernel &&
+        timeout 5 /system_ext/bin/igsi-bluetooth --check; then
+        args="$args --bluetooth-hci $LOG/bluetooth.sock"
+    fi
     # The flashlight (torch/), for the iPhone and the iPad.
     case $S in "" | pad) args="$args --torch-socket $LOG/torch.sock" ;; esac
     # iOS's video decoding on the phone's codecs (igsi-codecs): the iPhone's VideoToolbox only.

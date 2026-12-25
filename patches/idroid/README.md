@@ -2,8 +2,8 @@
 
 iDroid is GPL-3.0; these are changes to it, under the same license. They apply to
 [b0020f9](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3)
-with `git apply`, one patch per feature, in the order of [`series`](series). **The binaries in
-`prebuilt/` do not have them yet.**
+with `git apply`, one patch per feature, in the order of [`series`](series). The binaries in
+`prebuilt/` have them (2026-12-25).
 
 ## Building
 
@@ -63,3 +63,10 @@ head says how. Without the option nothing changes. Untested on a device.
 
 A trackpad's touches go to the mouse that is connected for it, for which iOS draws a pointer,
 and to the built-in pointer where there is none. Untested on a device.
+
+## location.patch: when iOS wants the location
+
+`idroid-location` (`guest.tar`) tells `ikernel` whether an app or iOS wants fixes, and
+`--location-wanted-socket` passes it on, so that the receiver is off otherwise (`location/`).
+`idroid-location` is built on a Mac, in the patched source: `scripts/build-location.sh` (built here
+with Xcode 26.6; upstream's was built with the iOS 27.2 SDK).

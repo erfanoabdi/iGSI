@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# CPU suspend while iOS's screen is off (sleep.cpp). persist.igsi.sleep=0 turns it off, igsi.sleep=0
+# only until the next boot: it then stays and keeps the phone awake.
+service igsi-sleep /system_ext/bin/igsi-sleep
+    user root
+    group root input audio
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.igsi-recovery=stopped
+    start igsi-sleep
+
+# Its wake lock is the one init took at boot (init.igsi.rc): held again whenever it is not there.
+on property:init.svc.igsi-sleep=restarting
+    write /sys/power/wake_lock igsi
+
+on property:init.svc.igsi-sleep=stopped
+    write /sys/power/wake_lock igsi

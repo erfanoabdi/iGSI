@@ -28,6 +28,9 @@ PRODUCT_PACKAGES += \
 # The phone's battery for iOS (battery/).
 PRODUCT_PACKAGES += igsi-battery
 
+# The phone's Bluetooth controller for iOS's own stack (bluetooth/).
+PRODUCT_PACKAGES += igsi-bluetooth
+
 # Wi-Fi's state and nearby networks for iOS (wifilink/).
 PRODUCT_PACKAGES += igsi-wifilink
 
@@ -78,6 +81,9 @@ PRODUCT_PACKAGES += \
 
 # The power HAL's hints while the screen is touched (perf/).
 PRODUCT_PACKAGES += igsi-power
+
+# CPU suspend while iOS's screen is off (sleep/).
+PRODUCT_PACKAGES += igsi-sleep
 
 # The Android apps nothing can run without zygote (remove_packages/Android.mk).
 PRODUCT_PACKAGES += IdroidRemovePackages
