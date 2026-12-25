@@ -5,8 +5,9 @@
 //
 // After a picture's tag the guest sends a byte: 0, send it through the socket; 2, it keeps no
 // picture; 1, with two big-endian offsets (the luma's, then the chroma's from it) and two
-// descriptors, a fence and the RAM of the guest's surfaces. Neither is trusted: both are checked
-// for every picture.
+// descriptors, a fence and the RAM of the guest's surfaces; 3, the same with a third word, the
+// planes' row bytes, where the surface pads its rows. Neither offsets nor descriptors are
+// trusted: all are checked for every picture.
 #pragma once
 
 #include <fcntl.h>
@@ -28,10 +29,11 @@ class Surfaces {
         if (map_) munmap(map_, size_);
     }
 
-    // `pack(y, uv)` writes the picture's planes, of `luma` and `luma / 2` bytes. Written: the
-    // caller still owes the guest its acknowledgement, a big-endian 1.
+    // `pack(y, uv, stride)` writes the picture's planes, `height` rows and half as many, of
+    // `stride` bytes each: `row` where the surface is not padded. Written: the caller still owes
+    // the guest its acknowledgement, a big-endian 1.
     template <typename Pack>
-    Result deliver(int socket, size_t luma, Pack pack) {
+    Result deliver(int socket, size_t row, size_t height, Pack pack) {
         uint8_t mode = 0;
         int fds[2] = {-1, -1};
         int count = receive(socket, &mode, fds);
@@ -40,16 +42,18 @@ class Surfaces {
             result = Result::Socket;
         } else if (count == 0 && mode == 2) {
             result = Result::Discarded;
-        } else if (count == 2 && mode == 1) {
-            int32_t start, uv;
+        } else if (count == 2 && (mode == 1 || mode == 3)) {
+            int32_t start, uv, stride = static_cast<int32_t>(row);
             uint8_t claim = 0;
             struct stat fence;
-            if (readInt(socket, &start) && readInt(socket, &uv) && !fstat(fds[0], &fence) &&
-                S_ISFIFO(fence.st_mode) && check(fds[1], start, uv, luma) &&
+            if (readInt(socket, &start) && readInt(socket, &uv) &&
+                (mode == 1 || readInt(socket, &stride)) && stride >= 0 && size_t(stride) >= row &&
+                size_t(stride) - row <= 4096 && !fstat(fds[0], &fence) && S_ISFIFO(fence.st_mode) &&
+                check(fds[1], start, uv, size_t(stride) * height) &&
                 // The guest takes this byte back if it gives up. Claimed, the read end is held
                 // until the last write: the guest waits for that before it reuses the surface.
                 read(fds[0], &claim, 1) == 1 && claim == 1) {
-                pack(map_ + start, map_ + start + uv);
+                pack(map_ + start, map_ + start + uv, size_t(stride));
                 result = Result::Written;
             } else {
                 LOGW("video surface refused or cancelled");

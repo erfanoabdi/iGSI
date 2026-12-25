@@ -143,11 +143,13 @@ struct Plane {
 };
 
 // Copies the picture, cropped at (left, top), out as tight NV12, or P010 with two bytes a
-// sample: the luma to `dstY`, the chroma to `dstUv`. False: a plane does not lie within the
-// buffer, and nothing is written.
+// sample: the luma to `dstY`, the chroma to `dstUv`, each row `stride` bytes after the last
+// (0: no padding). False: a plane does not lie within the buffer, and nothing is written.
 inline bool packPlanes(const uint8_t* src, size_t size, const Plane (&planes)[3], int left, int top,
-                       int width, int height, int bytes, uint8_t* dstY, uint8_t* dstUv) {
+                       int width, int height, int bytes, uint8_t* dstY, uint8_t* dstUv,
+                       size_t stride = 0) {
     size_t row = static_cast<size_t>(width) * bytes;
+    if (stride == 0) stride = row;
     const uint8_t* start[3];
     for (int p = 0; p < 3; p++) {
         const Plane& plane = planes[p];
@@ -161,7 +163,7 @@ inline bool packPlanes(const uint8_t* src, size_t size, const Plane (&planes)[3]
         start[p] = src + at;
     }
     uint8_t* dst = dstY;
-    for (int y = 0; y < height; y++, dst += row) {
+    for (int y = 0; y < height; y++, dst += stride) {
         const uint8_t* line = start[0] + static_cast<size_t>(y) * planes[0].rowInc;
         if (planes[0].colInc == bytes) {
             memcpy(dst, line, row);
@@ -173,7 +175,7 @@ inline bool packPlanes(const uint8_t* src, size_t size, const Plane (&planes)[3]
     bool interleaved = planes[1].colInc == 2 * bytes && planes[2].colInc == 2 * bytes &&
                        planes[1].rowInc == planes[2].rowInc && start[2] == start[1] + bytes;
     dst = dstUv;
-    for (int y = 0; y < height / 2; y++, dst += row) {
+    for (int y = 0; y < height / 2; y++, dst += stride) {
         const uint8_t* u = start[1] + static_cast<size_t>(y) * planes[1].rowInc;
         const uint8_t* v = start[2] + static_cast<size_t>(y) * planes[2].rowInc;
         if (interleaved) {

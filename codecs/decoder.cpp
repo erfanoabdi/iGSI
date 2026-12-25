@@ -262,22 +262,24 @@ bool Session::send(int32_t tag, const uint8_t* data, size_t size, const AMediaFo
         planes[1] = {chroma, 2 * bytes, stride};
         planes[2] = {chroma + bytes, 2 * bytes, stride};
     }
-    size_t luma = size_t(width_) * height_ * bytes;
+    size_t row = size_t(width_) * bytes;
+    size_t luma = row * height_;
     bool packed = false;
-    auto pack = [&](uint8_t* y, uint8_t* uv) {
-        packed = packPlanes(data, size, planes, left, top, width_, height_, bytes, y, uv);
+    auto pack = [&](uint8_t* y, uint8_t* uv, size_t stride) {
+        packed = packPlanes(data, size, planes, left, top, width_, height_, bytes, y, uv, stride);
         if (packed && fullRange_) {
-            toVideoRange(y, luma, luma, tenBit_);
-            toVideoRange(uv, 0, luma / 2, tenBit_);
+            size_t plane = stride * height_;
+            toVideoRange(y, plane, plane, tenBit_);
+            toVideoRange(uv, 0, plane / 2, tenBit_);
         }
     };
     if (!writeInt(fd_, tag)) return false;
     Surfaces::Result result = Surfaces::Result::Socket;
-    if (surfaces_) result = surface_.deliver(fd_, luma, pack);
+    if (surfaces_) result = surface_.deliver(fd_, row, height_, pack);
     if (result == Surfaces::Result::Failed) return false;
     if (result == Surfaces::Result::Socket) {
         picture_.resize(luma * 3 / 2);
-        pack(picture_.data(), picture_.data() + luma);
+        pack(picture_.data(), picture_.data() + luma, row);
     }
     if (result != Surfaces::Result::Discarded && !packed) {
         LOGW("picture does not fit its buffer");

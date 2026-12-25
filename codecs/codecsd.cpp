@@ -63,20 +63,23 @@ int main(int argc, char** argv) {
     if (decode < 0) return 1;
     findDecoders();
 
-    // One decoder session at a time, as upstream: a second is turned away, and iOS keeps its
-    // own decoder for it.
-    static std::atomic<bool> busy{false};
+    // Several sessions at once, as on an iPhone: a paused H.264 player keeps its session, and
+    // with one at a time the HEVC video opened next was decoded in software. Beyond the limit, or
+    // where the phone's codec has no room, iOS keeps its own decoder for a session.
+    constexpr int kMaxSessions = 8;
+    static std::atomic<int> sessions{0};
     for (;;) {
         int fd = acceptOwn(decode);
         if (fd < 0) continue;
-        if (busy.exchange(true)) {
+        if (sessions.fetch_add(1) >= kMaxSessions) {
+            sessions--;
             close(fd);
             continue;
         }
         std::thread([fd] {
             const bool drained = serveDecoder(fd);
             // Free before the guest sees the end and opens its next session.
-            busy = false;
+            sessions--;
             if (drained) writeInt(fd, 0);
             close(fd);
         }).detach();
