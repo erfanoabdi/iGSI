@@ -266,3 +266,9 @@ Learned on the way (A/B in one hold): what cost frames before was `gpuhost` wait
 present for the display's release, not the held event. A release thread in `ikernel` asking the
 host to wait stopped compositing in two of three runs (cause not found). `gpuhost` still refuses
 about 10 presents a run (status 3, no texture over the surface), with and without zero copy.
+
+Tried against the rate gap, on the dev 25d43ed image (its own files gave about 47 screen changes/s
+and 81 `gpuhost` frames/s), neither helped (all about 29-30 changes/s, no new backward frames):
+`CA_FORCE_TRIPLE_BUFFERED_LATENCY=1` for iOS's compositor, and no desired present time for frames
+in surfaces' own buffers. Not tried: making the compositor allocate more surfaces (no property or
+variable for that found), and passing the release fence to the GPU instead of waiting for it.
