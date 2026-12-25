@@ -5,3 +5,4 @@ trackpad-pointer.patch
 location.patch
 passcode.patch
 gpu-compute-pipelines.patch
+video-decoder-open.patch

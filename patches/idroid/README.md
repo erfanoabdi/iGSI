@@ -103,3 +103,11 @@ equals a CPU's sums in all 10,554 threadgroups tried. All 29 of SceneKit's `comp
 kernels are made, where none was before; what they compute was not checked. Of the workloads of metal2vulkan's own
 harness, `texel_buffer_r8_write` and `texel_buffer_b5g6r5_write` give wrong values (writes to a
 texture buffer); the cause is not known, and nothing says that iOS uses them.
+
+## video-decoder-open.patch: iOS reaches the hardware video decoders
+
+Upstream's decoder factory, code of `ikernel` that runs as the guest's, opened
+`/dev/idroid-avc` (and `-hevc`) with the name in `ikernel`'s own image, below the guest's 4 GiB.
+`open` refused it with `EFAULT`, the factory fell back to iOS's software decoder without a word,
+and `--avc-decoder` and `--hevc-decoder` did nothing. It now passes a copy on the guest's stack.
+Not in `prebuilt/` yet.

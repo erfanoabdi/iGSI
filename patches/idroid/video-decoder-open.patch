@@ -1,0 +1,20 @@
+diff --git a/kernel/avc.cpp b/kernel/avc.cpp
+index 8d7920f8..b5da85bf 100644
+--- a/kernel/avc.cpp
++++ b/kernel/avc.cpp
+@@ -129,7 +129,14 @@ struct Api {
+   }
+ 
+   int connect(unsigned codec) const {
+-    const char* path = codec == kVp9 ? kVp9Device : codec == kAv1 ? kAv1Device : codec == kHevc ? kHevcDevice : kDevice;
++    const char* name = codec == kVp9 ? kVp9Device : codec == kAv1 ? kAv1Device : codec == kHevc ? kHevcDevice : kDevice;
++    // The names are in ikernel's own image, below the guest's addresses, and open
++    // refuses a path from there with EFAULT: hand it a copy on the guest's stack.
++    char path[24];
++    unsigned i = 0;
++    do path[i] = name[i];
++    while (name[i] && ++i < sizeof(path) - 1);
++    path[i] = 0;
+     return open(path, 2);  // O_RDWR
+   }
+ };
