@@ -105,7 +105,7 @@ for unknown in "" nonsense; do
     has '^ikernel --root /data/igsi/root ' iOS
     has '--phone-display 1170x2598@3 ' iOS
     has 'CA_VIBRANT_CLAMP_LIMIT=1' iOS
-    has '^fwprep job -root /data/igsi/root -island-fill no -lockscreen yes$' iOS
+    has '^fwprep job -root /data/igsi/root -island-fill no -lockscreen yes -carplay$' iOS
     hasnt '--panel [0-9]\|--keyboard\|--gpu-not\|--bluetooth-hci' iOS
 done
 [ "$(sums "$t/data")" = "$before" ] || fail "iOS: its data changed"
