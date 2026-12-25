@@ -394,9 +394,18 @@ index 00000000..a575d217
 +
 +}  // namespace idroid::modem
 diff --git a/tools/fwprep/launchd.go b/tools/fwprep/launchd.go
-index 9446f9f8..879cbfc0 100644
+index 9446f9f8..15158f67 100644
 --- a/tools/fwprep/launchd.go
 +++ b/tools/fwprep/launchd.go
+@@ -19,7 +19,7 @@ import (
+ 
+ // Bump whenever the pruning rules change so existing roots automatically re-prune from
+ // launchd.plist.orig on the next `fwprep data`.
+-const launchdPruneVersion = "p1-2-v41\n"
++const launchdPruneVersion = "p1-2-v41-modem\n"
+ 
+ // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
+ // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
 @@ -172,7 +172,6 @@ var launchdDisabledLabels = []string{
  	"com.apple.milod",
  

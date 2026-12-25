@@ -254,6 +254,12 @@ int listen_in_root() {
         if (fd >= 0) close(fd);
         return -1;
     }
+    // iOS's processes are not root: the socket, and the directory when it was made here, go
+    // to whoever owns iOS's /private/var.
+    struct stat var;
+    if (stat(IGSI_MODEM_ROOT, &var) != 0 || chown(kDirectory, var.st_uid, var.st_gid) != 0 ||
+        chown(kSocket, var.st_uid, var.st_gid) != 0 || chmod(kSocket, 0660) != 0)
+        ALOGE("%s: cannot hand to iOS: %s", kSocket, strerror(errno));
     return fd;
 }
 
