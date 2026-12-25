@@ -80,13 +80,31 @@ bootstrap() {
 switch() { grep -qx $1 $H/jailbreak 2>/dev/null; }
 jailbroken() { [ -z "$S" ] && switch on && [ ! -e $H/.sileo-installing ] && bootstrap; }
 
+# iDroid's files into a root: unpack TAR DIR [tar's options]. An image before this one left the
+# directories it made for them to root alone, and tar leaves a directory's mode as it is.
+unpack() {
+    tar=$1 to=$2
+    shift 2
+    toybox tar -xf $tar "$@" -C $to
+    toybox tar -tf $tar | sed -n 's|/[^/]*$||p' | sort -u | while read -r d; do
+        while :; do
+            [ "$(stat -c %a "$to/$d" 2>/dev/null)" != 700 ] || chmod 755 "$to/$d"
+            case $d in */*) d=${d%/*} ;; *) break ;; esac
+        done
+    done
+}
+
 # What the app does to the root before every boot (GuestFiles.java): iDroid's own files of
 # iOS's side, their launch daemons, the IOKit registry and the time zone.
 prepare() {
+    # init starts services with umask 077, and iOS goes by a file's mode: what is made here is
+    # for all its users to read, or they find no Metal driver and draw on the CPU.
+    mask=$(umask)
+    umask 022
     etc=/system_ext/etc/igsi
     case $S in
     "")
-        toybox tar -xf $etc/guest.tar -C $H/root
+        unpack $etc/guest.tar $H/root
         # The last boot's: iOS writes it anew once its Home Screen is up (igsi-haptics).
         rm -f $H/root/private/var/idroid/home-ready
         # iGSI itself puts nothing in /var/jb: apps take it for a jailbreak. What earlier
@@ -113,16 +131,16 @@ prepare() {
         ;;
     pad)
         # The video encoders' cache patch is the phone's alone (GuestFiles.java).
-        toybox tar -xf $etc/guest.tar --exclude '*.videoencoder' -C $H/root
+        unpack $etc/guest.tar $H/root --exclude '*.videoencoder'
         $B/fwprep job -root $H/root
         ;;
     mac)
-        toybox tar -xf $etc/guest-mac.tar -C $H/root
+        unpack $etc/guest-mac.tar $H/root
         echo $panel >$H/mac-panel  # fwprep job writes macOS's display override from it
         $B/fwprep job -root $H/root
         ;;
     watch)
-        toybox tar -xf $etc/guest-watch.tar -C $H/root
+        unpack $etc/guest-watch.tar $H/root
         $B/fwprep job -root $H/root
         ;;
     tv | homeview)
@@ -130,7 +148,7 @@ prepare() {
         rm -f $H/root/private/var/mobile/Library/Caches/com.apple.PreBoard/BootCount
         # tvOS's Metal client is made of the watch's (Gpu.java, installTvBundle).
         mkdir -p $H/gpu/watch
-        toybox tar -xf $etc/guest-watch.tar -C $H/gpu/watch
+        unpack $etc/guest-watch.tar $H/gpu/watch
         bundle=System/Library/Extensions/reims-graphics.bundle
         $B/fwprep tv-graphics $H/gpu/watch/$bundle $H/root/$bundle
         $B/fwprep job -root $H/root
@@ -148,6 +166,7 @@ prepare() {
         # macOS's menu bar reads a second link.
         [ "$S" != mac ] || ln -sfn /var/db/timezone/zoneinfo/$zone $H/root/private/etc/localtime
     fi
+    umask $mask
 }
 
 # gpuhost keeps what iOS asks it to compile in precompile/ and, when its libraries or the
