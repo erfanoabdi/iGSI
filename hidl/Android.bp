@@ -1,5 +1,10 @@
 // HIDL interfaces that AOSP has removed and older vendors still have: vibrator 1.0-1.2 and light
 // 2.0, unmodified from hardware/interfaces' history (README.md). Apache-2.0, not GPL.
+
+// AOSP's AIDL interfaces have the package roots' names. From outside: "//device/igsi/hidl:NAME".
+soong_namespace {
+}
+
 package {
     default_applicable_licenses: ["igsi_hidl_license"],
 }

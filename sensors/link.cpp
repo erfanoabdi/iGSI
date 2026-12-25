@@ -365,7 +365,10 @@ void event(int index, const ASensorEvent& e) {
             return deviceMotion(e);
         case kOrientation: {
             const int now = orientation(v, gHeld);
-            if (now != gHeld) sample(e.timestamp, kOrientation, now, 0, 0);
+            if (now != gHeld) {
+                ALOGI("held as %d (%.1f %.1f %.1f)", now, v[0], v[1], v[2]);
+                sample(e.timestamp, kOrientation, now, 0, 0);
+            }
             gHeld = now;
             return;
         }
