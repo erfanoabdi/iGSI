@@ -161,6 +161,229 @@ index b0377a57..e10850f7 100644
                [[fallthrough]];
              case 0x29:
                if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
+diff --git a/kernel/keypad.h b/kernel/keypad.h
+new file mode 100644
+index 00000000..a9d80643
+--- /dev/null
++++ b/kernel/keypad.h
+@@ -0,0 +1,217 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Which keypad the passcode has. ManagedConfiguration asks usermanagerd, which answers from
++// its user session. usermanagerd copies systembag.kb's "OpaqueStuff" (where the keybag keeps
++// it) into that session only on an encrypted data volume, which ours is not: so we copy it
++// into usersession.kb ourselves, before iOS starts. A passcode set while iOS runs shows the
++// full keyboard until the next start.
++#pragma once
++#include <sys/stat.h>
++
++#include <cstdio>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "passcode.h"
++
++namespace idroid::keypad {
++
++using Bytes = std::vector<uint8_t>;
++
++// A binary property list, only as far as is needed to read one value and to put one in a
++// dictionary: objects are addressed by their index, and a changed object is appended and its
++// index pointed at the new bytes.
++struct Plist {
++  Bytes b;                     // the header and the objects
++  std::vector<size_t> at;      // each object's offset
++  size_t ref_size = 0, top = 0;
++  static constexpr size_t kNone = ~size_t{0};
++
++  static uint64_t number(const uint8_t* p, size_t n) {
++    uint64_t v = 0;
++    for (size_t i = 0; i < n; ++i) v = v << 8 | p[i];
++    return v;
++  }
++  bool parse(const Bytes& in) {
++    if (in.size() < 40 || memcmp(in.data(), "bplist00", 8)) return false;
++    const uint8_t* t = in.data() + in.size() - 32;
++    const size_t offset_size = t[6], end = in.size() - 32;
++    const uint64_t count = number(t + 8, 8), table = number(t + 24, 8);
++    ref_size = t[7];
++    top = number(t + 16, 8);
++    if (!offset_size || offset_size > 8 || !ref_size || ref_size > 8 || table < 8 || table > end ||
++        count > (end - table) / offset_size || top >= count)
++      return false;
++    at.clear();
++    for (size_t i = 0; i < count; ++i) {
++      const uint64_t o = number(in.data() + table + i * offset_size, offset_size);
++      if (o < 8 || o >= table) return false;
++      at.push_back(o);
++    }
++    b.assign(in.begin(), in.begin() + table);
++    return true;
++  }
++  // An object's kind (the marker's high half), its length and where its body starts.
++  bool head(size_t i, uint8_t& kind, size_t& length, size_t& body) const {
++    if (i >= at.size()) return false;
++    size_t p = at[i];
++    kind = b[p] >> 4;
++    length = b[p++] & 15;
++    if (length == 15 && kind >= 4) {
++      if (p >= b.size() || b[p] >> 4 != 1 || (b[p] & 15) > 3) return false;
++      const size_t n = size_t{1} << (b[p++] & 15);
++      if (n > b.size() - p) return false;
++      length = number(b.data() + p, n);
++      p += n;
++    }
++    body = p;
++    const size_t each = kind == 0xd ? 2 * ref_size : kind == 0xa ? ref_size : kind == 6 ? 2 : 1;
++    return length <= (b.size() - p) / each;
++  }
++  size_t ref(size_t where) const {
++    const uint64_t r = number(b.data() + where, ref_size);
++    return r < at.size() ? r : kNone;
++  }
++  bool text(size_t i, std::string_view want) const {
++    uint8_t kind;
++    size_t n, p;
++    return head(i, kind, n, p) && kind == 5 && std::string_view(reinterpret_cast<const char*>(b.data() + p), n) == want;
++  }
++  // The value of `key` in the dictionary `i`.
++  size_t find(size_t i, std::string_view key) const {
++    uint8_t kind;
++    size_t n, p;
++    if (!head(i, kind, n, p) || kind != 0xd) return kNone;
++    for (size_t k = 0; k < n; ++k)
++      if (text(ref(p + k * ref_size), key)) return ref(p + (n + k) * ref_size);
++    return kNone;
++  }
++  bool data(size_t i, Bytes& out) const {
++    uint8_t kind;
++    size_t n, p;
++    if (!head(i, kind, n, p) || kind != 4) return false;
++    out.assign(b.begin() + p, b.begin() + p + n);
++    return true;
++  }
++  static void marker(Bytes& out, uint8_t kind, size_t length) {
++    out.push_back(static_cast<uint8_t>(kind << 4 | (length < 15 ? length : 15)));
++    if (length >= 15) {
++      out.push_back(0x12);
++      for (int s = 24; s >= 0; s -= 8) out.push_back(static_cast<uint8_t>(length >> s));
++    }
++  }
++  // Object `i` becomes these bytes.
++  void replace(size_t i, const Bytes& object) {
++    at[i] = b.size();
++    b.insert(b.end(), object.begin(), object.end());
++  }
++  size_t add(const Bytes& object) {
++    at.push_back(0);
++    replace(at.size() - 1, object);
++    return at.size() - 1;
++  }
++  void replace_data(size_t i, const Bytes& value) {
++    Bytes o;
++    marker(o, 4, value.size());
++    o.insert(o.end(), value.begin(), value.end());
++    replace(i, o);
++  }
++  // Sets `key` (ASCII) of the dictionary `i` to a data value.
++  bool set(size_t i, std::string_view key, const Bytes& value) {
++    const size_t had = find(i, key);
++    if (had != kNone) {
++      replace_data(had, value);
++      return true;
++    }
++    uint8_t kind;
++    size_t n, p;
++    if (!head(i, kind, n, p) || kind != 0xd) return false;
++    if (ref_size < 8 && at.size() + 2 > (size_t{1} << (8 * ref_size))) return false;
++    const Bytes keys(b.begin() + p, b.begin() + p + n * ref_size);
++    const Bytes values(b.begin() + p + n * ref_size, b.begin() + p + 2 * n * ref_size);
++    Bytes o;
++    marker(o, 5, key.size());
++    o.insert(o.end(), key.begin(), key.end());
++    const size_t k = add(o);
++    const size_t v = add({0x40});
++    replace_data(v, value);
++    auto put = [&](Bytes& to, size_t r) {
++      for (size_t s = ref_size; s--;) to.push_back(static_cast<uint8_t>(r >> (8 * s)));
++    };
++    Bytes dict;
++    marker(dict, 0xd, n + 1);
++    dict.insert(dict.end(), keys.begin(), keys.end());
++    put(dict, k);
++    dict.insert(dict.end(), values.begin(), values.end());
++    put(dict, v);
++    replace(i, dict);
++    return true;
++  }
++  Bytes serialize() const {
++    Bytes out = b;
++    const uint64_t table = out.size();
++    auto put = [&](uint64_t v, int n) {
++      for (int s = n - 1; s >= 0; --s) out.push_back(static_cast<uint8_t>(v >> (8 * s)));
++    };
++    for (size_t o : at) put(o, 4);
++    put(0, 6);
++    put(4, 1);
++    put(ref_size, 1);
++    put(at.size(), 8);
++    put(top, 8);
++    put(table, 8);
++    return out;
++  }
++};
++
++// usersession.kb with systembag.kb's OpaqueStuff in every user's session; empty: left alone.
++inline Bytes with_opaque(const Bytes& systembag, const Bytes& usersession) {
++  Plist bag, file, users;
++  Bytes opaque, blob;
++  if (!bag.parse(systembag) || !bag.data(bag.find(bag.top, "OpaqueStuff"), opaque)) return {};
++  if (!file.parse(usersession)) return {};
++  const size_t at = file.find(file.top, "BLOB");
++  if (!file.data(at, blob) || !users.parse(blob)) return {};
++  uint8_t kind;
++  size_t n, p;
++  if (!users.head(users.top, kind, n, p) || kind != 0xa) return {};
++  std::vector<size_t> sessions;
++  for (size_t i = 0; i < n; ++i) sessions.push_back(users.ref(p + i * users.ref_size));
++  bool changed = false;
++  for (size_t s : sessions) {
++    if (users.find(s, "MKBUserSessionID") == Plist::kNone) continue;
++    Bytes now;
++    if (users.data(users.find(s, "MKBUserSessionKeybagOpaqueData"), now) && now == opaque) continue;
++    if (!users.set(s, "MKBUserSessionKeybagOpaqueData", opaque)) return {};
++    changed = true;
++  }
++  if (!changed) return {};
++  file.replace_data(at, users.serialize());
++  return file.serialize();
++}
++
++inline bool slurp(const std::string& path, Bytes& out) {
++  out.clear();
++  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++  if (fd < 0) return false;
++  uint8_t b[4096];
++  ssize_t r;
++  while (out.size() < (1u << 20) && ((r = read(fd, b, sizeof b)) > 0 || (r < 0 && errno == EINTR)))
++    if (r > 0) out.insert(out.end(), b, b + r);
++  close(fd);
++  return true;
++}
++
++// `root` is the iOS root directory.
++inline bool share(const std::string& root) {
++  const std::string dir = root + "/private/var/keybags/", path = dir + "usersession.kb";
++  Bytes bag, session;
++  if (!slurp(dir + "systembag.kb", bag) || !slurp(path, session)) return false;
++  const Bytes out = with_opaque(bag, session);
++  const std::string next = path + ".idroid";
++  return !out.empty() && passcode::write_file(next, out.data(), out.size()) && chmod(next.c_str(), 0644) == 0 &&
++         rename(next.c_str(), path.c_str()) == 0;
++}
++
++}  // namespace idroid::keypad
 diff --git a/kernel/main.cpp b/kernel/main.cpp
 index a4210e6a..436f765f 100644
 --- a/kernel/main.cpp
@@ -223,10 +446,10 @@ index a4210e6a..436f765f 100644
    sensors::init();  // the same for location fixes
 diff --git a/kernel/passcode.cpp b/kernel/passcode.cpp
 new file mode 100644
-index 00000000..fa5bb20a
+index 00000000..f298dff0
 --- /dev/null
 +++ b/kernel/passcode.cpp
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,324 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +#include "passcode.h"
@@ -243,6 +466,7 @@ index 00000000..fa5bb20a
 +#include "acm.h"
 +#include "fileport.h"
 +#include "ipc.h"
++#include "keypad.h"
 +#include "log.h"
 +#include "passcode_link.h"
 +#include "shm.h"
@@ -384,6 +608,7 @@ index 00000000..fa5bb20a
 +    logf("ikernel: cannot read AppleKeyStore's key beside %s (errno %d)", root, errno);
 +  else
 +    logf("ikernel: passcode: %s", g->bag.set ? "set, locked" : "none set");
++  if (g->bag.set && keypad::share(root)) logf("ikernel: passcode: told usermanagerd the keypad's kind");
 +}
 +
 +bool enabled() { return g != nullptr; }
@@ -412,7 +637,10 @@ index 00000000..fa5bb20a
 +      r.scalar = state_bits(g->bag);
 +      return true;
 +    case 31:  // get_configuration(handle) -> DER
-+      r.out = configuration();
++      {
++        Guard<shm::Lock> hold(g->bag.state);
++        r.out = configuration(g->bag.generation);
++      }
 +      return true;
 +    case 8: case 32:  // lock_device(handle)
 +      if (!device_bag(handle)) return false;
@@ -548,10 +776,10 @@ index 00000000..fa5bb20a
 +}  // namespace idroid::passcode
 diff --git a/kernel/passcode.h b/kernel/passcode.h
 new file mode 100644
-index 00000000..45e6c7bf
+index 00000000..f0fa05e7
 --- /dev/null
 +++ b/kernel/passcode.h
-@@ -0,0 +1,904 @@
+@@ -0,0 +1,927 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// AppleKeyStore and AppleCredentialManager with a passcode (ikernel --passcode-socket PATH): the
@@ -781,7 +1009,10 @@ index 00000000..45e6c7bf
 +  uint8_t master[32], always[32], file[kLockedSize];
 +  uint32_t failures;
 +  int64_t locked_at, retry_at;
++  uint32_t generation;  // passcodes set so far (aks.generation)
 +};
++
++inline std::string generation_path(const std::string& dir) { return dir + "/aks.generation"; }
 +
 +template <class L>
 +bool load(Bag<L>& b, const std::string& dir, const Host& h) {
@@ -789,6 +1020,13 @@ index 00000000..45e6c7bf
 +  Bytes f;
 +  // What a crash left: it can be M in the clear, of a passcode that was being removed.
 +  unlink((key_path(dir) + ".new").c_str());
++  {
++    Bytes g;
++    b.generation = 0;
++    if (read_file(generation_path(dir), g) && g.size() == 4) memcpy(&b.generation, g.data(), 4);
++    // A passcode set before the count was kept is the first.
++    else if (has_locked_key(dir)) b.generation = 1;
++  }
 +  if (read_file(key_path(dir), f) && is_locked_form(f)) {
 +    memcpy(b.file, f.data(), kLockedSize);
 +    memcpy(b.always, f.data() + 24, 32);
@@ -980,11 +1218,25 @@ index 00000000..45e6c7bf
 +int32_t change(Bag<L>& b, const std::string& dir, const Host& h, const Text& old, const Text& next) {
 +  if (next.size && !typed(next)) return aks::kReturnBadArgument;
 +  Guard<L> one(b.slow);
-+  if (!b.set) return next.size ? set_first(b, dir, h, next) : aks::kReturnSuccess;
-+  if (!next.size) return remove(b, dir, h, old);
-+  // The daemon's record changes, with the same S in it: not the file.
-+  Answer a;
-+  return check(b, h, kChange, old, &next, a);
++  if (!next.size) return b.set ? remove(b, dir, h, old) : aks::kReturnSuccess;
++  int32_t r;
++  if (!b.set) {
++    r = set_first(b, dir, h, next);
++  } else {
++    // The daemon's record changes, with the same S in it: not the file.
++    Answer a;
++    r = check(b, h, kChange, old, &next, a);
++  }
++  if (r == aks::kReturnSuccess) {
++    uint32_t generation;
++    {
++      Guard<L> hold(b.state);
++      generation = ++b.generation;
++    }
++    // Lost, the keypad is only shown as the full keyboard until the passcode is set again.
++    write_file(generation_path(dir), reinterpret_cast<const uint8_t*>(&generation), 4);
++  }
++  return r;
 +}
 +
 +// ---- keys ------------------------------------------------------------------------------------
@@ -1125,11 +1377,10 @@ index 00000000..45e6c7bf
 +
 +// Selector 31 (aks_get_configuration): the same form, of the settings. "cpg" is the current
 +// passcode's generation. ManagedConfiguration files what kind of passcode it is (the keypad's
-+// shape) under it, and without one reads nothing back and shows the full keyboard. It is
-+// always 0 here, which is what was filed under when there was none.
-+inline Bytes configuration() {
++// shape) under the generation after the current one, so this counts the passcodes set.
++inline Bytes configuration(uint32_t generation) {
 +  Bytes der, out;
-+  aks::write_int(der, 0);
++  aks::write_int(der, generation);
 +  std::vector<Bytes> entries;
 +  entries.push_back(aks::make_dict_entry("cpg", der.data(), der.size()));
 +  aks::write_dict(out, std::move(entries));
@@ -1602,12 +1853,36 @@ index eac6bb5e..3fb857ac 100644
    check(!idroid::acm::absent_env_variable(v16.data(), 8), "truncated env variable request is not absent");
  
    const auto policy = verify("DeviceOwnerAuthentication");
+diff --git a/tests/host/keypadtest.cpp b/tests/host/keypadtest.cpp
+new file mode 100644
+index 00000000..137bf1bf
+--- /dev/null
++++ b/tests/host/keypadtest.cpp
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// g++ -std=c++20 -Ikernel -I. tests/host/keypadtest.cpp -o /tmp/keypadtest && /tmp/keypadtest DIR
++// DIR holds systembag.kb, usersession.kb (made by keypadtest.py); writes DIR/out.kb.
++#include "../../kernel/keypad.h"
++
++int main(int argc, char** argv) {
++  using namespace idroid::keypad;
++  if (argc != 2) return 2;
++  const std::string dir = argv[1];
++  Bytes bag, session;
++  if (!slurp(dir + "/systembag.kb", bag) || !slurp(dir + "/usersession.kb", session)) return 1;
++  const Bytes out = with_opaque(bag, session);
++  if (out.empty() || !with_opaque(bag, out).empty()) return 1;  // written once
++  for (size_t n = 0; n < session.size(); ++n)  // cut short: never read past the end
++    with_opaque(bag, Bytes(session.begin(), session.begin() + n));
++  return idroid::passcode::write_file(dir + "/out.kb", out.data(), out.size()) ? 0 : 1;
++}
 diff --git a/tests/host/passcodetest.cpp b/tests/host/passcodetest.cpp
 new file mode 100644
-index 00000000..a87c9e7b
+index 00000000..f21c2e54
 --- /dev/null
 +++ b/tests/host/passcodetest.cpp
-@@ -0,0 +1,453 @@
+@@ -0,0 +1,455 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// Host test of AppleKeyStore with a passcode (kernel/passcode.h): the key file's two forms and
@@ -1690,7 +1965,7 @@ index 00000000..a87c9e7b
 +    dir = mkdtemp(t);
 +  }
 +  ~Home() {
-+    for (const char* f : {"/aks.key", "/aks.key.new", "/.aks.key.lock"}) unlink((dir + f).c_str());
++    for (const char* f : {"/aks.key", "/aks.key.new", "/.aks.key.lock", "/aks.generation"}) unlink((dir + f).c_str());
 +    CHECK(rmdir(dir.c_str()) == 0);
 +  }
 +  Bytes file() {
@@ -1757,7 +2032,7 @@ index 00000000..a87c9e7b
 +  CHECK(plain.size() == 32 && !b->set);
 +  CHECK(state_bits(*b) == (kStateFromXart | kStateNoPasscode | kStateBeenUnlocked));
 +  CHECK(field(device_state(*b, H), "sls") == 3);
-+  CHECK(field(configuration(), "cpg") == 0);
++  CHECK(field(configuration(b->generation), "cpg") == 0);
 +  // The keys are those of an ikernel without this.
 +  Items old, fresh;
 +  for (uint32_t c : {kA, kC, kD}) CHECK(make(*b, c, old) == 0 && opens(*b, c, old) == 0);
@@ -1827,7 +2102,9 @@ index 00000000..a87c9e7b
 +
 +  // A change keeps the file.
 +  CHECK(change(*b, home.dir, H, T("9"), T("5678")) == kReturnWrong);
++  const uint32_t counted = b->generation;  // set and changes are counted, refusals are not
 +  CHECK(change(*b, home.dir, H, T("1234"), T("5678")) == 0 && home.file() == sealed);
++  CHECK(b->generation == counted + 1 && field(configuration(b->generation), "cpg") == counted + 1);
 +  CHECK(verify(*b, H, T("1234")) == kReturnWrong && verify(*b, H, T("5678")) == 0);
 +  // What nobody typed is no passcode.
 +  Text bytes;

@@ -83,14 +83,14 @@ phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Host tests pass (`p
 wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
 
 Not working yet:
-- iOS shows the full keyboard instead of the number pad. The kind is stored right
-  (`systembag.kb` OpaqueStuff: keyboardType 0, simpleType 1) and iOS asks usermanagerd for it,
-  which only answers from its user session. usermanagerd copies it there at start only on the
-  path for an encrypted data volume. We report no "Encrypted" property on the
-  AppleAPFSVolume, so (by the disassembly) it takes the "IS Encrypted FALSE" path. Seen on the
-  Pixel with a passcode saved: it makes no AKS calls, never opens `systembag.kb`, and
-  `usersession.kb` gets no `MKBUserSessionKeybagOpaqueData`. Reporting the volume as encrypted
-  would send usermanagerd into AKS identity setup, which we do not emulate.
+- The number pad: host tests only, not yet run on a device. The kind is stored right
+  (`systembag.kb` OpaqueStuff) and iOS asks usermanagerd for it, which only answers from its
+  user session. usermanagerd copies it there at start only on an encrypted data volume, and
+  ours is not (on the Pixel it made no AKS calls and never opened `systembag.kb`). So, with a
+  passcode set, ikernel copies it into `usersession.kb` before iOS starts (`kernel/keypad.h`,
+  `keypadtest`): a passcode set while iOS runs shows the full keyboard until the next start.
+  The generation iOS files it under is the one after the current one, so we now count the
+  passcodes set (`aks.generation`) and give that as `cpg`.
 - Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up).
   LocalAuthentication allows removal only when the biometrics-only policy fails as "not
   enrolled" or "not available". Answering that policy with a biometry requirement (ACM type 3)
