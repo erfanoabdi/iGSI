@@ -8,7 +8,7 @@ job)
     # iOS's side (guest/igsi-ambient.m). `fwprep job` registers its job where the program is
     # (patches/idroid/ambient-job.patch).
     daemon=$root/usr/libexec/igsi-ambient
-    rm -f $root/private/var/idroid/always-on  # the last boot's
+    rm -f $root/private/var/idroid/always-on $root/private/var/idroid/orientation  # the last boot's
     cp /system_ext/etc/igsi/igsi-ambient $daemon && chmod 755 $daemon || exit 1
     ;;
 gestalt)

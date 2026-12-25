@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A second screen: iOS's picture is shown on it too, upright and as large as it fits, in place
-// of the mirroring DisplayManagerService would do.
+// A second screen: iOS's picture is shown on it too, upright and as large as it fits, and its
+// sound goes there, in place of what DisplayManagerService and AudioService would do.
 #pragma once
 #include <gui/SurfaceComposerClient.h>
 #include <gui/SurfaceControl.h>
@@ -21,5 +21,8 @@ void picture(const android::Rect& on_screen, bool turned);
 
 // The panel's power, which the external screen follows.
 void screen(bool on);
+
+// iOS's interface orientation (layout.h, quarterTurns).
+void orientation(int value);
 
 }  // namespace igsi::extdisplay
