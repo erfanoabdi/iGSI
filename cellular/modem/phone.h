@@ -5,6 +5,7 @@
 #pragma once
 #include <stdint.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -55,8 +56,55 @@ struct Slot {
     bool operator==(const Slot&) const = default;
 };
 
+// The mobile data connection there is, as main.cpp has it.
+struct DataLink {
+    uint32_t seq = 0;  // the newest DataWish this answers
+    bool up = false;   // a data call of the radio's
+    int slot = 0;
+    std::string apn;
+    uint32_t address = 0, gateway = 0;  // IPv4, 192.0.2.1 as 0xc0000201
+    std::vector<uint32_t> dns;
+    int prefix = 32, mtu = 0;
+    bool operator==(const DataLink&) const = default;
+};
+
+// An APN as iOS names it. Never logged.
+struct IosApn {
+    std::string apn, user, password;
+    int auth = 0;  // 0 none, 1 PAP, 2 CHAP, 3 either: the HAL's and QMI's numbers alike
+    bool operator==(const IosApn&) const = default;
+};
+
+// What iOS wants of mobile data (modem/data.h).
+struct DataWish {
+    std::optional<bool> enabled;  // Settings' Cellular Data switch; empty: not said yet
+    uint32_t seq = 0;             // counts the connections iOS has asked for
+    bool held = false;            // iOS has a connection open, or is waiting for one
+    int slot = 0;                 // ... over this SIM
+    bool roaming = false;         // ... asked for while roaming: Data Roaming is on
+    IosApn apn;                   // ... with this APN; empty: ours to choose
+    bool operator==(const DataWish&) const = default;
+};
+
+// A PIN operation exactly as the user typed it. Never logged, never repeated.
+struct PinRequest {
+    enum Op { kVerify, kUnblock, kChange, kProtect } op = kVerify;
+    int number = 1;        // PIN 1 or PIN 2
+    bool enable = false;   // kProtect
+    std::string value;     // the PIN, the PUK (kUnblock), the old PIN (kChange)
+    std::string newValue;  // kUnblock, kChange
+    std::string aid;       // the card's application, in hex
+};
+
+struct PinResult {
+    bool answered = false;  // the HAL answered
+    int error = 0;          // its RadioError: 0 done, 3 wrong password
+    int retries = -1;       // tries left of what was asked; -1: not said
+};
+
 struct Phone {
     Slot slots[kSlots];
+    DataLink data;
     bool operator==(const Phone&) const = default;
 };
 
@@ -76,6 +124,8 @@ class Backend {
     }
     virtual bool answerCall(int /* slot */) { return false; }
     virtual bool hangup(int /* slot */, int /* index */) { return false; }
+    // Once: a PIN is a try the card counts.
+    virtual PinResult pin(int /* slot */, const PinRequest& /* request */) { return {}; }
     // True: the card answered, with its status words.
     virtual bool simIo(int /* slot */, const SimIo& /* io */, uint8_t* /* sw1 */, uint8_t* /* sw2 */,
                        std::vector<uint8_t>* /* data */) {

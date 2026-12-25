@@ -162,15 +162,92 @@ static void files() {
     // The card's refusal reaches iOS with its status words.
     t = file(0x24, 0x1234, {}, &o);
     assert(find(t, 0x02)[0] == 1 && find(t, 0x10) == (Bytes{0x6a, 0x82}) && find(t, 0x11).empty());
-    // Nothing but reads was sent; a PIN request is not answered at all.
+    // Nothing but reads was sent; a PIN request without its PIN is turned down.
     for (const SimIo& io : card.sent)
         assert(io.command == kReadBinary || io.command == kReadRecord || io.command == kGetResponse);
-    assert(s.answer(1, request(kUim, 0x26), phone, &r, &a) && find(r.tlvs, 0x02)[0] == 1);
+    assert(s.answer(1, request(kUim, 0x26), phone, &r, &a) && find(r.tlvs, 0x02)[0] == 1 && a.kind == Action::kNone);
     // A SIM's answer to GET RESPONSE (TS 51.011).
     FileInfo info;
     assert(parseFileInfo({0, 0, 0, 56, 0x6f, 0x40, 4, 0, 0, 0, 0, 1, 2, 1, 28}, &info));
     assert(info.size == 56 && info.type == 2 && info.recordSize == 28 && info.records == 2);
     assert(!parseFileInfo({0x62, 40}, &info));
+}
+
+static void pins() {
+    Services s;
+    Phone phone;
+    phone.slots[0].known = phone.slots[1].known = true;
+    phone.slots[0].present = true;
+    phone.slots[0].apps = {{2, 2, 1, 1, false, {0xa0, 0x87}}};
+    phone.slots[0].gsmApp = 0;
+    Message r;
+    Action a;
+    auto pin = [&](uint16_t id, Bytes v, uint8_t session = 6) {
+        Bytes t;
+        tlv(t, 0x01, {session, 0});
+        tlv(t, 0x02, v);
+        return request(kUim, id, t);
+    };
+    // Verify: id, length, the PIN (made-up ones). The card's session takes the line's application.
+    const Message verify = pin(0x26, {1, 4, '1', '2', '3', '4'});
+    assert(!s.answer(1, verify, phone, &r, &a));
+    assert(a.kind == Action::kPin && a.pin.op == PinRequest::kVerify && a.pin.number == 1 &&
+           a.pin.value == "1234" && a.pin.aid == "A087" && a.slot == 0);
+    // A second while the first is with the card: turned down, nothing sent.
+    Action b;
+    assert(s.answer(1, verify, phone, &r, &b) && b.kind == Action::kNone);
+    assert(get16(&find(r.tlvs, 0x02)[2]) == 23);
+    // Wrong, two tries left: the HAL's count, to iOS and into the card status.
+    Outcome o;
+    o.pin = {true, 3, 2};
+    Bytes t = s.completed(verify, a, o).tlvs;
+    assert(get16(&find(t, 0x02)[2]) == 12 && find(t, 0x10) == (Bytes{2, 10}));
+    auto status = [&] {
+        assert(s.answer(1, request(kUim, 0x2f), phone, &r, &b));
+        return find(r.tlvs, 0x10);
+    };
+    // ... PIN1's state, tries, PUK's tries, after the application's identifier.
+    Bytes card = status();
+    assert(card[24] == 0 && card[25] == 1 && card[26] == 2 && card[27] == 10);
+    // The last try: blocked.
+    assert(!s.answer(1, verify, phone, &r, &a));
+    o.pin = {true, 3, 0};
+    assert(get16(&find(s.completed(verify, a, o).tlvs, 0x02)[2]) == 35);
+    // PUK and a new PIN.
+    const Message unblock = pin(0x27, {1, 8, '1', '1', '1', '1', '1', '1', '1', '1', 4, '0', '0', '0', '0'});
+    assert(!s.answer(1, unblock, phone, &r, &a));
+    assert(a.pin.op == PinRequest::kUnblock && a.pin.value == "11111111" && a.pin.newValue == "0000");
+    o.pin = {true, 3, 9};
+    t = s.completed(unblock, a, o).tlvs;
+    assert(get16(&find(t, 0x02)[2]) == 12 && find(t, 0x10) == (Bytes{0, 9}));
+    // No count from the HAL: none made up.
+    assert(!s.answer(1, unblock, phone, &r, &a));
+    o.pin = {true, 2, -1};
+    t = s.completed(unblock, a, o).tlvs;
+    assert(get16(&find(t, 0x02)[2]) == 3 && find(t, 0x10).empty());
+    // No answer at all: an error, and the slot is free again.
+    assert(!s.answer(1, verify, phone, &r, &a));
+    o.pin = {};
+    t = s.completed(verify, a, o).tlvs;
+    assert(find(t, 0x02)[0] == 1 && find(t, 0x10).empty());
+    // Protection on and off, change, PIN 2.
+    assert(!s.answer(1, pin(0x25, {1, 0, 4, '1', '2', '3', '4'}), phone, &r, &a));
+    assert(a.pin.op == PinRequest::kProtect && !a.pin.enable);
+    o.pin = {true, 0, 3};
+    assert(find(s.completed(verify, a, o).tlvs, 0x02) == (Bytes{0, 0, 0, 0}));
+    assert(!s.answer(1, pin(0x28, {2, 4, '1', '2', '3', '4', 4, '5', '6', '7', '8'}), phone, &r, &a));
+    assert(a.pin.op == PinRequest::kChange && a.pin.number == 2 && a.pin.newValue == "5678");
+    s.completed(verify, a, o);
+    // What is no PIN never reaches the card.
+    for (const Message& bad : {pin(0x26, {1, 3, '1', '2', '3'}), pin(0x26, {1, 4, '1', '2', 'a', '4'}),
+                               pin(0x26, {1, 5, '1', '2', '3', '4'}), pin(0x26, {4, 4, '1', '2', '3', '4'}),
+                               pin(0x26, {1, 4, '1', '2', '3', '4', 0}),
+                               pin(0x27, {1, 4, '1', '2', '3', '4', 4, '1', '2', '3', '4'}),
+                               pin(0x25, {1, 2, 4, '1', '2', '3', '4'}), pin(0x26, {}),
+                               pin(0x26, {1, 4, '1', '2', '3', '4'}, 1 + 6)}) {
+        assert(s.answer(1, bad, phone, &r, &a) && a.kind == Action::kNone);
+        assert(find(r.tlvs, 0x02)[0] == 1);
+    }
 }
 
 int main() {
@@ -224,5 +301,6 @@ int main() {
     assert(find(pds(0x20), 0x01) == (Bytes{1, 1}));
     services();
     files();
+    pins();
     printf("ok\n");
 }

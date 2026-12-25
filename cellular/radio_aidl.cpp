@@ -58,6 +58,10 @@ struct Operator {
 // An answer that says only whether.
 struct Done {};
 
+struct Retries {
+    int32_t left;
+};
+
 // A callback object of the HAL: answers go to `replies`, and what asks for it is acknowledged,
 // which lets the RIL drop its wake lock.
 template <class Stub, class Service>
@@ -95,6 +99,27 @@ struct SimResponse : Response<stubs::SimResponse, IRadioSim> {
     }
     ScopedAStatus getImsiForAppResponse(const RadioResponseInfo& i, const std::string& v) override {
         return ok(i, v.substr(0, 6));
+    }
+    ScopedAStatus supplyIccPinForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    ScopedAStatus supplyIccPukForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    ScopedAStatus supplyIccPin2ForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    ScopedAStatus supplyIccPuk2ForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    ScopedAStatus changeIccPinForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    ScopedAStatus changeIccPin2ForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    ScopedAStatus setFacilityLockForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
     }
 };
 
@@ -135,6 +160,14 @@ struct MessagingResponse : Response<stubs::MessagingResponse, IRadioMessaging> {
     }
     ScopedAStatus acknowledgeLastIncomingGsmSmsResponse(const RadioResponseInfo& i) override {
         return ok(i, Done{});
+    }
+};
+
+struct SimIndication : Indication<stubs::SimIndication, IRadioSim> {
+    ScopedAStatus simStatusChanged(RadioIndicationType type) override {
+        onType(type);
+        events->changed();
+        return ScopedAStatus::ok();
     }
 };
 
@@ -265,7 +298,7 @@ class AidlRadio : public Radio {
             s->voice = service<IRadioVoice>(i);
             s->messaging = service<IRadioMessaging>(i);
             if (!s->sim || !s->network || !s->modem) break;
-            if (!listen<SimResponse, Indication<stubs::SimIndication, IRadioSim>>(s->sim, &s->replies) ||
+            if (!listen<SimResponse, SimIndication>(s->sim, &s->replies, events, i) ||
                 !listen<NetworkResponse, NetworkIndication>(s->network, &s->replies, events, i) ||
                 !listen<ModemResponse, Indication<stubs::ModemIndication, IRadioModem>>(
                         s->modem, &s->replies)) {
@@ -335,7 +368,8 @@ class AidlRadio : public Radio {
         const bool haveVoice = get(s, n, s.network->getVoiceRegistrationState(n), &voice);
         n = s.replies.next();
         const bool haveData = get(s, n, s.network->getDataRegistrationState(n), &data);
-        if (!haveVoice && !haveData) return false;
+        // A card that waits for its PIN may have no network to speak of: it is still a card.
+        if (!haveVoice && !haveData) return !ready(*out);
         auto in = [](const RegStateResult& r) {
             return r.regState == RegState::REG_HOME || r.regState == RegState::REG_ROAMING;
         };
@@ -431,6 +465,39 @@ class AidlRadio : public Radio {
         const int32_t n = s.replies.next();
         Done done;
         return get(s, n, s.voice->hangup(n, index), &done);
+    }
+
+    igsi::modem::PinResult pin(int slot, const igsi::modem::PinRequest& p) override {
+        using Pin = igsi::modem::PinRequest;
+        Slot& s = *slots_[slot];
+        const bool two = p.number == 2;
+        const int32_t n = s.replies.next();
+        // Sent once: without an answer it is not sent again.
+        const auto sent =
+                p.op == Pin::kVerify && two ? s.sim->supplyIccPin2ForApp(n, p.value, p.aid)
+                : p.op == Pin::kVerify      ? s.sim->supplyIccPinForApp(n, p.value, p.aid)
+                : p.op == Pin::kUnblock && two
+                        ? s.sim->supplyIccPuk2ForApp(n, p.value, p.newValue, p.aid)
+                : p.op == Pin::kUnblock ? s.sim->supplyIccPukForApp(n, p.value, p.newValue, p.aid)
+                : p.op == Pin::kChange && two
+                        ? s.sim->changeIccPin2ForApp(n, p.value, p.newValue, p.aid)
+                : p.op == Pin::kChange
+                        ? s.sim->changeIccPinForApp(n, p.value, p.newValue, p.aid)
+                        // The SIM's lock or fixed dialling; for voice, data and fax.
+                        : s.sim->setFacilityLockForApp(n, two ? "FD" : "SC", p.enable, p.value, 7,
+                                                      p.aid);
+        igsi::modem::PinResult out;
+        if (!sent.isOk()) {
+            s.replies.drop(n);
+            return out;
+        }
+        // An error's answer has the tries left too.
+        auto r = s.replies.take(n, std::chrono::seconds(30));
+        if (!r) return out;
+        out.answered = true;
+        out.error = r->error;
+        if (const Retries* left = std::any_cast<Retries>(&r->value)) out.retries = left->left;
+        return out;
     }
 
     bool simIo(int slot, const igsi::modem::SimIo& io, uint8_t* sw1, uint8_t* sw2,

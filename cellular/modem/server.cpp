@@ -150,6 +150,10 @@ Outcome perform(const Action& a) {
             o.file = readFile(*g_backend, a.slot, a.file);
             o.ok = o.file.ok();
             break;
+        case Action::kPin:
+            o.pin = g_backend->pin(a.slot, a.pin);
+            o.ok = o.pin.answered && !o.pin.error;
+            break;
         case Action::kNone: break;
     }
     return o;
@@ -348,6 +352,10 @@ class Server {
                         ALOGI("radio request %d: %s", action.kind, o.ok ? "done" : "failed");
                         g_inbox.post([number, m, action, o](Server& s) {
                             s.say(number, s.services_.completed(m, action, o), false);
+                            if (action.kind != Action::kPin) return;
+                            for (auto& [channel, told] : s.services_.cardChanged(s.phone_))
+                                s.say(channel, told, true);
+                            wake();
                         });
                     });
                     continue;

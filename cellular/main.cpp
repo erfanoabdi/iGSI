@@ -7,8 +7,9 @@
 // then the SIM card's, and iOS uses it as any other.
 //
 // It is also the modem iOS's CommCenter drives (modem/): registration, messages and calls go
-// between it and the radio HAL, and iOS reads the card's files through it. No PIN is entered
-// and nothing is written to a card. There is no sound in a call.
+// between it and the radio HAL, and iOS reads the card's files through it. A PIN or PUK goes to
+// the card only as the user typed it into iOS: once, never stored, never logged. There is no
+// sound in a call.
 //
 //   persist.igsi.cellular.roaming=1  ... while roaming too
 //   persist.igsi.cellular.slot=2     ... over the second SIM card, not the first
@@ -18,7 +19,7 @@
 //                                    with the service stopped: the HAL answers one client
 //
 // Mobile data is only for iOS: none while Recovery runs, whose downloads are large. It never
-// moves to the other card, and a PIN is never entered: a locked card has no service.
+// moves to the other card by itself, and a locked card has none until iOS has unlocked it.
 //
 // Nothing that identifies a card or its user is logged or written down.
 
