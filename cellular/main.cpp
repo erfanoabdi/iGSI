@@ -18,7 +18,9 @@
 //   igsi-cellular --print            the status records to stdout instead, and never mobile data;
 //                                    with the service stopped: the HAL answers one client
 //
-// Mobile data is only for iOS: none while Recovery runs, whose downloads are large. It never
+// Mobile data is only for iOS: none while Recovery runs, whose downloads are large. iOS's
+// Cellular Data switch, APN and data line are followed once its modem has said them
+// (modem/data.h); until then it is on, over the APN of /product/etc. It never
 // moves to the other card by itself, and a locked card has none until iOS has unlocked it.
 //
 // Nothing that identifies a card or its user is logged or written down.
@@ -28,6 +30,7 @@
 #include <android-base/file.h>
 #include <android-base/properties.h>
 #include <android/binder_process.h>
+#include <arpa/inet.h>
 #include <log/log.h>
 #include <signal.h>
 #include <stdio.h>
@@ -35,6 +38,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <optional>
 
 #include "../battery/relay.h"
 #include "modem/server.h"
@@ -86,24 +90,35 @@ void send(int fd, const Record& r) {
 // The data call there is, "SLOT CID INTERFACE": for the next run, should this one be killed.
 constexpr char kCall[] = "igsi.cellular.call";
 
+uint32_t ipv4(const std::string& s) {
+    in_addr a{};
+    return inet_pton(AF_INET, s.c_str(), &a) == 1 ? ntohl(a.s_addr) : 0;
+}
+
+// The data call, and the network it is made: the call follows what iOS asks for, the network
+// only while there is no Wi-Fi.
 struct Data {
-    bool up = false;
+    bool up = false;         // a data call of the radio's
+    bool published = false;  // ... and it is Android's network, and iOS's
     int slot = 0;
     DataCall call;
+    Apn apn;
     time_t otherSeen = now(), retryAt = 0;
     int retry = kRetryMin;
-
-    void stop(Radio& radio) {
-        if (!up) return;
-        ALOGI("mobile data off");
-        end(radio);
-        up = false;
-    }
+    uint32_t seen = 0;            // of DataWish::seq
+    std::optional<Apn> iosApn[kSims];  // what iOS last connected with
+    igsi::modem::DataLink link;
 
     void end(Radio& radio) {
+        if (up) ALOGI("mobile data off");
         netDown(call.ifname);
         radio.stopData(slot, call.cid);
         SetProperty(kCall, "");
+        up = published = false;
+    }
+
+    void stop(Radio& radio) {
+        if (up) end(radio);
     }
 
     // Ends what an earlier run left connected.
@@ -115,42 +130,90 @@ struct Data {
         if (slot >= 0 && slot < radio.slots()) end(radio);
     }
 
-    void step(Radio& radio, const SimState* sims) {
-        const bool other = otherNetworkUp();
-        if (other) otherSeen = now();
-        const bool roamingToo = GetBoolProperty("persist.igsi.cellular.roaming", false);
-        const int want = dataSlot({sims[0].present, sims[1].present},
-                                  GetIntProperty("persist.igsi.cellular.slot", 0));
-        const bool wanted = GetProperty("init.svc.igsi-kernel", "") == "running" &&
-                            want >= 0 && want < radio.slots() && radio.canData(want) &&
-                            (!sims[want].roaming || roamingToo);
-        if (up) {
-            if (!wanted || want != slot || other || !radio.dataAlive(slot, call.cid))
-                stop(radio);
-            else
-                netKeep(call);
-            return;
-        }
-        if (!wanted || !sims[want].dataRegistered || now() - otherSeen < kWithoutOther || now() < retryAt)
-            return;
-        Apn apn;
-        if (!apnFor(radio, want, &apn)) {
-            ALOGW("no APN for this SIM card: set persist.igsi.cellular.apn");
-        } else if (radio.startData(want, sims[want], apn, roamingToo, &call)) {
-            slot = want;
-            SetProperty(kCall, std::to_string(slot) + " " + std::to_string(call.cid) + " " +
-                                       call.ifname);
-            if (netUp(call)) {
-                ALOGI("mobile data on %s", call.ifname.c_str());
-                up = true;
-                retry = kRetryMin;
-                return;
-            }
-            end(radio);
-        }
-        // Not to hammer the network with what it turns down.
+    // Not to hammer the network with what it turns down.
+    void later() {
         retryAt = now() + retry;
         retry = std::min(retry * 2, kRetryMax);
+    }
+
+    void step(Radio& radio, const SimState* sims, const igsi::modem::DataWish& wish) {
+        const bool other = otherNetworkUp();
+        if (other) otherSeen = now();
+        const bool alone = !other && now() - otherSeen >= kWithoutOther;
+        const bool fresh = wish.seq != seen;  // iOS has just asked for a connection
+        seen = wish.seq;
+        for (int i = 0; i < kSims; i++)
+            if (!sims[i].present) iosApn[i].reset();
+
+        const bool roamingToo = GetBoolProperty("persist.igsi.cellular.roaming", false);
+        const int want = wish.held ? wish.slot
+                                   : dataSlot({sims[0].present, sims[1].present},
+                                              GetIntProperty("persist.igsi.cellular.slot", 0));
+        const bool wanted = GetProperty("init.svc.igsi-kernel", "") == "running" &&
+                            want >= 0 && want < radio.slots() && radio.canData(want) &&
+                            sims[want].present &&
+                            dataAllowed(wish.enabled, wish.held, wish.roaming, roamingToo,
+                                        sims[want].roaming);
+        std::optional<Apn> asked;
+        if (wish.held && !wish.apn.apn.empty()) {
+            const auto& a = wish.apn;
+            asked = Apn{a.apn, a.user, a.password, a.auth ? a.auth : a.user.empty() ? 0 : 3, true};
+        } else if (wanted) {
+            asked = iosApn[want];
+        }
+
+        if (up && (!wanted || want != slot || (other && !wish.held) ||
+                   (asked && !sameApn(*asked, apn)) || !radio.dataAlive(slot, call.cid)))
+            end(radio);
+        if (!up && wanted && sims[want].dataRegistered && (wish.held || alone) &&
+            (fresh || now() >= retryAt)) {
+            Apn with;
+            if (asked)
+                with = *asked;
+            if (!asked && !apnFor(radio, want, &with)) {
+                ALOGW("no APN for this SIM card: set persist.igsi.cellular.apn");
+                later();
+            } else if (radio.startData(want, sims[want], with,
+                                       roamingToo || (wish.held && wish.roaming), &call)) {
+                slot = want;
+                apn = with;
+                up = true;
+                SetProperty(kCall, std::to_string(slot) + " " + std::to_string(call.cid) + " " +
+                                           call.ifname);
+                if (wish.held && !wish.apn.apn.empty()) iosApn[slot] = with;
+            } else {
+                later();
+            }
+        }
+        if (up) {
+            if (other) {
+                if (published) netDown(call.ifname);
+                published = false;
+            } else if (published) {
+                netKeep(call);
+            } else if (alone) {
+                if (netUp(call)) {
+                    ALOGI("mobile data on %s", call.ifname.c_str());
+                    published = true;
+                    retry = kRetryMin;
+                } else {
+                    end(radio);
+                    later();
+                }
+            }
+        }
+
+        link = {};
+        link.seq = seen;
+        if (!up) return;
+        link.up = true;
+        link.slot = slot;
+        link.apn = apn.apn;
+        link.address = ipv4(call.address);
+        link.gateway = ipv4(call.gateway);
+        for (const auto& server : call.dns) link.dns.push_back(ipv4(server));
+        link.prefix = call.prefix;
+        link.mtu = call.mtu;
     }
 };
 
@@ -193,6 +256,7 @@ int main(int argc, char** argv) {
     ALOGI("radio HAL %s, %d slot(s)", kind, radio->slots());
     if (!print) {
         igsi::modem::setBackend(radio.get());
+        igsi::modem::setWake(events.changed);
         igsi::modem::start();
     }
 
@@ -226,7 +290,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!print) {
-            data.step(*radio, sims);
+            data.step(*radio, sims, igsi::modem::dataWish());
             igsi::modem::Phone phone;
             for (int i = 0; i < radio->slots(); i++) {
                 const SimState& s = sims[i];
@@ -235,6 +299,7 @@ int main(int argc, char** argv) {
                                   s.rsrp,   s.rsrq,    s.calls,
                                   s.apps,   s.gsmApp,  s.cdmaApp,    s.universalPin};
             }
+            phone.data = data.link;
             // A phone with one slot has no card in the other.
             for (int i = radio->slots(); i < kSims; i++) phone.slots[i].known = true;
             if (phone != last_phone) igsi::modem::setPhone(last_phone = phone);
@@ -259,7 +324,7 @@ int main(int argc, char** argv) {
             sim.status = sims[i].registered ? kStatusConnected : kStatusNoService;
             sim.bars = sims[i].bars;
             // iOS names the network of the card its data goes over, and none on Wi-Fi.
-            sim.type = data.up && data.slot == i ? networkType(sims[i].rat) : 0;
+            sim.type = data.published && data.slot == i ? networkType(sims[i].rat) : 0;
             putCarrier(sims[i].carrier, sim.carrier);
         }
         if (memcmp(&r, &last, sizeof(r)) || now() - sent >= 60) {

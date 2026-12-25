@@ -29,6 +29,7 @@
 #include <string>
 #include <thread>
 
+#include "data.h"
 #include "pds.h"
 #include "qmux.h"
 #include "services.h"
@@ -88,6 +89,22 @@ Identity identity() {
 
 class Server;
 Backend* g_backend;
+std::function<void()> g_wake;
+std::mutex g_wish_lock;
+DataWish g_wish;
+
+void wake() {
+    if (g_wake) g_wake();
+}
+
+void publishWish(const DataWish& wish) {
+    {
+        std::lock_guard lock(g_wish_lock);
+        if (g_wish == wish) return;
+        g_wish = wish;
+    }
+    wake();
+}
 
 // Work for the server's thread from any other.
 struct Inbox {
@@ -181,6 +198,8 @@ class Server {
         const Phone before = phone_;
         phone_ = now;
         for (auto& [channel, m] : services_.changed(before, phone_)) say(channel, m, true);
+        tell(data_.changed(before, phone_));
+        publishWish(data_.wish());
     }
 
     void incoming(int slot, const Bytes& pdu) {
@@ -205,6 +224,10 @@ class Server {
         Channel& ch = channels_["qmux" + std::to_string(channel)];
         ch.to_ios.push_back(frame(m, indication));
         flush(ch);
+    }
+
+    void tell(const std::vector<Told>& all) {
+        for (const Told& t : all) say(t.channel, t.message, t.indication);
     }
 
     void drop(int fd) {
@@ -338,12 +361,25 @@ class Server {
             if (m.service == kCtl) {
                 r = control_.answer(m);
                 const Bytes id = find(m.tlvs, 0x01);
-                if (m.id == 0x0023 && id.size() == 2) services_.release(id[0], id[1]);
-                if (m.id == 0x0027) services_.releaseAll();
+                if (m.id == 0x0023 && id.size() == 2) {
+                    services_.release(id[0], id[1]);
+                    data_.release(id[0], id[1]);
+                }
+                if (m.id == 0x0027) {
+                    services_.releaseAll();
+                    data_.releaseAll();
+                }
+                publishWish(data_.wish());
             } else if (m.service == kDms) {
                 r = device_.answer(m, identity());
             } else if (m.service == kPds) {
                 r = position_.answer(m);
+            } else if (DataService::handles(m.service)) {
+                std::vector<Told> more;
+                const bool answered = data_.answer(number, m, phone_, &r, &more);
+                tell(more);
+                publishWish(data_.wish());
+                if (!answered) continue;
             } else if (Services::handles(m.service)) {
                 Action action;
                 if (!services_.answer(number, m, phone_, &r, &action)) {
@@ -376,6 +412,7 @@ class Server {
     DeviceManagement device_;
     Position position_;
     Services services_;
+    DataService data_;
     Phone phone_;
 };
 
@@ -417,6 +454,13 @@ void incomingSms(int slot, std::vector<uint8_t> pdu) {
 }
 
 void setBackend(Backend* backend) { g_backend = backend; }
+
+void setWake(std::function<void()> wake) { g_wake = std::move(wake); }
+
+DataWish dataWish() {
+    std::lock_guard lock(g_wish_lock);
+    return g_wish;
+}
 
 void start() {
     std::thread([] {

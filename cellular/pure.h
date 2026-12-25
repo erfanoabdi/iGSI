@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,14 @@ inline int dataSlot(const bool (&present)[kSims], int chosen) {
     return -1;
 }
 
+// Whether there may be a data call. iOS's switch (empty: it has not said, and it is on) and its
+// Data Roaming: a connection iOS asked for while roaming says it is on, as the property does.
+inline bool dataAllowed(std::optional<bool> enabled, bool held, bool askedRoaming,
+                        bool roamingProperty, bool roaming) {
+    if (enabled == false) return false;
+    return !roaming || roamingProperty || (held && askedRoaming);
+}
+
 // The name in UTF-8 with a NUL after it, cut between characters where it is too long.
 inline void putCarrier(const std::string& name, char (&out)[61]) {
     size_t end = name.size() < 60 ? name.size() : 60;
@@ -148,6 +157,10 @@ struct Apn {
     int auth = 0;        // ApnAuthType: 0 none, 1 PAP, 2 CHAP, 3 either
     bool ipv6 = false;   // IPV4V6 rather than IP
 };
+
+inline bool sameApn(const Apn& a, const Apn& b) {
+    return a.apn == b.apn && a.user == b.user && a.password == b.password && a.auth == b.auth;
+}
 
 using Attributes = std::map<std::string, std::string>;
 
