@@ -17,7 +17,7 @@
 namespace igsi {
 
 constexpr char kLinkName[] = "igsi.link";
-constexpr uint32_t kLocationRecord = 0x434c4449;  // 'IDLC', 48 bytes of body
+constexpr uint32_t kLocationRecord = 0x434c4449;  // 'IDLC', 44 bytes of body
 constexpr uint32_t kSimRecord = 0x4c434449;       // 'IDCL', 128
 
 // The abstract socket's address, and its length.
@@ -64,7 +64,7 @@ class Relay {
             uint32_t magic = 0;
             if (n >= 4) memcpy(&magic, data, 4);
             // ikernel ends the connection over a record it cannot tell the length of.
-            if (!((magic == kLocationRecord && n == 52) || (magic == kSimRecord && n == 132)))
+            if (!((magic == kLocationRecord && n == 48) || (magic == kSimRecord && n == 132)))
                 continue;
             const std::string& r = latest_[magic] = std::string(data, n);
             if (link >= 0 && !put(link, r)) return false;
