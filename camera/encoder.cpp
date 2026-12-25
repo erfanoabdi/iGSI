@@ -7,12 +7,16 @@
 
 #include <arpa/inet.h>
 #include <media/NdkMediaCodec.h>
+#include <media/NdkMediaCodecInfo.h>
+#include <media/NdkMediaCodecStore.h>
 #include <media/NdkMediaFormat.h>
 #include <semaphore.h>
 #include <sys/socket.h>
 #include <log/log.h>
 
+#include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <thread>
 
 #include "frames.h"
@@ -37,23 +41,85 @@ bool write_int(int fd, int32_t value) {
     return write_full(fd, &v, sizeof(v));
 }
 
+std::mutex g_store;  // AMediaCodecStore fills its list at the first call, without a lock
+
+const char* mime_type(bool screen) { return screen ? "video/hevc" : "video/avc"; }
+
+// The phone's hardware encoders that take the format, in Android's order. g_store held. A
+// software one is no use: iOS has its own, which it takes when there is none here.
+std::vector<const AMediaCodecInfo*> hardware(const AMediaFormat* format) {
+    std::vector<const AMediaCodecInfo*> found;
+    const AMediaCodecInfo* info = nullptr;
+    while (AMediaCodecStore_findNextEncoderForFormat(format, &info) == AMEDIA_OK && info != nullptr) {
+        if (AMediaCodecInfo_getMediaCodecInfoType(info) == AMediaCodecType_HARDWARE_ACCELERATED) {
+            found.push_back(info);
+        }
+    }
+    return found;
+}
+
+bool has_hardware(bool screen) {
+    std::lock_guard<std::mutex> lock(g_store);
+    AMediaFormat* f = AMediaFormat_new();
+    AMediaFormat_setString(f, "mime", mime_type(screen));
+    const bool found = !hardware(f).empty();
+    AMediaFormat_delete(f);
+    return found;
+}
+
 struct Encoder {
     AMediaCodec* codec = nullptr;
     int width = 0, height = 0, stride = 0, slice = 0;
     int rate = 30;
+    AIntRange bitrates{0, 0};
     std::vector<uint8_t> pixels, encoded;
     bool key = false;
 
-    ~Encoder() {
-        if (codec != nullptr) {
-            AMediaCodec_stop(codec);
-            AMediaCodec_delete(codec);
-        }
+    ~Encoder() { drop(); }
+
+    void drop() {
+        if (codec == nullptr) return;
+        AMediaCodec_stop(codec);
+        AMediaCodec_delete(codec);
+        codec = nullptr;
     }
 
+    int clamp_bitrate(int bits) const {
+        if (bitrates.mUpper <= 0 || bitrates.mLower > bitrates.mUpper) return bits;
+        return std::clamp(bits, bitrates.mLower, bitrates.mUpper);
+    }
+
+    // The first encoder that starts: those that have the bitrate, then the others at the
+    // nearest one they have.
     bool start(bool screen, int bits) {
-        const char* mime = screen ? "video/hevc" : "video/avc";
-        codec = AMediaCodec_createEncoderByType(mime);
+        std::lock_guard<std::mutex> lock(g_store);
+        AMediaFormat* f = AMediaFormat_new();
+        AMediaFormat_setString(f, "mime", mime_type(screen));
+        AMediaFormat_setInt32(f, "width", width);
+        AMediaFormat_setInt32(f, "height", height);
+        AMediaFormat_setInt32(f, "frame-rate", rate);
+        const auto infos = hardware(f);
+        AMediaFormat_delete(f);
+        for (const bool clamped : {false, true}) {
+            for (const AMediaCodecInfo* info : infos) {
+                const ACodecVideoCapabilities* video = nullptr;
+                bitrates = {0, 0};
+                if (AMediaCodecInfo_getVideoCapabilities(info, &video) == AMEDIA_OK && video != nullptr) {
+                    ACodecVideoCapabilities_getBitrateRange(video, &bitrates);
+                }
+                if ((clamp_bitrate(bits) != bits) != clamped) continue;
+                if (start(info, screen, clamp_bitrate(bits))) return true;
+                drop();
+            }
+        }
+        ALOGW("no hardware %s encoder for %dx%d", mime_type(screen), width, height);
+        return false;
+    }
+
+    bool start(const AMediaCodecInfo* info, bool screen, int bits) {
+        const char* mime = mime_type(screen);
+        const char* name = AMediaCodecInfo_getCanonicalName(info);
+        codec = AMediaCodec_createCodecByName(name);
         if (codec == nullptr) return false;
         AMediaFormat* f = AMediaFormat_new();
         AMediaFormat_setString(f, "mime", mime);
@@ -70,11 +136,17 @@ struct Encoder {
         AMediaFormat_setInt32(f, "color-standard", screen ? 1 : 4);  // BT.709, BT.601
         AMediaFormat_setInt32(f, "color-range", 2);                  // limited
         AMediaFormat_setInt32(f, "color-transfer", 3);               // SDR video
+        // The screen goes out as it is encoded: a moving picture is not to burst past the rate.
+        const ACodecEncoderCapabilities* caps = nullptr;
+        if (screen && AMediaCodecInfo_getEncoderCapabilities(info, &caps) == AMEDIA_OK &&
+            caps != nullptr && ACodecEncoderCapabilities_isBitrateModeSupported(caps, ABITRATE_MODE_CBR) > 0) {
+            AMediaFormat_setInt32(f, "bitrate-mode", ABITRATE_MODE_CBR);
+        }
         media_status_t status = AMediaCodec_configure(codec, f, nullptr, nullptr,
                                                       AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
         AMediaFormat_delete(f);
         if (status != AMEDIA_OK || AMediaCodec_start(codec) != AMEDIA_OK) {
-            ALOGW("%s encoder %dx%d: %d", mime, width, height, status);
+            ALOGW("%s %dx%d: %d", name, width, height, status);
             return false;
         }
         stride = width;
@@ -138,20 +210,22 @@ struct Encoder {
     bool parameter_sets(bool screen, std::vector<std::vector<uint8_t>>* sets) {
         AMediaFormat* out = AMediaCodec_getOutputFormat(codec);
         if (out == nullptr) return false;
+        std::vector<std::vector<uint8_t>> units;  // an encoder may add others, as SEI
         for (const char* name : {"csd-0", "csd-1"}) {
             void* data = nullptr;
             size_t size = 0;
             if (!AMediaFormat_getBuffer(out, name, &data, &size)) continue;
             for (auto& unit : split_annexb(static_cast<uint8_t*>(data), size)) {
-                sets->push_back(std::move(unit));
+                units.push_back(std::move(unit));
             }
         }
         AMediaFormat_delete(out);
-        const std::vector<int> types = screen ? std::vector<int>{32, 33, 34} : std::vector<int>{7, 8};
-        if (sets->size() != types.size()) return false;
-        for (size_t i = 0; i < types.size(); i++) {
-            const uint8_t head = (*sets)[i][0];
-            if ((screen ? (head >> 1) & 63 : head & 31) != types[i]) return false;
+        for (const int type : screen ? std::vector<int>{32, 33, 34} : std::vector<int>{7, 8}) {
+            const auto set = std::find_if(units.begin(), units.end(), [&](const auto& unit) {
+                return (screen ? (unit[0] >> 1) & 63 : unit[0] & 31) == type;
+            });
+            if (set == units.end()) return false;
+            sets->push_back(*set);
         }
         return true;
     }
@@ -160,8 +234,13 @@ struct Encoder {
 }  // namespace
 
 void serve_encoder(int fd, bool screen) {
-    // iOS opens its screen encoder before it has settled the rates.
-    if (screen && !write_int(fd, 1)) return;
+    timeval forever{};
+    if (screen) {
+        // iOS opens its screen encoder before it has settled the rates, and sends them with the
+        // first frame. Without an encoder here it is told so at once.
+        if (!has_hardware(screen) || !write_int(fd, 1)) return;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &forever, sizeof(forever));
+    }
     int32_t width, height, rate = 30, bits = 0;
     if (!read_int(fd, &width) || !read_int(fd, &height)) return;  // a session with no frame
     if (width <= 0 || height <= 0 || width > 4096 || height > 4096 || ((width | height) & 1)) return;
@@ -188,7 +267,6 @@ void serve_encoder(int fd, bool screen) {
     }
     for (const auto& set : sets) write_int(fd, set.size());
     for (const auto& set : sets) write_full(fd, set.data(), set.size());
-    timeval forever{};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &forever, sizeof(forever));
     ALOGI("%s encoder %dx%d", screen ? "HEVC" : "H.264", width, height);
 
@@ -217,7 +295,7 @@ void serve_encoder(int fd, bool screen) {
         if (frames == 0 || request != 0 || new_bits > 0) {
             AMediaFormat* change = AMediaFormat_new();
             if (frames == 0 || request != 0) AMediaFormat_setInt32(change, "request-sync", 0);
-            if (new_bits > 0) AMediaFormat_setInt32(change, "video-bitrate", new_bits);
+            if (new_bits > 0) AMediaFormat_setInt32(change, "video-bitrate", e.clamp_bitrate(new_bits));
             AMediaCodec_setParameters(e.codec, change);
             AMediaFormat_delete(change);
         }

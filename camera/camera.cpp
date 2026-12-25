@@ -251,8 +251,15 @@ struct Reader {
     AImageReader* reader = nullptr;
     Size size;  // as the camera delivers it, before rotation
     std::vector<uint8_t> frame;
+    std::mutex busy;       // held through on_image
+    bool closing = false;  // busy
     ~Reader() { close(); }
     void close() {
+        // The delete waits for the callback with the lock held that the callback's calls take.
+        {
+            std::lock_guard<std::mutex> lock(busy);
+            closing = true;
+        }
         if (reader != nullptr) AImageReader_delete(reader);
         reader = nullptr;
     }
@@ -264,7 +271,7 @@ struct Stream {
     const int lens;
     std::mutex write;  // the two readers' frames share the socket
     std::atomic<bool> lost{false}, available{false}, dead{false};
-    std::atomic<int> errors{0}, retries{0};
+    std::atomic<int> errors{0}, retries{0}, wakes{0};
     std::atomic<int> preview_shots{0};  // shutters that the preview's frames answer
     std::atomic<uint8_t> af_state{ACAMERA_CONTROL_AF_STATE_INACTIVE};
     std::atomic<float> guest_zoom{0};  // asked for on a zoom connection, 0 for none
@@ -308,7 +315,9 @@ struct Stream {
     }
 
     void release() {
-        if (device != nullptr) ACameraDevice_close(device);  // and its session
+        lost = true;  // a still that ends with the session is no reason to cut the guest
+        if (session != nullptr) ACameraCaptureSession_close(session);
+        if (device != nullptr) ACameraDevice_close(device);
         device = nullptr;
         session = nullptr;
         if (outputs != nullptr) ACaptureSessionOutputContainer_free(outputs);
@@ -330,6 +339,8 @@ struct Stream {
 // Runs on the reader's own thread.
 void on_image(void* context, AImageReader* reader) {
     Reader& r = *static_cast<Reader*>(context);
+    std::lock_guard<std::mutex> busy(r.busy);
+    if (r.closing) return;
     Stream& s = *r.stream;
     AImage* image = nullptr;
     // Stills in order and all of them; of the preview only the newest.
@@ -350,7 +361,9 @@ void on_image(void* context, AImageReader* reader) {
     }
     // Not before the guest has been told the sizes.
     std::unique_lock<std::mutex> lock(s.write);
-    if (ok && !s.sent_preview.empty()) {
+    const bool told = !s.sent_preview.empty();
+    lock.unlock();
+    if (ok && told) {
         r.frame.resize(9 + static_cast<size_t>(w) * h * 3 / 2);
         // A shutter with no still stream takes a preview frame.
         int tag = r.still ? 1 : 0;
@@ -360,13 +373,15 @@ void on_image(void* context, AImageReader* reader) {
         }
         r.frame[0] = tag;
         memcpy(&r.frame[1], &ts, sizeof(ts));
-        lock.unlock();
         to_nv12(&r.frame[9], w, h, s.rotation, data[0], row[0], pixel[0], data[1], row[1],
                 pixel[1], data[2], row[2], pixel[2]);
+        AImage_delete(image);  // the camera's again while the guest reads
         lock.lock();
         if (!write_full(s.fd, r.frame.data(), r.frame.size())) s.cut();
         s.retries = 0;
         s.errors = 0;
+        s.wakes = 0;
+        return;
     }
     AImage_delete(image);
 }
@@ -378,7 +393,12 @@ bool Reader::open(Stream* s, Size wanted, bool for_stills) {
     size = wanted;
     if (AImageReader_new(wanted.width, wanted.height, AIMAGE_FORMAT_YUV_420_888,
                          for_stills ? 2 : 3, &reader) != AMEDIA_OK) {
+        reader = nullptr;
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(busy);
+        closing = false;
     }
     AImageReader_ImageListener listener{this, on_image};
     return AImageReader_setImageListener(reader, &listener) == AMEDIA_OK;
@@ -582,7 +602,8 @@ bool open_camera(ACameraManager* manager, Stream& s) {
     s.mount = orientation.count ? (orientation.data.i32[0] + 270) % 360 : 0;
     s.scaler_rotate = -1;
     s.rotation = s.mount;
-    if (s.mount != 0 && info.get(ACAMERA_SCALER_AVAILABLE_ROTATE_AND_CROP_MODES).count) {
+    // Always said where there is a choice: the template's AUTO leaves it to cameraserver.
+    if (info.get(ACAMERA_SCALER_AVAILABLE_ROTATE_AND_CROP_MODES).count) {
         const int wanted = s.mount / 90;  // NONE, 90, 180, 270
         if (info.has_u8(ACAMERA_SCALER_AVAILABLE_ROTATE_AND_CROP_MODES, wanted)) {
             s.scaler_rotate = wanted;
@@ -605,7 +626,10 @@ bool open_camera(ACameraManager* manager, Stream& s) {
         attach_torch(s);
     }
 
-    ACameraDevice_StateCallbacks callbacks{&s, on_disconnected, on_error};
+    ACameraDevice_StateCallbacks callbacks{};
+    callbacks.context = &s;
+    callbacks.onDisconnected = on_disconnected;
+    callbacks.onError = on_error;
     const camera_status_t status =
             ACameraManager_openCamera(manager, s.source->id.c_str(), &callbacks, &s.device);
     if (status != ACAMERA_OK) {
@@ -753,6 +777,7 @@ void serve_stream(int fd, int lens) {
                 retry_at = 0;
                 s.retries = 0;
                 s.errors = 0;
+                s.wakes = 0;
                 if (!open_camera(manager, s)) s.lost = true;
                 continue;
             }
@@ -769,9 +794,14 @@ void serve_stream(int fd, int lens) {
                     s.available = false;
                     retry_at = s.retries < kLimit ? now_ms() + (500 << s.retries++) : INT64_MAX;
                 }
-                if (s.errors < kLimit && (now_ms() >= retry_at || s.available)) {
-                    // Our own release makes it available too: bounded until a frame comes.
-                    if (now_ms() < retry_at) s.errors++;
+                const bool due = now_ms() >= retry_at;
+                if (s.errors < kLimit && (due || (s.available && s.wakes < kLimit))) {
+                    // Our own release makes it available too: bounded until a frame comes, and
+                    // not one of the timed retries.
+                    if (!due) {
+                        s.wakes++;
+                        if (s.retries > 0) s.retries--;
+                    }
                     retry_at = 0;
                     if (!open_camera(manager, s)) s.lost = true;
                 }
@@ -868,7 +898,6 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: %s SOCKET | --capabilities FILE\n", argv[0]);
         return 2;
     }
-    add_process_info();
 
     sockaddr_un address{};
     address.sun_family = AF_UNIX;

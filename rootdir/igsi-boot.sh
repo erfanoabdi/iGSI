@@ -56,7 +56,12 @@ esac
 # Android's camera service gives none this time, the last boot's lenses are used.
 camera() {
     lenses=$H/camera-capabilities.json
-    timeout 20 /system_ext/bin/igsi-camera --capabilities $lenses
+    # The first boot has no earlier lenses: give a slow camera HAL some more time.
+    for i in 1 2 3 4 5; do
+        timeout 20 /system_ext/bin/igsi-camera --capabilities $lenses && break
+        [ ! -s $lenses ] || break
+        sleep 1
+    done
     [ -s $lenses ] || return 0
     $B/fwprep camera $H/root /system_ext/etc/igsi/ISP.mediacapture $lenses -microphone
 }
