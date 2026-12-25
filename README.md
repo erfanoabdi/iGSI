@@ -93,6 +93,7 @@ With iOS's screen off the phone suspends, as it does under Android, and wakes fo
 iOS's alarms and timers. Untested on hardware. It stays awake on a charger, with adb connected, with
 a Bluetooth device connected, and while there is sound or a download. Notifications wait until it
 wakes. An alarm set by an app other than Clock keeps it awake for good.
+
 ## ADB
 
 **Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
