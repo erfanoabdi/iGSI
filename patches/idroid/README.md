@@ -312,3 +312,13 @@ volume link the driver also says which of the two plays, whether iOS's call is o
 route's call volume. `igsi-audio-services` then prefers the phone's speaker for the call. It goes
 after `call-volume.patch` and changes `guest.tar`'s `iDroidAudio.driver` only. Builds; never run
 on a phone, so none of the above is seen to work, a rejected or unusable `Receiver` included.
+
+## audio-headphones.patch: headphones as iOS sees them
+
+While `igsi-audio` says headphones are in the jack or on USB, the driver has a third device,
+`Headphones`, of USB transport with a volume and a mute control, as `VirtualAudio` wants of a
+headphones port: iOS shows headphones, plays there, keeps their volume apart and pauses when
+they go. It goes after `audio-routes.patch`. Without it sound still reaches headphones, as
+Android routes the media stream there, but iOS goes on believing it plays on the speaker.
+Builds; never run on a phone: whether Virtual Audio takes the device is not known. iOS records
+from the built-in microphone by name, though Android takes a headset's.
