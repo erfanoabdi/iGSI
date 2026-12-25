@@ -72,7 +72,7 @@ constexpr uint32_t magic(const char (&s)[5]) {
 }
 constexpr uint32_t kFrame = magic("IDFB"), kPower = magic("IDPW"), kTouch = magic("IDTC"),
                    kTime = magic("IDTM"), kKey = magic("IDKY"), kNoPictures = magic("IDNP"),
-                   kSensorRate = magic("IDSR"), kWheel = magic("IDCR"), kKeyboardKey = magic("IDKK"),
+                   kSensorRate = magic("IDSR"), kWheel = magic("IDCR"),
                    kCursorOptIn = magic("IDCU"), kCursorImage = magic("IDCB"),
                    kCursorPos = magic("IDCP"), kLeds = magic("IDKL"), kMotors = magic("IDGV");
 // A client record: 20 bytes, all but the time's of five words.
@@ -461,12 +461,11 @@ void tvTouch(Finger& f, float sx, float sy, uint64_t nanos) {
 
 // A Mac's login window wants a password typed, and there is no keyboard: Volume Up held for
 // two seconds types the one iDroid's install sets ("darwin", tools/fwprep/macos.go), and Return.
-// Needs ikernel's --keyboard 0 (igsi-boot).
+// As the app types on a Mac: 'IDKK' would need its slot announced ('IDKB') by this link.
 void typePassword() {
     // HID keyboard usages of d, a, r, w, i, n, Return.
     for (uint32_t usage : {0x07, 0x04, 0x15, 0x1A, 0x0C, 0x11, 0x28}) {
-        const Record r[2] = {{kKeyboardKey, 0, 0x07, usage, 1}, {kKeyboardKey, 0, 0x07, usage, 0}};
-        sendRecords(r, 2);
+        tapKey(0x07, usage);
         usleep(30000);
     }
 }

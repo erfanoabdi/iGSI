@@ -104,6 +104,13 @@ static void testRoles() {
     touch.keys[BTN_TOOL_PEN] = touch.props[INPUT_PROP_DIRECT] = true;
     range(touch, ABS_X, 0, 100), range(touch, ABS_Y, 0, 100), range(touch, ABS_MT_POSITION_X, 0, 100);
     EXPECT(roles(touch, "") == 0);
+    touch.keys[BTN_SOUTH] = true;  // a gesture's code
+    EXPECT(roles(touch, "") == 0);
+    Caps buttons = pad();
+    buttons.bus = 0x19;
+    EXPECT(roles(buttons, "") == kGamepad);  // a handheld's own controller
+    buttons.keys[KEY_POWER] = true;
+    EXPECT(roles(buttons, "") == 0);
 }
 
 static void testKeyboard() {
@@ -225,6 +232,16 @@ static void testTrackpad() {
     ev(h, 1, EV_KEY, BTN_LEFT, 0), ev(h, 1, EV_ABS, ABS_MT_TRACKING_ID, -1), syn(h, 1);
     r = s.take();
     EXPECT(r.size() == 2 && r[0][2] == 3 && r[1][1] == 0);  // no tap after a press
+
+    // On iOS too the button is the pointer's that the contacts move.
+    Hub ios("", false, &s);
+    ios.add(1, c);
+    ev(ios, 1, EV_KEY, BTN_LEFT, 1), syn(ios, 1);
+    r = s.take();
+    EXPECT(r.size() == 2 && r[0][0] == id("IDMD") && r[1][0] == id("IDPT") && r[1][1] == 1);
+    ios.remove(1);
+    r = s.take();
+    EXPECT(r.size() == 2 && r[0][0] == id("IDPT") && r[0][1] == 0 && r[1][0] == id("IDMD"));
 }
 
 static void testPen() {

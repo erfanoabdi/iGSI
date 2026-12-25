@@ -101,7 +101,7 @@ class Hub {
     Host* mHost;
     std::map<int, std::unique_ptr<Device>> mDevices;
     std::map<uint32_t, int> mShared;  // keys sent as 'IDKY' (a Mac's, media): holders
-    uint32_t mPointerSent = 0;        // a Mac's buttons as last sent
+    uint32_t mPointerSent = 0;        // 'IDPT' buttons as last sent
     uint32_t mGeneration = 0;
 };
 

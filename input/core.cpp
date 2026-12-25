@@ -21,6 +21,10 @@
 #define BTN_GRIPL2 0x226
 #define BTN_GRIPR2 0x227
 #endif
+#ifndef input_event_sec
+#define input_event_sec time.tv_sec
+#define input_event_usec time.tv_usec
+#endif
 
 namespace igsi::input {
 namespace {
@@ -165,14 +169,18 @@ std::string uuidOf(const Caps& c, int kind, int n) {
 uint32_t roles(const Caps& c, const std::string& system) {
     if (system == "watch") return 0;  // the app gives a watch none of these
     const bool mac = system == "mac";
-    // A built-in controller or pen digitizer counts too; a phone's touchscreen that also
-    // reports a pen stays igsi-display's.
+    // The phone's screen and buttons are never taken, whatever else their node claims to be.
+    if (c.props[INPUT_PROP_DIRECT] && c.abs[ABS_MT_POSITION_X]) return 0;
+    if (!external(c) &&
+        (c.keys[KEY_POWER] || c.keys[KEY_VOLUMEUP] || c.keys[KEY_VOLUMEDOWN])) {
+        return 0;
+    }
+    // A built-in controller or pen digitizer counts too.
     if (c.keys[BTN_SOUTH] && (c.abs[ABS_X] || c.abs[ABS_HAT0X]) &&
         !c.props[INPUT_PROP_ACCELEROMETER]) {
         return mac ? 0 : kGamepad;  // the app gives a Mac no controllers
     }
-    if (c.keys[BTN_TOOL_PEN] && c.abs[ABS_X] && c.abs[ABS_Y] &&
-        !(c.props[INPUT_PROP_DIRECT] && c.abs[ABS_MT_POSITION_X])) {
+    if (c.keys[BTN_TOOL_PEN] && c.abs[ABS_X] && c.abs[ABS_Y]) {
         return system == "tv" || system == "homeview" ? 0 : kPen;
     }
     if (!external(c)) return 0;
@@ -507,10 +515,13 @@ void Hub::releaseKeys(Device& d) {
 // A mouse's state and movement: right and down, the wheels right and up.
 void Hub::buttons(Device& d, uint32_t mask, float dx, float dy, float sx, float sy,
                   uint64_t nanos) {
-    if (mac()) {
+    // A trackpad's button goes where its movement ('IDTP') does, or no drag would hold it.
+    if (mac() || (d.roles & kTrackpad)) {
         d.mouseSent = mask;
         uint32_t all = 0;
-        for (auto& [id, o] : mDevices) all |= o->mouseSent;
+        for (auto& [id, o] : mDevices) {
+            if (mac() || (o->roles & kTrackpad)) all |= o->mouseSent;
+        }
         all &= 31;
         if (all != mPointerSent || dx || dy) {
             mPointerSent = all;
@@ -605,7 +616,8 @@ void Hub::trackpadCancel(Device& d) {
     Packet p;
     for (auto& c : d.contacts) {
         if (c.finger >= 0) p.put({kTrack, uint32_t(c.finger), 3, bitsOf(c.nx), bitsOf(c.ny)});
-        c = {};
+        c.down = c.changed = false;  // x and y stay: evdev reports only what changes
+        c.finger = -1;
     }
     p.send(mHost);
 }
