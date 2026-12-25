@@ -20,7 +20,14 @@ stub "$t/bin/getprop" <<EOF
 case \$1 in persist.igsi.system) echo "\$SYSTEM" ;; persist.sys.timezone) echo Europe/Berlin ;;
 persist.igsi.mode) echo "\$MODE" ;; esac
 EOF
-stub "$t/bin/setprop" </dev/null
+stub "$t/bin/setprop" <<EOF
+#!/bin/sh
+echo "setprop \$*" >>"$t/props"
+EOF
+stub "$t/bin/inotifyd" <<EOF
+#!/bin/sh
+echo "inotifyd \$*" | sed "s|$t/system_ext|/system_ext|g; s|$t/data|/data/igsi|g" >>"$t/calls"
+EOF
 stub "$t/bin/toybox" <<EOF
 #!/bin/sh
 if [ -n "$TOYBOX" ]; then exec "$TOYBOX" "\$@"; fi
@@ -31,7 +38,7 @@ stub "$t/system_ext/bin/igsi-display" <<EOF
 case \$1 in --print-mode) echo 1170x2600 ;; --print-refresh) echo 120 ;;
 --print-mac-panel) echo 2560x1152@480 ;; esac
 EOF
-for p in ikernel gpuhost fwprep; do
+for p in ikernel gpuhost fwprep igsi-setup; do
     stub "$t/system_ext/bin/igsi/$p" <<EOF
 #!/bin/sh
 echo "$p \$*" | sed "s|$t/system_ext|/system_ext|g; s|$t/data|/data/igsi|g" >>"$t/calls"
@@ -194,5 +201,44 @@ has "^igsi-usdz 4$" "the Action Button page's model"
 mkdir -p "$jb/usr"
 run "" >/dev/null
 [ -d "$jb/usr" ] || fail "iOS: someone else's /var/jb is gone"
+# The jailbreak (recovery/setup/jailbreak.go): on only where switched on and installed whole.
+rm -rf "$jb"
+off() {  # off WHY
+    hasnt '--sileo\|--tweaks\|-packages\|inotifyd' "$1"
+}
+switch() { printf '%s\n' "$@" >"$t/data/jailbreak"; }
+installed() { mkdir -p "$jb/Library/dpkg" "$jb/Library/LaunchDaemons"; : >"$jb/Library/dpkg/status"; }
+run "" >/dev/null; off "no jailbreak"; hasnt '^igsi-setup' "no switch"
+installed
+run "" >/dev/null; off "installed, switched off"
+[ -d "$jb/Library/LaunchDaemons" ] || fail "jailbreak off: the bootstrap's LaunchDaemons is gone"
+rm -rf "$jb"; switch on
+run "" >/dev/null; off "switched on, not installed"
+installed
+: >"$t/data/.sileo-installing"
+run "" >/dev/null; off "cut short"
+rm "$t/data/.sileo-installing"
+note=$t/data/root/private/var/idroid
+mkdir -p "$note"
+: >"$note/reboot-request"
+run "" >/dev/null
+has '^igsi-setup -jailbreak refresh -dir /data/igsi -bin /system_ext/bin/igsi$' "jailbroken"
+has '^fwprep job -root /data/igsi/root -island-fill no -lockscreen yes -packages$' "jailbroken"
+has '^ikernel .*--sileo' "jailbroken"
+has '^inotifyd /system_ext/bin/igsi-boot /data/igsi/root/private/var/idroid:y$' "jailbroken"
+hasnt '--tweaks' "tweaks not switched on"
+[ -d "$jb/Library/LaunchDaemons" ] || fail "jailbroken: LaunchDaemons is gone"
+[ ! -e "$note/reboot-request" ] || fail "an old restart note is left"
+switch on tweaks
+run "" >/dev/null; has '^ikernel .*--sileo --tweaks' tweaks
+run pad >/dev/null; off "the iPad with the iPhone's switch"
+# The watcher's event: only the restart note asks for a restart.
+: >"$t/props"
+: >"$note/other"; PATH=$t/bin:$PATH sh "$t/boot.sh" y "$note" other
+[ ! -s "$t/props" ] && [ -e "$note/other" ] || fail "another file restarts iOS"
+: >"$note/reboot-request"; PATH=$t/bin:$PATH sh "$t/boot.sh" y "$note" reboot-request
+grep -q '^setprop igsi.ended reboot:0:' "$t/props" && [ ! -e "$note/reboot-request" ] ||
+    fail "no restart for the note"
+
 [ $failed = 0 ] && echo PASS
 exit $failed

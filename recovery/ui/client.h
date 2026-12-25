@@ -31,6 +31,8 @@ public:
     ~Setup() { stop(); }
     // `dir` is the system's own directory, `target` its key (systems.h).
     void start(const std::string& dir, const std::string& bin, const std::string& target);
+    // igsi-setup -jailbreak `mode` (setup/jailbreak.go).
+    void jailbreak(const std::string& dir, const std::string& bin, const std::string& mode);
     void stop();  // the download goes on from here next time
     void poll();
 
@@ -45,6 +47,7 @@ public:
     double speed = 0;  // bytes a second
 
 private:
+    void run(const std::string& program, const std::vector<std::string>& args);
     void line(const std::string& l);
     pid_t mPid = -1;
     int mFd = -1;

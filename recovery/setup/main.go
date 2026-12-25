@@ -119,7 +119,20 @@ func main() {
 	// For testing: another place to get the same archive from. Its size is checked, and each
 	// member against the archive's own CRC, so the server is trusted: never set in a build.
 	url := flag.String("url", "", "where the firmware archive is, instead of Apple's server")
+	mode := flag.String("jailbreak", "", "install, refresh, off, tweaks or no-tweaks (jailbreak.go)")
 	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	if *mode != "" {
+		if err := jailbreak(ctx, *mode, *dir, *bin); err != nil {
+			if ctx.Err() == nil {
+				say("error %s", explain(err))
+			}
+			os.Exit(1)
+		}
+		say("done")
+		return
+	}
 	t, known := targets[*name]
 	if !known {
 		say("error unknown system %q", *name)
@@ -130,8 +143,6 @@ func main() {
 	if *url == "" || path.Base(*url) != path.Base(t.url) {
 		*url = t.url
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 	if err := run(ctx, *url, *dir, *bin, *downloadOnly); err != nil {
 		if ctx.Err() == nil {
 			say("error %s", explain(err))

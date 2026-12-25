@@ -61,7 +61,7 @@ index 00000000..176d70f1
 +Date: Fri, 25 Dec 2026 01:12:46 +0000
 +Subject: [PATCH] Runtime: ask for the stage's feedback of a compute pipeline
 +
-+ARM's r44p1 (Mali-G615 MC6, MT6897, driverVersion 0x0b001000) writes the
++ARM's r44p1 (driverVersion 0x0b001000) writes the
 +stage's creation feedback whatever pipelineStageCreationFeedbackCount
 +says. At 0, which Vulkan allows, it writes through the null pointer, and
 +vkCreateComputePipelines ends with signal 11 for every compute pipeline,
@@ -110,7 +110,7 @@ index 00000000..176d70f1
 + }
 + 
 ++/// `feedback`, asking also for the feedback of a compute pipeline's one stage, written to `stage`.
-++/// Vulkan takes a stage count of 0 or the pipeline's own; ARM's r44p1 (Mali-G615, driverVersion
+++/// Vulkan takes a stage count of 0 or the pipeline's own; ARM's r44p1 (driverVersion
 ++/// 0x0b001000) writes the stage's feedback at any count, through the null pointer of a count of 0,
 ++/// so the create of every compute pipeline, an empty shader's included, ended with signal 11. Every
 ++/// compute create asks for it: the count is valid on every driver, and nothing reads the answer.
@@ -149,8 +149,8 @@ index 00000000..b820e21c
 +"Runtime: cache permanent graphics pipeline creation failures" keeps a
 +refusal in a render state's cells (render.rs, Main). A kernel's variants
 +are kept elsewhere (pipeline.rs, Variants), whose failed make left
-+nothing, so each dispatch called vkCreateComputePipelines again: on a
-+Mali-G615 5,622 times in 11 minutes.
++nothing, so each dispatch called vkCreateComputePipelines again:
++5,622 times in 11 minutes.
 +
 +Keep the same refusals (all but exhausted memory and a lost device) by
 +the variant's key, and answer them to dispatches, waiters and

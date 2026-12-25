@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # What init.igsi.rc runs, as root, to look after iOS:
 #   igsi-watch ended gpu|kernel:STATUS:PID   that process of igsi-boot's ended by itself
+#   igsi-watch ended reboot:0:PID            a package in iOS asked for a restart (jailbreak)
 #   igsi-watch healthy                       something is on the screen: is it still there
 #                                              in a minute? Then this boot slot works.
 # Restart counts are in /dev: root's own, and gone with the boot.
@@ -34,6 +35,15 @@ ended() {
     # ikernel keeps its GPU host for the whole boot: the two start again together.
     stop igsi-kernel
     stop igsi-gpu
+
+    # Asked for: not a failure to count, and no wait.
+    if [ $what = reboot ]; then
+        rmdir $RUN/lock
+        trap - EXIT
+        start igsi-gpu
+        start igsi-kernel
+        return
+    fi
 
     # iOS's own Shut Down and Restart (kernel/bsd_misc.cpp): 'H', 'R' and a marker.
     if [ $what = kernel ]; then

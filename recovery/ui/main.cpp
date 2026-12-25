@@ -25,6 +25,7 @@
 #include <memory>
 #include <thread>
 
+#include <android-base/file.h>
 #include <android-base/properties.h>
 #include <android-base/strings.h>
 #include <log/log.h>
@@ -111,8 +112,33 @@ void licenseScreen();
 void installScreen();
 void developerScreen();
 void systemsScreen();
+void jailbreakScreen();
 bool iosInTheWay();
 std::string gigabytes(long long n);
+
+// What setup/jailbreak.go keeps, read for the screens: it alone writes it.
+struct Jailbreak {
+    bool installed = false;  // the bootstrap is in /var/jb, whole
+    bool on = false;         // it is used: the switch is on and it is installed
+    bool tweaks = false;
+};
+
+Jailbreak jailbreakState() {
+    Jailbreak j;
+    const std::string jb = gDir + "/root/private/var/jb";
+    j.installed = access((gDir + "/.sileo-installing").c_str(), F_OK) != 0 &&
+                  (access((jb + "/Library/dpkg/status").c_str(), F_OK) == 0 ||
+                   access((jb + "/.installed_dopamine").c_str(), F_OK) == 0);
+    std::string words;
+    android::base::ReadFileToString(gDir + "/jailbreak", &words);
+    const auto lines = android::base::Split(words, "\n");
+    auto has = [&lines](const char* w) {
+        return std::find(lines.begin(), lines.end(), w) != lines.end();
+    };
+    j.on = j.installed && has("on");
+    j.tweaks = j.on && has("tweaks");
+    return j;
+}
 
 void home() {
     if (gFirstRun) welcomeScreen();
@@ -652,7 +678,7 @@ void storageScreen() {
                 left += bytesUnder(igsi::systemDir(data, s) + name);
             }
         }
-        sizes->downloads = left;
+        sizes->downloads = left + bytesUnder(data + "/sileo-download");
         sizes->caches = bytesUnder(dir + "/gpu/.cache") + bytesUnder(dir + "/tmp");
         sizes->ios = bytesUnder(dir + "/root") + bytesUnder(dir + "/disks");
     }).detach();
@@ -670,6 +696,7 @@ void storageScreen() {
                                 names.push_back(in + name);
                             }
                         }
+                        names.push_back("sileo-download");
                         working("Deleting…", names);
                     });
     });
@@ -750,6 +777,137 @@ void powerScreen() {
         "The device waits in its bootloader, for a computer.");
     ask(second, "Restart to Android Recovery", "reboot,recovery",
         "The device starts the recovery it came with.");
+    show(nullptr);
+}
+
+// ---- the jailbreak ----
+
+// igsi-setup -jailbreak `mode`, its progress and its errors; then the jailbreak's screen.
+void jailbreakRun(const std::string& mode) {
+    const bool installing = mode == "install";
+    auto p = ui::page(installing ? "Jailbreaking" : "Jailbreak");
+    lv_obj_t* what = ui::paragraph(p.body, "Starting…", ui::fonts().bold, ui::kText);
+    lv_obj_t* bar = lv_bar_create(p.body);
+    lv_obj_set_size(bar, LV_PCT(100), ui::pt(6));
+    lv_bar_set_range(bar, 0, 1000);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kSeparator), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kBlue), LV_PART_INDICATOR);
+    if (!installing) lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t* detail = ui::paragraph(p.body, "");
+    lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
+    static std::string current;
+    current = mode;
+    lv_obj_t* retry = ui::button(p.footer, "Try Again", [] {
+        if (!gSetup.running()) jailbreakRun(std::string(current));
+    });
+    lv_obj_t* back = ui::button(p.footer, "Cancel", [] {
+        // What is half done is finished by the next try.
+        gSetup.stop();
+        jailbreakScreen();
+    }, false);
+
+    gSetup.jailbreak(gDir, gBin, mode);
+    show([what, bar, detail, problem, retry, back] {
+        gSetup.poll();
+        if (gSetup.done) {
+            jailbreakScreen();
+            return;
+        }
+        if (gSetup.step == "jailbreak") {
+            lv_label_set_text(what, "Installing…");
+            lv_bar_set_value(bar, 1000, LV_ANIM_OFF);
+            lv_label_set_text(detail, "This can take a minute. Keep the device on.");
+        } else if (gSetup.total > 0) {
+            lv_label_set_text(what, "Downloading…");
+            lv_bar_set_value(bar, static_cast<int>(gSetup.have * 1000 / gSetup.total), LV_ANIM_OFF);
+            char s[64];
+            snprintf(s, sizeof(s), "%.1f of %.1f MB", gSetup.have / 1e6, gSetup.total / 1e6);
+            lv_label_set_text(detail, s);
+        }
+        const bool failed = !gSetup.running();
+        if (failed) {
+            lv_label_set_text(what, "Not Done");
+            lv_label_set_text(problem, gSetup.error.c_str());
+            lv_label_set_text(lv_obj_get_child(back, 0), "Back");
+            lv_obj_remove_flag(retry, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(retry, LV_OBJ_FLAG_HIDDEN);
+        }
+    });
+}
+
+void jailbreakScreen() {
+    auto p = ui::page("Jailbreak", "Recovery", [] { menuScreen(); });
+    const Jailbreak j = jailbreakState();
+    ui::paragraph(p.body,
+                  "iDroid's jailbreak: Procursus's rootless bootstrap (command line tools, "
+                  "dpkg and apt) and the Sileo app store, in /var/jb.",
+                  ui::fonts().body, ui::kText);
+
+    // ikernel leaves it when SpringBoard kept crashing with tweaks, and it started without.
+    std::string culprit;
+    if (android::base::ReadFileToString(gDir + "/root/private/var/idroid/safe-mode.txt",
+                                        &culprit)) {
+        culprit = android::base::Trim(culprit);
+        ui::paragraph(p.body,
+                      "SpringBoard crashed repeatedly with tweaks, so tweaks were turned off for "
+                      "that run." + (culprit.empty() ? std::string() : "\nSuspected: " + culprit),
+                      ui::fonts().footnote, ui::kRed);
+    }
+
+    if (j.on) {
+        lv_obj_t* c = ui::card(p.body);
+        ui::row(c, "Jailbreak", "On");
+        ui::row(c, "Tweak Injection", j.tweaks ? "On" : "Off", [on = j.tweaks] {
+            if (iosInTheWay()) return;
+            if (on) {
+                jailbreakRun("no-tweaks");
+                return;
+            }
+            ui::confirm("Enable Tweak Injection?",
+                        "Tweaks run inside SpringBoard, apps and system daemons. They can read "
+                        "or change your data, cause crashes, or keep iOS from starting. Install "
+                        "only tweaks you trust that support this iOS version. To recover, turn "
+                        "this off here and remove the tweak in Sileo.",
+                        "Enable", [] { jailbreakRun("tweaks"); });
+        });
+        ui::paragraph(p.body,
+                      "Tweaks load only with an injector and tweaks installed from Sileo.",
+                      ui::fonts().footnote);
+        ui::button(p.footer, "Turn Off Jailbreak", [] {
+            if (iosInTheWay()) return;
+            ui::confirm("Turn Off Jailbreak?",
+                        "As in iDroid, installed packages and icons stay in iOS; they stop "
+                        "working until it is turned on again. Only reinstalling iOS removes "
+                        "them.",
+                        "Turn Off", [] { jailbreakRun("off"); });
+        }, false);
+    } else {
+        ui::paragraph(p.body,
+                      j.installed
+                              ? "It is installed and turned off. Turning it on uses what is "
+                                "there, without restoring removed packages."
+                              : "Sileo and the bootstrap are not part of iGSI: about 23 MB is "
+                                "downloaded from their projects (github.com/Sileo and "
+                                "apt.procurs.us), under their own licenses.");
+        ui::paragraph(p.body,
+                      "For educational use only. Only install packages you trust: they can run "
+                      "scripts and modify iOS's files. Apps may notice the jailbreak.",
+                      ui::fonts().footnote);
+        ui::button(p.footer, j.installed ? "Turn On Jailbreak" : "Jailbreak",
+                   [there = j.installed] {
+            if (iosInTheWay()) return;
+            if (!there && igsi::wifiStatus().state != "online") {
+                ui::confirm("No Network", "Join a Wi-Fi network first, then try again.", "Wi-Fi",
+                            [] { wifiScreen(); });
+                return;
+            }
+            ui::confirm("Jailbreak iOS?",
+                        "This changes the installed iOS. It takes effect when iOS starts.",
+                        "Jailbreak", [] { jailbreakRun("install"); });
+        });
+    }
     show(nullptr);
 }
 
@@ -862,6 +1020,12 @@ void menuScreen() {
                                           : name + " " + gSystem->version + " is available");
         ui::row(second, "Reinstall " + name, LV_SYMBOL_RIGHT,
                 [name] { reinstall("Reinstall " + name + "?"); });
+    }
+    // iDroid offers it for the iPhone's iOS alone.
+    if (installed() && !*gSystem->key) {
+        const Jailbreak j = jailbreakState();
+        ui::row(second, "Jailbreak", LV_SYMBOL_RIGHT, [] { jailbreakScreen(); }, ui::kText,
+                j.on ? j.tweaks ? "On, with tweak injection" : "On" : "Off");
     }
     lv_obj_t* third = ui::card(p.body);
     ui::row(third, "Storage", LV_SYMBOL_RIGHT, [] { storageScreen(); });

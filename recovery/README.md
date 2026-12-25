@@ -33,6 +33,17 @@ storage (delete downloads, clear caches, erase the system in use, and only that)
 checks (`ui/checks.cpp`, iDroid's rules); power (restart, power off, bootloader, Android
 recovery). Nothing is removed from `/data/igsi` while iOS is running.
 
+**Jailbreak** (with iOS installed) is iDroid's opt-in "Sileo and rootless bootstrap" setting:
+Procursus's rootless bootstrap and Sileo 2.5.1 in iOS's `/var/jb`. Neither is in the image or this
+repository: they are downloaded (about 23 MB) from apt.procurs.us and github.com/Sileo, under their
+own licenses, when the user asks. Which files, their SHA-256 and what goes into `/var/jb` are the
+prebuilt `fwprep`'s to say (`fwprep sileo list` / `tar`); the rest, iDroid's `SileoDownload.java`
+and `SileoBootstrap.java`, is ported in `setup/jailbreak.go`. Recovery downloads and installs;
+every boot after refreshes iDroid's commands, runs `fwprep job -packages` and gives `ikernel`
+`--sileo`. Tweak injection (`--tweaks`) is its own switch, as in iDroid, and loads only what the
+user installed from Sileo. Turning the jailbreak off keeps the packages and icons, as iDroid does;
+only reinstalling iOS removes them. The switches are `/data/igsi/jailbreak`. iPhone's iOS only.
+
 **Developer Options** switches ADB, which `rootdir/init.igsi.rc` applies from
 `persist.igsi.adb` (unset: `ro.igsi.adb.default`, off) and `.wifi` (port 5555); adbd is always root. Where `ro.adb.secure=1`, **Trust a
 Computer** does system_server's part on adbd's socket and keeps the key in
@@ -47,7 +58,7 @@ never run on a device), else hopes that the interface is there already.
 ## Testing on a computer
 
     cd recovery/setup && go test .        # Linux only: download, resume, checksums, reinstall,
-                                          # each system, and that ui/systems.h agrees
+                                          # each system, the jailbreak, and that ui/systems.h agrees
     rootdir/igsi-boot_test.sh             # what igsi-boot starts for each system, and touches
 
 `setup/build.sh` gives the same `prebuilt/igsi-setup` from the same source, Go and NDK (the one

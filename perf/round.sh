@@ -1,5 +1,5 @@
 # One benchmark round: push igsi-bench and this to /data/local/tmp, then "sh igsi-round.sh NAME".
-# It changes no tuning. 0.615 0.697 is the Settings icon on the test phone's first Home Screen page.
+# It changes no tuning. 0.615 0.697 is the Settings icon on the first Home Screen page.
 B=/data/local/tmp/igsi-bench
 i=0; while ! mkdir /data/local/tmp/screen.lock 2>/dev/null; do sleep 3; i=$((i+1)); [ $i -gt 40 ] && { echo lock busy; exit 1; }; done
 trap 'rmdir /data/local/tmp/screen.lock' EXIT

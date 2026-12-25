@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 # igsi-boot gpu|kernel: runs one of iDroid's two processes, as init.igsi.rc starts it.
+# igsi-boot y DIR NAME: what its own watcher of the guest's restart note runs.
 D=/data/igsi
 B=/system_ext/bin/igsi
 LOG=$D/tmp
@@ -65,6 +66,15 @@ camera() {
     $B/fwprep camera $H/root /system_ext/etc/igsi/ISP.mediacapture $lenses -microphone
 }
 
+# The jailbreak (iGSI Recovery; recovery/setup/jailbreak.go): iDroid's rootless bootstrap and
+# Sileo in /var/jb, the iPhone's alone. It is on where the switch is and the bootstrap is whole.
+bootstrap() {
+    jb=$H/root/private/var/jb
+    [ -f $jb/Library/dpkg/status ] || [ -f $jb/.installed_dopamine ]
+}
+switch() { grep -qx $1 $H/jailbreak 2>/dev/null; }
+jailbroken() { [ -z "$S" ] && switch on && [ ! -e $H/.sileo-installing ] && bootstrap; }
+
 # What the app does to the root before every boot (GuestFiles.java): iDroid's own files of
 # iOS's side, their launch daemons, the IOKit registry and the time zone.
 prepare() {
@@ -74,18 +84,24 @@ prepare() {
         toybox tar -xf $etc/guest.tar -C $H/root
         # The last boot's: iOS writes it anew once its Home Screen is up (igsi-haptics).
         rm -f $H/root/private/var/idroid/home-ready
-        # iGSI puts nothing in /var/jb: apps take it for a jailbreak. What earlier images
-        # made there goes, with the directories if nothing else is in them.
+        # iGSI itself puts nothing in /var/jb: apps take it for a jailbreak. What earlier
+        # images made there goes, with the directories if nothing else is in them.
         jb=$H/root/private/var/jb
         rm -f $jb/Library/LaunchDaemons/dev.igsi.commcenter.plist \
             $jb/Library/LaunchDaemons/dev.igsi.ambient.plist
-        rmdir $jb/Library/LaunchDaemons $jb/Library $jb 2>/dev/null
+        bootstrap || rmdir $jb/Library/LaunchDaemons $jb/Library $jb 2>/dev/null
         # The SIM cards in the status bar, where turned on (cellular/).
         /system_ext/bin/igsi-cellular-prepare $H/root
         # StandBy and the Always-On display (ambient/).
         /system_ext/bin/igsi-ambient-prepare job $H
-        # -lockscreen yes: the power key locks iOS only with its lock screen on.
-        $B/fwprep job -root $H/root -island-fill no -lockscreen yes
+        # iDroid's runtime for the jailbreak, anew at every boot (after guest.tar, which has
+        # the commands it copies). A failure is logged, and iOS starts all the same.
+        [ ! -f $H/jailbreak ] || $B/igsi-setup -jailbreak refresh -dir $H -bin $B
+        # -lockscreen yes: the power key locks iOS only with its lock screen on. -packages:
+        # the launch daemons of the bootstrap's packages, taken out again without it.
+        packages=
+        ! jailbroken || packages=-packages
+        $B/fwprep job -root $H/root -island-fill no -lockscreen yes $packages
         ;;
     pad)
         # The video encoders' cache patch is the phone's alone (GuestFiles.java).
@@ -188,6 +204,8 @@ kernel)
     keep $LOG/prepare.log
     keep $LOG/ikernel.log
     rm -f $H/ikernel.reboot  # an end that was never read (igsi-watch)
+    # What iDroid's app forgets at each start: the last boot's notes to it.
+    rm -f $H/root/private/var/idroid/reboot-request $H/root/private/var/idroid/safe-mode.txt
     prepare >$LOG/prepare.log 2>&1
     # What the network's and the volume's ends put in $D is looked for beside the root.
     if [ -n "$S" ]; then
@@ -278,6 +296,14 @@ kernel)
     # iOS's planes as layers of SurfaceFlinger's, for the display hardware to put together: the
     # iPhone's, with an ikernel built with patches/idroid/display-layers.patch.
     [ -n "$S" ] || ! grep -qF -e --display-layers $B/ikernel || args="$args --display-layers 4"
+    if jailbroken; then
+        args="$args --sileo"
+        ! switch tweaks || args="$args --tweaks"
+        # A package's Restart (ldrestart, reboot): idroid-installd leaves a note, which the
+        # app watches for. This watcher ends with the service.
+        mkdir -p $H/root/private/var/idroid
+        toybox inotifyd /system_ext/bin/igsi-boot $H/root/private/var/idroid:y &
+    fi
     # More ikernel options, an argument a line, as the app's ikernel.args: for measurements.
     set --
     if [ -f $H/ikernel.args ]; then
@@ -290,5 +316,9 @@ kernel)
         --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args "$@" \
         /sbin/launchd >$LOG/ikernel.log 2>&1
     ended kernel $?
+    ;;
+y)
+    # toybox inotifyd's: a file moved into $2, named $3.
+    [ "$3" != reboot-request ] || { rm -f "$2/$3" && setprop igsi.ended "reboot:0:$$"; }
     ;;
 esac

@@ -103,8 +103,21 @@ void wifiForget(const std::string& ssid) {
 }
 
 void Setup::start(const std::string& dir, const std::string& bin, const std::string& target) {
+    // Testing only, on a debuggable build: the firmware from a server nearby instead of Apple's.
+    const std::string url = android::base::GetBoolProperty("ro.debuggable", false)
+                                    ? android::base::GetProperty("persist.igsi.ipsw_url", "")
+                                    : "";
+    std::vector<std::string> args = {"-dir", dir, "-bin", bin, "-target", target};
+    if (!url.empty()) args.insert(args.end(), {"-url", url});
+    run(bin + "/igsi-setup", args);
+}
+
+void Setup::jailbreak(const std::string& dir, const std::string& bin, const std::string& mode) {
+    run(bin + "/igsi-setup", {"-dir", dir, "-bin", bin, "-jailbreak", mode});
+}
+
+void Setup::run(const std::string& program, const std::vector<std::string>& arguments) {
     stop();
-    const std::string program = bin + "/igsi-setup";
     done = installing = false;
     error.clear();
     retry.clear();
@@ -113,10 +126,6 @@ void Setup::start(const std::string& dir, const std::string& bin, const std::str
     speed = 0;
     mSampleTime = 0;
     mBuffer.clear();
-    // Testing only, on a debuggable build: the firmware from a server nearby instead of Apple's.
-    const std::string url = android::base::GetBoolProperty("ro.debuggable", false)
-                                    ? android::base::GetProperty("persist.igsi.ipsw_url", "")
-                                    : "";
     int pipes[2];
     if (pipe2(pipes, O_CLOEXEC) != 0) return;
     mPid = fork();
@@ -127,9 +136,8 @@ void Setup::start(const std::string& dir, const std::string& bin, const std::str
             _exit(126);
         }
         prctl(PR_SET_PDEATHSIG, SIGTERM);  // after setuid, which clears it
-        std::vector<const char*> args = {program.c_str(), "-dir", dir.c_str(), "-bin", bin.c_str(),
-                                         "-target", target.c_str()};
-        if (!url.empty()) args.insert(args.end(), {"-url", url.c_str()});
+        std::vector<const char*> args = {program.c_str()};
+        for (const auto& a : arguments) args.push_back(a.c_str());
         args.push_back(nullptr);
         execv(program.c_str(), const_cast<char* const*>(args.data()));
         _exit(127);
