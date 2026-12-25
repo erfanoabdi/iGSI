@@ -377,5 +377,11 @@ while the display's SMMU could not map a buffer. The kernel's WARN was in `__arm
 where the IOVA allocator does not know of it (inferred, not read from the page table). IOVAs go
 down from 4 GB and a full-screen buffer takes a 16 MB step, so about 30 mapped buffers reach it.
 igsi-display kept up to 32, most of them of surfaces long gone. Now gpuhost sends all again after
-16 handles and display/link.c keeps 16. Push the two together. Not covered: a screen whose buffers
-are over 16 MB steps 32 MB, where 16 buffers are too many for such a kernel.
+16 handles and display/link.c keeps 16. Push the two together.
+
+With both, the flicker was gone; the composer held 18 full-screen buffers against
+33 before; two commits still failed, within 55 ms, about three minutes after the boot, and none in
+the next three and a half minutes. So this makes the failure rare, and does not rule it out: it is
+likely that a buffer once shown stays mapped while anything, gpuhost's surfaces included, holds it
+(the vendor's lazy unmapping), which 16 does not bound. Not tried: zero copy off with this, long
+use. Not covered: a screen whose buffers are over 16 MB steps 32 MB.
