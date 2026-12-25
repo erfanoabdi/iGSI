@@ -56,6 +56,8 @@ class DeviceManagement {
                 }
                 result(r.tlvs);
                 text(0x11, identity.imei[sub]);
+                // A phone's MEID is the start of its IMEI.
+                text(0x12, identity.imei[sub].substr(0, 14));
                 text(0x13, identity.svn[sub]);
                 break;
             case 0x002d:  // get operating mode
