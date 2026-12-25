@@ -662,21 +662,6 @@ void developerScreen() {
                                   "build asks no computer for its key.",
                         "Turn On", [] { adb::setWifi(true); redraw(); });
         }, ui::kText, " ");
-        // A user build's adbd cannot be root.
-        if (GetProperty("ro.build.type", "") != "user") {
-            const bool asRoot = adb::root();
-            ui::row(first, "Root Access", asRoot ? "On" : "Off", [asRoot] {
-                if (asRoot) {
-                    adb::setRoot(false);
-                    redraw();
-                    return;
-                }
-                ui::confirm("Turn On Root Access?",
-                            "A connected computer gets full control of the system, and can damage "
-                            "it beyond what a restart repairs.",
-                            "Turn On", [] { adb::setRoot(true); redraw(); });
-            });
-        }
     }
 
     if (adb::authRequired()) {
@@ -687,7 +672,7 @@ void developerScreen() {
                         [] { adb::forgetComputers(); });
         }, ui::kRed);
     } else {
-        ui::paragraph(p.body, "While ADB is on, any computer you plug in has full access.",
+        ui::paragraph(p.body, "While ADB is on, any computer you plug in has full (root) access.",
                       ui::fonts().footnote, ui::kRed);
     }
 
