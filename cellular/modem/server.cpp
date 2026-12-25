@@ -26,6 +26,7 @@
 #include <string>
 #include <thread>
 
+#include "pds.h"
 #include "qmux.h"
 
 namespace igsi::modem {
@@ -230,14 +231,12 @@ class Server {
                 r = control_.answer(m);
             } else if (m.service == kDms) {
                 r = device_.answer(m, identity());
+            } else if (m.service == kPds) {
+                r = position_.answer(m);
             } else {
                 r = m;
                 r.tlvs.clear();
-                // The position service is taken at its word and never has a fix: positions are
-                // Android's (igsi-location). Refused, locationd resets the modem, again and again.
-                result(r.tlvs, m.service == kPds ? 0 : kQmiInvalidCommand);
-                // Get service state: GPS service enabled, no tracking session.
-                if (m.service == kPds && m.id == 0x0020) tlv(r.tlvs, 0x01, {1, 1});
+                result(r.tlvs, kQmiInvalidCommand);
             }
             ch.to_ios.push_back(frame(r));
         }
@@ -248,6 +247,7 @@ class Server {
     std::map<std::string, Channel> channels_;
     Control control_;
     DeviceManagement device_;
+    Position position_;
 };
 
 int listen_in_root() {

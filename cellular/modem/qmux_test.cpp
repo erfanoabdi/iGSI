@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "dms.h"
+#include "pds.h"
 #include "qmux.h"
 
 using namespace igsi::modem;
@@ -42,5 +43,19 @@ int main() {
     assert(find(ask(0x25), 0x11).back() == '2');
     assert(find(ask(0x23), 0x01) == (Bytes{'F', 'W', '1'}));
     assert(find(ask(0x24), 0x02)[0] == 1);
+    // The position service reads back the tracking it was set to.
+    Position position;
+    auto pds = [&](uint16_t id, Bytes tlvs = {}) {
+        Message request;
+        request.service = kPds;
+        request.id = id;
+        request.tlvs = tlvs;
+        return position.answer(request).tlvs;
+    };
+    assert(find(pds(0x20), 0x01) == (Bytes{1, 1}));
+    pds(0x21, {1, 1, 0, 1});
+    assert(find(pds(0x20), 0x01) == (Bytes{1, 2}));
+    pds(0x21, {1, 1, 0, 0});
+    assert(find(pds(0x20), 0x01) == (Bytes{1, 1}));
     printf("ok\n");
 }
