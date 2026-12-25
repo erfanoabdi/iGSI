@@ -41,8 +41,8 @@ release APK carries, unmodified: Mesa (`mesa/mesa`, and `JimVulkan/mali-panvk` f
 [libadrenotools](https://github.com/bylaws/libadrenotools) with linkernsbypass, BSD-2-Clause; and
 iDroid's Vulkan shim, GPL-3.0. The exact sources are iDroid's `gpu/sources.lock`; the license
 texts are in the image (`/system_ext/etc/igsi/NOTICES.txt`). They are not committed here:
-`gpu/fetch-drivers.sh` downloads them, with pinned checksums. They have not been run on a phone
-with iGSI.
+`gpu/fetch-drivers.sh` downloads them, with pinned checksums. Both have run on real
+hardware; most GPUs are untried.
 
 ## Build
 
