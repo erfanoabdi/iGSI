@@ -71,38 +71,71 @@ class Surfaces {
         return message.msg_flags & MSG_CTRUNC ? -1 : count;
     }
 
-    // The rest of a message `receive` started: deliver()'s second half. Closes the descriptors.
+    // What the guest said after a picture's tag. Owns the descriptors.
+    struct Answer {
+        uint8_t mode = 0;
+        int count = -1;
+        int fds[2] = {-1, -1};
+        int32_t start = 0, uv = 0, stride = 0;  // stride 0: the rows are not padded
+
+        // The rest of a message `receive` started.
+        bool read(int socket) {
+            if (count != 2 || (mode != 1 && mode != 3)) return true;
+            return readInt(socket, &start) && readInt(socket, &uv) &&
+                   (mode == 1 || (readInt(socket, &stride) && stride > 0));
+        }
+        void close() {
+            for (int& fd : fds) {
+                if (fd >= 0) ::close(fd);
+                fd = -1;
+            }
+        }
+    };
+
+    // deliver()'s second half: `receive` has started the message.
     template <typename Pack>
     Result answer(int socket, uint8_t mode, int count, int (&fds)[2], size_t row, size_t height,
                   Pack pack) {
+        Answer a;
+        a.mode = mode;
+        a.count = count;
+        a.fds[0] = fds[0];
+        a.fds[1] = fds[1];
+        fds[0] = fds[1] = -1;
+        if (!a.read(socket)) {
+            LOGW("video surface refused or cancelled");
+            a.close();
+            return Result::Failed;
+        }
+        return apply(a, row, height, pack);
+    }
+
+    // Closes the answer's descriptors.
+    template <typename Pack>
+    Result apply(Answer& a, size_t row, size_t height, Pack pack) {
         Result result = Result::Failed;
-        if (count == 0 && mode == 0) {
+        if (a.count == 0 && a.mode == 0) {
             result = Result::Socket;
-        } else if (count == 0 && mode == 2) {
+        } else if (a.count == 0 && a.mode == 2) {
             result = Result::Discarded;
-        } else if (count == 2 && (mode == 1 || mode == 3)) {
-            int32_t start, uv, stride = static_cast<int32_t>(row);
+        } else if (a.count == 2 && (a.mode == 1 || a.mode == 3)) {
+            size_t stride = a.mode == 3 ? size_t(a.stride) : row;
             uint8_t claim = 0;
             struct stat fence;
-            if (readInt(socket, &start) && readInt(socket, &uv) &&
-                (mode == 1 || readInt(socket, &stride)) && stride >= 0 && size_t(stride) >= row &&
-                size_t(stride) - row <= 4096 && !fstat(fds[0], &fence) && S_ISFIFO(fence.st_mode) &&
-                check(fds[1], start, uv, size_t(stride) * height) &&
+            if (stride >= row && stride - row <= 4096 && !fstat(a.fds[0], &fence) &&
+                S_ISFIFO(fence.st_mode) && check(a.fds[1], a.start, a.uv, stride * height) &&
                 // The guest takes this byte back if it gives up. Claimed, the read end is held
                 // until the last write: the guest waits for that before it reuses the surface.
-                read(fds[0], &claim, 1) == 1 && claim == 1) {
-                pack(map_ + start, map_ + start + uv, size_t(stride));
+                ::read(a.fds[0], &claim, 1) == 1 && claim == 1) {
+                pack(map_ + a.start, map_ + a.start + a.uv, stride);
                 result = Result::Written;
             } else {
                 LOGW("video surface refused or cancelled");
             }
         } else {
-            LOGW("unexpected surface message %d with %d descriptors", mode, count);
+            LOGW("unexpected surface message %d with %d descriptors", a.mode, a.count);
         }
-        for (int& fd : fds) {
-            if (fd >= 0) close(fd);
-            fd = -1;
-        }
+        a.close();
         return result;
     }
 

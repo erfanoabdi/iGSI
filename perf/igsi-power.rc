@@ -1,7 +1,7 @@
 # The power HAL's hints that system_server would give (powerd.cpp). Mode LAUNCH while the
 # screen is touched and while iOS goes on drawing after it, ADPF sessions for the drawing
 # threads (gpuhost cannot make its own: system_server's performance_hint does not run) and a
-# utilisation floor. Without LAUNCH the test phone's GPU stays at its lowest clock and Settings
+# utilisation floor. Without LAUNCH a GPU can stay at its lowest clock and Settings
 # scrolls at 15 fps instead of 50.
 service igsi-power /system_ext/bin/igsi-power --mode 5 --hint --uclamp 300 --hold 1500
     user root

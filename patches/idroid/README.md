@@ -23,6 +23,16 @@ A patch not named in `series` stops the build: add new ones there.
 - `libikernel.so` and `libfwprep.so` have the release's code and data; only the build IDs and, in
   `ikernel`, debug information and symbols differ (Go 1.26.0).
 
+## video-pipeline.patch: the video decoder works ahead
+
+iOS no longer waits for a picture before it sends the next sample, so `igsi-codecs` has the codec
+decode one while the guest takes another (`codecs/pipeline.h`). A player that sends one sample at
+a time (Safari's media source) gets no overlap from it. Host-tested with a fake codec
+(`codecs/pipeline_test.cpp`); never run on a phone, and not yet in `prebuilt/`.
+
+An `ikernel` with it needs the `igsi-codecs` of the same tree (an older one turns the session
+away); an older `ikernel` with the new `igsi-codecs` decodes as before.
+
 ## gpu-direct-display.patch: gpuhost to igsi-display without the relay
 
 Removes the relay process between them: one socket hop fewer for each frame and each release
@@ -57,7 +67,7 @@ file it refuses the version `21-prox`.
 ## bluetooth-hci.patch: a real Bluetooth controller
 
 `ikernel --bluetooth-hci PATH` passes iOS's HCI traffic to the phone's controller. The patch's
-head says how. Without the option nothing changes. On the test phone its relay started the
+head says how. Without the option nothing changes. In a test its relay started the
 controller and scanned, driven by a test program; not run under iOS.
 
 It belongs together with `igsi-bluetooth`, whose first message it waits for: with an older one
@@ -79,7 +89,7 @@ with Xcode 26.6; upstream's was built with the iOS 27.2 SDK).
 
 `ikernel --passcode-socket PATH` gives iOS a passcode that igsi-keys (security/) checks on the
 phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Host tests pass (`passcodetest`,
-`acmtest`). Run on the Pixel test phone (AIDL; HIDL untested), 6-digit code: set from Settings,
+`acmtest`). Run on hardware (AIDL; HIDL untested), 6-digit code: set from Settings,
 wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
 
 Turn Passcode Off works (Settings > Face ID & Passcode; on the Pixel: the passcode is gone,
@@ -107,7 +117,7 @@ Turn Passcode Off.
 Adds three patches to iDroid's `gpu/patches/metal2vulkan`; `libreims_vgpu.so` and
 `libreims_vgpu_compile.so` change, and belong together.
 
-- ARM's r44p1 (seen on a Mali-G615, MT6897) writes a pipeline's stage creation feedback even when
+- ARM's r44p1 driver writes a pipeline's stage creation feedback even when
   asked for none, through a null pointer: `vkCreateComputePipelines` crashed for every kernel, an
   empty one's too, so nothing iOS computes on the GPU ran. We now ask for the stage's feedback,
   which is valid on every driver: no driver or phone is named. Same chip:
@@ -165,7 +175,7 @@ baseband's IOKit services and one `AppleBasebandPCIInterface` for each of libPCI
 channels, and passes their user clients, asynchronous methods included, to `igsi-cellular`'s
 socket (`cellular/modem/`). `kernel/modem.h` has the protocol.
 
-Stage 1: Settings shows the modem's firmware and IMEIs (checked 2026-12-25 on the test phone).
+Stage 1: Settings shows the modem's firmware and IMEIs (checked 2026-12-25).
 Network status, SMS, call control and SIM card reads are in `igsi-cellular` (host tests only, never run
 on a phone). Data is not implemented. A call's sound needs nothing here (`audio/call.h`). `ikernel`
 and `fwprep` belong together here.
@@ -200,7 +210,7 @@ panel; unchanged planes are not drawn again. A swap with a plane the GPU has no 
 video, a surface the CPU drew) is put together by the CPU and goes over the panel link, which is
 likely slower than today for video.
 
-On the MT6897 the build runs and the one layer iOS gave on the lock screen, home, Maps and the
+On hardware the build runs and the one layer iOS gave on the lock screen, home, Maps and the
 Camera preview was DEVICE; no swap with more than one layer was seen, so layers are untested. To check first, with `--log` in `ikernel.args`: which planes
 iOS gives in a swap, the update bits at 0x14c (`framebuffer: swap N updates planes` with
 `frames` logged; `ikernel` keeps a plane a swap neither names nor marks updated), and that
@@ -221,7 +231,7 @@ untested. YCbCr video planes are still converted by the GPU: this phone's grallo
 NV21 (V first) where iOS writes NV12. Planes of a swap are still presented one after another,
 because the library draws only the latest of the presents it has.
 
-Checked on the MT6897 (Mali): lock screen, home, a long-press menu, Maps and the Camera preview
+Checked on hardware: lock screen, home, a long-press menu, Maps and the Camera preview
 look right, and every frame gpuhost sent was in a surface's own buffer (its frame line counts
 them), up to 80 a second. The import asks no host coherence (a metal2vulkan patch here): Mali's
 imported memory is not coherent with cached host mappings, and nothing maps these. Not checked:
@@ -242,7 +252,7 @@ drawn frame. iOS's compositor has two surfaces here, so one the screen scans out
 swap leaves it nothing to draw into: zero copy of these surfaces needs a third, or stays off.
 Still in: an older present finishing after a newer one is not shown (it never logged).
 
-Asked of one phone (MT6897, Mali) with tools/scanout-probe.cpp: a BGRA 1170x2598 buffer's dma-buf
+Asked with tools/scanout-probe.cpp: a BGRA 1170x2598 buffer's dma-buf
 imports, and what the GPU writes lands linear at gralloc's stride (4736 bytes). Vulkan's own AHB
 import is no use there: BGRA is an external format only.
 

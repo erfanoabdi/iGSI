@@ -15,3 +15,4 @@ display-layers.patch
 zero-copy.patch
 bluetooth-sco.patch
 camera-surfaces.patch
+video-pipeline.patch

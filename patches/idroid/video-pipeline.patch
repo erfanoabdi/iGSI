@@ -1,0 +1,450 @@
+From: idroid-gsi
+Subject: [PATCH] Video decoder: further samples before the earlier pictures are back
+
+The submitter waited for each picture, so the codec worked on one at a time. With
+surfaces the session now says so (magic bit 29): decodeFrame returns, a thread of
+the session takes the replies, up to four pictures are in flight. Samples and
+surface answers share the socket, each message starting with a byte.
+igsi-codecs (codecs/pipeline.h) is the other end; host test codecs/pipeline_test.cpp.
+
+diff --git a/kernel/avc.cpp b/kernel/avc.cpp
+index 37afb7ac..ee9039b4 100644
+--- a/kernel/avc.cpp
++++ b/kernel/avc.cpp
+@@ -11,6 +11,8 @@
+ #include "avc.h"
+ #include "log.h"
+ 
++#include <time.h>
++
+ namespace idroid::avc {
+ namespace {
+ using Ref = void*;
+@@ -23,6 +25,13 @@ struct Video;
+ constexpr int kBadData = -12909, kUnsupported = -12910, kFailed = -12911;
+ constexpr unsigned kMaxBytes = 4 * 1024 * 1024, kCapacity = 64, k420v = 0x34323076;
+ constexpr unsigned kDoNotOutput = 2, kAsynchronous = 1, kDropped = 2;
++// Pipelined sessions (magic bit 29, pictures into surfaces only): the sample's submitter does
++// not wait for its picture, a thread of the session's own takes the replies. Every message to
++// the decoder then starts with a byte, so that it can tell a sample from a surface answer.
++constexpr uint32_t kPipelined = 0x20000000u, kStillDecoding = 0xffffffffu;
++constexpr uint8_t kSample = 4, kDrain = 5;
++constexpr unsigned kDepth = 4;             // pictures in flight before the submitter waits
++constexpr unsigned kDecodeAsynchronously = 1;  // VTDecodeFrameFlags
+ 
+ using Factory = int (*)(unsigned, Ref, Ref*);
+ constexpr unsigned kX420 = 0x78343230;  // 10-bit video-range bi-planar YCbCr
+@@ -34,6 +43,43 @@ F symbol(const char* name) {
+   return reinterpret_cast<F>(resolve(reinterpret_cast<Ref>(-2), name));  // RTLD_DEFAULT
+ }
+ 
++// What a pipelined session needs of libpthread. The mutex and condition live in 64 and 48
++// bytes (Darwin arm64), a thread is a pointer.
++struct Threads {
++  int (*create)(void**, const void*, void* (*)(void*), void*);
++  int (*join)(void*, void**);
++  int (*detach)(void*);
++  void* (*self)();
++  int (*mutexInit)(void*, const void*);
++  int (*mutexLock)(void*);
++  int (*mutexUnlock)(void*);
++  int (*mutexDestroy)(void*);
++  int (*condInit)(void*, const void*);
++  int (*condBroadcast)(void*);
++  int (*condDestroy)(void*);
++  // pthread_cond_timedwait_relative_np: nonzero when the time ran out.
++  int (*condWait)(void*, void*, const timespec*);
++
++  bool load() {
++#define RESOLVE(field, name) \
++  if (!(field = symbol<decltype(field)>(name))) return false
++    RESOLVE(create, "pthread_create");
++    RESOLVE(join, "pthread_join");
++    RESOLVE(detach, "pthread_detach");
++    RESOLVE(self, "pthread_self");
++    RESOLVE(mutexInit, "pthread_mutex_init");
++    RESOLVE(mutexLock, "pthread_mutex_lock");
++    RESOLVE(mutexUnlock, "pthread_mutex_unlock");
++    RESOLVE(mutexDestroy, "pthread_mutex_destroy");
++    RESOLVE(condInit, "pthread_cond_init");
++    RESOLVE(condBroadcast, "pthread_cond_broadcast");
++    RESOLVE(condDestroy, "pthread_cond_destroy");
++    RESOLVE(condWait, "pthread_cond_timedwait_relative_np");
++#undef RESOLVE
++    return true;
++  }
++};
++
+ // Resolve once at creation. A missing interface leaves the original factory in charge.
+ struct Api {
+   int (*open)(const char*, int);
+@@ -74,6 +120,8 @@ struct Api {
+   // Darwin arm64 passes the variadic ioctl argument on the stack. Place
+   // it there as well as in x2 for the non-variadic syscall entry point.
+   int (*ioctl)(int, Size, Ref, Ref, Ref, Ref, Ref, Ref, Ref);
++  Threads thread;
++  bool threads;  // without them every picture is waited for
+ 
+   bool load(unsigned codec) {
+ #define RESOLVE(fn) \
+@@ -123,6 +171,7 @@ struct Api {
+     CVPixelBufferGetIOSurface = symbol<decltype(CVPixelBufferGetIOSurface)>("CVPixelBufferGetIOSurface");
+     IOSurfaceGetID = symbol<decltype(IOSurfaceGetID)>("IOSurfaceGetID");
+     ioctl = symbol<decltype(ioctl)>("ioctl");
++    threads = thread.load();
+ #undef RESOLVE
+     return true;
+   }
+@@ -157,6 +206,28 @@ struct Video {
+   uint8_t *bytes, *scratch, *prime;
+   Size capacity, primingBytes;
+   Pending pending[kCapacity];
++  // A pipelined session. `lock` guards pending, submitted, delivered and the flags below;
++  // `writing` keeps a sample and a surface answer apart on the socket. Neither is held
++  // while VideoToolbox is called back.
++  bool pipelined, receiving, joining, quit, broken, draining, drained;
++  void* receiver;
++  unsigned depth;  // kDepth, or more where the codec keeps pictures back
++  unsigned held;   // pictures a synchronous decode found not worth waiting for
++  bool* orphaned;  // on the receiver's stack: set when it has to leave without its session
++  alignas(8) unsigned char lockBytes[64], writingBytes[64], changedBytes[48];
++
++  void lock() { api.thread.mutexLock(lockBytes); }
++  void unlock() { api.thread.mutexUnlock(lockBytes); }
++  void lockWrite() { if (pipelined) api.thread.mutexLock(writingBytes); }
++  void unlockWrite() { if (pipelined) api.thread.mutexUnlock(writingBytes); }
++  void changed() { api.thread.condBroadcast(changedBytes); }
++  // Under `lock`: false when `ms` passed with nothing new.
++  bool wait(long ms) {
++    timespec time{ms / 1000, ms % 1000 * 1000000};
++    return !api.thread.condWait(changedBytes, lockBytes, &time);
++  }
++  // Under `lock`: whether this is the receiver, inside a callback of its own emitting.
++  bool onReceiver() { return receiving && api.thread.self() == receiver; }
+ 
+   bool writeAll(const void* data, Size left) {
+     auto p = static_cast<const uint8_t*>(data);
+@@ -188,6 +259,13 @@ struct Video {
+     v = __builtin_bswap32(v);
+     return true;
+   }
++  // A whole answer about a surface, which shares the socket with the samples.
++  bool answer(uint8_t mode) {
++    lockWrite();
++    bool ok = writeAll(&mode, 1);
++    unlockWrite();
++    return ok;
++  }
+   // Decode and drain own the fd. Invalidation can run concurrently, but must
+   // never close a descriptor under a blocked reader or shut down a reused fd.
+   bool cancelled() const { return __atomic_load_n(&stopped, __ATOMIC_ACQUIRE); }
+@@ -288,6 +366,8 @@ struct Video {
+                      : codec == kAv1 ? 0x49414f31 : 0x49415631;
+     surfaces = api.CVPixelBufferGetIOSurface && api.IOSurfaceGetID && api.ioctl;
+     if (surfaces) magic |= 0x80000000u;
++    pipelined = surfaces && api.threads && !aerial && (codec == kAvc || codec == kHevc);
++    if (pipelined) magic |= kPipelined;
+     if (!put(magic) || !put(width) || !put(height)) return false;
+     if (aerial && (!put(active.panel_width) || !put(active.panel_height))) return false;
+     if (!(packet_codec(codec) ? sendRecord() : sendParameters())) return false;
+@@ -366,7 +446,9 @@ struct Video {
+           api.CVPixelBufferGetHeightOfPlane(buffer, 1) >= height / 2) {
+         VideoSurface range{y, uv, api.IOSurfaceGetID(surface), static_cast<uint32_t>(stride * height),
+                            stride == rowBytes ? 0u : static_cast<uint32_t>(stride), 0};
++        lockWrite();
+         transfer = api.ioctl(fd, kVideoSurface, &range, nullptr, nullptr, nullptr, nullptr, nullptr, &range);
++        unlockWrite();
+       }
+       if (transfer >= 0) {
+         // The ioctl owns the entire transfer, including cancellation. Only
+@@ -375,8 +457,7 @@ struct Video {
+         if (api.CVPixelBufferUnlockBaseAddress(buffer, 0)) rc = kFailed;
+         return rc;
+       }
+-      uint8_t fallback = 0;
+-      if (!writeAll(&fallback, 1)) rc = kFailed;
++      if (!answer(0)) rc = kFailed;
+     }
+     // 管道使用紧凑 NV12 或 P010，两平面按客体返回的行距分别写入。
+     for (int p = 0; !rc && p < 2; p++) {
+@@ -398,8 +479,7 @@ struct Video {
+     int rc = 0;
+     if (!p.frame || (p.flags & kDoNotOutput)) {
+       if (surfaces) {
+-        uint8_t discard = 2;
+-        if (!writeAll(&discard, 1)) rc = kFailed;
++        if (!answer(2)) rc = kFailed;
+       } else if (!readRows(nullptr, 0, height * 3 / 2)) rc = kFailed;
+       if (!p.frame) return rc;  // reference frame replayed after a preview drain
+     } else {
+@@ -409,9 +489,10 @@ struct Video {
+       else
+         rc = readImage(buffer);
+     }
++    auto release = api.CFRelease;
+     int sent = api.VTDecoderSessionEmitDecodedFrame(session, p.frame, rc, buffer && !rc ? 0u : kDropped,
+                                                     rc ? nullptr : buffer);
+-    if (buffer) api.CFRelease(buffer);
++    if (buffer) release(buffer);
+     return rc ? rc : sent;
+   }
+ 
+@@ -430,18 +511,196 @@ struct Video {
+ 
+   // The reply stream has no resynchronization marker. Complete previously
+   // accepted tokens once and never reuse this session after a partial transfer.
+-  int fail(int rc, unsigned current = 0) {
++  int fail(int rc, unsigned current = 0, const bool* gone = nullptr) {
+     stop();
+-    for (auto& slot : pending) {
+-      Pending p = slot;
+-      slot = {};
++    for (unsigned i = 0; i < kCapacity; i++) {
++      if (pipelined) lock();
++      Pending p = pending[i];
++      pending[i] = {};
++      if (pipelined) unlock();
+       if (p.frame && p.tag != current)
+         api.VTDecoderSessionEmitDecodedFrame(session, p.frame, rc, kDropped, nullptr);
++      if (gone && *gone) break;
+     }
+     return rc;
+   }
+ 
++  static void* receiverMain(void* self) {
++    static_cast<Video*>(self)->receivePipelined();
++    return nullptr;
++  }
++
++  // The receiver: reads while pictures are due, so that a paused session reads nothing.
++  void receivePipelined() {
++    bool gone = false;
++    int rc = 0;
++    lock();
++    orphaned = &gone;
++    for (;;) {
++      while (!quit && delivered == submitted && !draining) wait(1000);
++      if (quit) {
++        if (delivered != submitted) rc = kFailed;  // stopped with pictures still due
++        break;
++      }
++      unlock();
++      uint32_t tag = 0;
++      bool read = get(tag);
++      lock();
++      if (read && tag == kStillDecoding) continue;
++      if (read && !tag && draining && delivered == submitted) {
++        drained = true;
++        break;
++      }
++      Pending p = pending[tag % kCapacity];
++      if (!read || !tag || p.tag != tag) {
++        rc = kFailed;
++        break;
++      }
++      pending[tag % kCapacity] = {};
++      unlock();
++      rc = emit(p);
++      if (gone) return;
++      lock();
++      ++delivered;
++      changed();
++      if (rc) break;
++    }
++    if (rc) {
++      unlock();
++      fail(rc, 0, &gone);
++      if (gone) return;
++      lock();
++      broken = true;
++    }
++    changed();
++    unlock();
++  }
++
++  // Ends the receiver, which must not be reading (stop() or a drain). From its own callback
++  // only the session's last release matters: it then leaves without touching the session.
++  // True when the receiver was left to end by itself: its mutexes are still in use.
++  bool endReceiver(bool destroying) {
++    if (!pipelined) return false;
++    lock();
++    quit = true;
++    changed();
++    if (onReceiver()) {
++      bool orphan = destroying;
++      if (orphan) {
++        api.thread.detach(receiver);
++        *orphaned = true;
++        receiving = false;
++      }
++      unlock();
++      return orphan;
++    }
++    while (joining) wait(1000);
++    if (receiving) {
++      joining = true;
++      unlock();
++      api.thread.join(receiver, nullptr);
++      lock();
++      receiving = joining = false;
++      changed();
++    }
++    unlock();
++    return false;
++  }
++
++  int submitPipelined(Ref frame, unsigned flags, const uint8_t* data, Size n, unsigned* info) {
++    lock();
++    bool own = onReceiver();  // decoding from a callback: waiting would be for itself
++    // A codec that keeps pictures back gives none until it has more: go on after a while.
++    while (!own && !broken && !cancelled() && submitted - delivered >= depth)
++      if (!wait(500)) depth = submitted - delivered + 1;
++    while (!own && !broken && !cancelled() && pending[(submitted + 1) % kCapacity].tag)
++      if (!wait(2000)) break;
++    if (delivered == submitted) held = 0;  // nothing is kept back now
++    unsigned tag = submitted + 1;
++    if (broken || cancelled() || !tag || pending[tag % kCapacity].tag) {
++      unlock();
++      return fail(kFailed);
++    }
++    pending[tag % kCapacity] = {frame, tag, flags};
++    submitted = tag;
++    if (!receiving) {
++      quit = false;
++      if (api.thread.create(&receiver, nullptr, receiverMain, this)) {
++        pending[tag % kCapacity] = {};
++        unlock();
++        return fail(kFailed);
++      }
++      receiving = true;
++    }
++    changed();
++    unlock();
++    uint8_t kind = kSample;  // on the guest's stack, as anything handed to a system call
++    lockWrite();
++    bool sent = writeAll(&kind, 1) && put(n) && put(tag) && writeAll(data, n);
++    unlockWrite();
++    lock();
++    if (!sent) {
++      // Whoever takes the slot answers for the frame: here, or the receiver as it fails.
++      bool mine = pending[tag % kCapacity].tag == tag;
++      if (mine) pending[tag % kCapacity] = {};
++      unlock();
++      stop();
++      return mine ? kFailed : 0;
++    }
++    // A caller that did not ask for asynchronous decoding has its frame before the return.
++    if (!(flags & kDecodeAsynchronously) && !own)
++      while (!broken && !cancelled() && delivered + held < tag)
++        if (!wait(500)) held = tag - delivered;
++    if (info && delivered < tag) *info = kAsynchronous;
++    unlock();
++    return 0;
++  }
++
++  // Waits for what is due. Only pictures the codec keeps back need the drain, which ends the
++  // decoder's session.
++  int finishPipelined() {
++    lock();
++    if (onReceiver()) {
++      unlock();
++      return 0;
++    }
++    // Longer than the decoder's daemon once took to call a picture held back: a drain
++    // would lose the stream's references, so only a silent codec gets one.
++    while (!broken && !cancelled() && delivered != submitted)
++      if (!wait(1000)) break;
++    if (broken || cancelled()) {
++      unlock();
++      return kFailed;
++    }
++    if (delivered == submitted) {
++      unlock();
++      return 0;
++    }
++    draining = true;
++    changed();
++    unlock();
++    uint8_t kind = kDrain;
++    lockWrite();
++    bool sent = writeAll(&kind, 1);
++    unlockWrite();
++    if (!sent) stop();
++    lock();
++    while (!broken && !cancelled() && !drained)
++      if (!wait(5000)) break;
++    bool complete = drained;
++    unlock();
++    if (!complete) stop();
++    endReceiver(false);
++    close();
++    lock();
++    draining = drained = false;
++    complete = complete && delivered == submitted;
++    unlock();
++    return complete ? 0 : fail(kFailed);
++  }
++
+   int submit(Ref frame, unsigned flags, const uint8_t* data, Size n, unsigned* info) {
++    if (pipelined) return submitPipelined(frame, flags, data, n, info);
+     unsigned tag = ++submitted;
+     Pending& p = pending[tag % kCapacity];
+     if (p.tag || !tag) return fail(kFailed);
+@@ -466,11 +725,23 @@ Video* video(Ref obj) {
+ int invalidate(Ref obj) {
+   Video& v = *video(obj);
+   v.stop();
++  v.endReceiver(false);
+   return 0;
+ }
+ void finalize(Ref obj) {
+   Video& v = *video(obj);
++  bool orphan = false;
++  if (v.pipelined) {
++    v.stop();
++    orphan = v.endReceiver(true);
++  }
+   v.close();
++  // Not destroyed under a receiver that is still inside this very release.
++  if (v.api.threads && !orphan) {
++    v.api.thread.condDestroy(v.changedBytes);
++    v.api.thread.mutexDestroy(v.writingBytes);
++    v.api.thread.mutexDestroy(v.lockBytes);
++  }
+   v.api.free(v.scratch);
+   v.api.free(v.bytes);
+   v.api.free(v.prime);
+@@ -578,7 +849,8 @@ int decode(Ref obj, Ref frame, Ref sample, unsigned flags, unsigned* info) {
+     v.submitted = v.delivered = 0;
+     if (!access) {
+       v.skipRasl = v.primeIsCra;
+-      if (v.submit(nullptr, 0, v.prime, v.primingBytes, nullptr)) return kFailed;
++      // Nobody waits for the replayed picture.
++      if (v.submit(nullptr, kDecodeAsynchronously, v.prime, v.primingBytes, nullptr)) return kFailed;
+     }
+   }
+   // 从 CRA 随机接入时，前导 RASL 可能依赖跳转前的参考帧。只在新链上跳过，
+@@ -602,7 +874,9 @@ int finish(Ref obj) {
+   Video& v = *video(obj);
+   // A drain with no delayed frames must preserve the active reference chain.
+   if (v.cancelled()) return kFailed;
+-  if (v.fd < 0 || v.delivered == v.submitted) return 0;
++  if (v.fd < 0) return 0;
++  if (v.pipelined) return v.finishPipelined();
++  if (v.delivered == v.submitted) return 0;
+   int rc = v.put(0) ? v.receive() : kFailed;
+   v.close();
+   if (rc || v.submitted != v.delivered) return v.fail(rc ? rc : kFailed);
+@@ -652,6 +926,12 @@ static int create_decoder(unsigned type, Ref allocator, Ref* out, unsigned codec
+   v->api = api;
+   v->codec = codec;
+   v->fd = fd;
++  v->depth = kDepth;
++  if (api.threads) {
++    api.thread.mutexInit(v->lockBytes, nullptr);
++    api.thread.mutexInit(v->writingBytes, nullptr);
++    api.thread.condInit(v->changedBytes, nullptr);
++  }
+   return 0;
+ }
+ 

@@ -68,7 +68,7 @@ on property:init.svc.igsi-recovery=stopped
     start igsi-kernel
 
 # Say the boot is over, as system_server would. Vendors hold some things back until then:
-# the test phone's caps every CPU at 1.5 GHz from zygote-start, and sets up no zram.
+# some cap every CPU at 1.5 GHz from zygote-start, and sets up no zram.
 on property:init.svc.igsi-recovery=stopped
     setprop sys.boot_completed 1
     setprop dev.bootcomplete 1
@@ -111,7 +111,7 @@ on property:persist.igsi.adb.wifi=0
 on nonencrypted
     write /sys/power/wake_lock igsi
     # Keep the kernel's chatter off the serial console: printing it is done in the caller, and a
-    # Wi-Fi driver that warns about every few packets (the test phone's, 500 lines a second)
+    # Wi-Fi driver that warns about every few packets (500 lines a second have been seen)
     # then loses seven eighths of its speed. dmesg still has everything.
     write /proc/sys/kernel/printk 4
     start igsi-wifi

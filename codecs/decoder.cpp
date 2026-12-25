@@ -4,8 +4,6 @@
 // (GPL-3.0, https://github.com/tiann/idroid), without what only macOS uses (Aerial,
 // VP9, AV1). The pictures go straight into the guest's surfaces where it says so (surface.h).
 
-#include <poll.h>
-
 #include <cstdint>
 #include <set>
 
@@ -13,15 +11,13 @@
 
 #include "codec.h"
 #include "io.h"
+#include "pipeline.h"
 #include "protocol.h"
 #include "sps.h"
 #include "surface.h"
 
 namespace igsi::codecs {
 namespace {
-
-constexpr int kPauseMs = 5 * 60 * 1000;
-constexpr size_t kMaxPending = 64;
 
 // HEVC Main and Main 10 (MediaCodecInfo.CodecProfileLevel).
 constexpr int32_t kHevcMain = 1, kHevcMain10 = 2;
@@ -61,17 +57,33 @@ class Session {
     }
     bool run();  // whether the stream was drained, which the guest waits to be told
 
+    // Pipeline's codec, each on its one thread.
+    size_t prepare(Bytes& sample);
+    int input(const uint8_t* data, size_t size, int64_t pts, bool eos);
+    int output(int64_t waitUs, bool* eos, Pipeline<Session>& pipeline) {
+        int got = receive(waitUs, pipeline);
+        *eos = outputEos_;
+        return got;
+    }
+
   private:
     bool header();
     bool parameter(int type, Bytes* csd, Bytes* nal);
     bool start();
     int readSample();  // -1: the session is over
     bool submit(int size);
-    int receive(int64_t waitUs);  // 1: something came, 0: nothing yet, -1: failed
-    bool send(int32_t tag, const uint8_t* data, size_t size, const AMediaFormat* format);
+    // 1: something came, 0: nothing yet, -1: failed. A picture goes to out.picture().
+    template <typename Out>
+    int receive(int64_t waitUs, Out& out);
+    template <typename Out>
+    bool send(int64_t pts, const uint8_t* data, size_t size, const AMediaFormat* format, Out& out);
+    // A lockstep session's way out: the picture of one of its requests, on its own thread.
+    template <typename Pack>
+    bool picture(int64_t pts, size_t row, size_t height, Pack pack, const bool& packed);
 
     const int fd_;
     bool surfaces_ = false;  // the guest takes pictures straight into its surfaces
+    bool pipelined_ = false;  // and does not wait for one before the next sample
     Surfaces surface_;
     bool hevc_ = false, tenBit_ = false, outputEos_ = false, fullRange_ = false;
     int width_ = 0, height_ = 0;
@@ -102,7 +114,9 @@ bool Session::header() {
     if (!readInt(fd_, &magic)) return false;
     // The top bit: the guest takes pictures straight into its surfaces (surface.h).
     surfaces_ = magic < 0;
-    magic &= 0x7fffffff;
+    // The next one: pipelined (pipeline.h), which is for surfaces only.
+    pipelined_ = surfaces_ && (magic & kPipelined);
+    magic &= 0x7fffffff & ~kPipelined;
     if (magic != int32_t(kMagicAvc) && magic != int32_t(kMagicHevc)) {
         LOGW("unsupported video request %08x", magic);
         return false;
@@ -170,30 +184,43 @@ int Session::readSample() {
         return -1;
     sample_.resize(size);
     if (!readAll(fd_, sample_.data(), size) || !annexB(sample_.data(), size, hevc_)) return -1;
-    decodeOrder(sample_, hevc_);  // a stream may repeat its parameter sets
-    return int(hevc_ ? sample_.size() : stripTrailingNonVcl(sample_.data(), sample_.size()));
+    return int(prepare(sample_));
+}
+
+size_t Session::prepare(Bytes& sample) {
+    decodeOrder(sample, hevc_);  // a stream may repeat its parameter sets
+    return hevc_ ? sample.size() : stripTrailingNonVcl(sample.data(), sample.size());
+}
+
+int Session::input(const uint8_t* data, size_t size, int64_t pts, bool eos) {
+    ssize_t index = AMediaCodec_dequeueInputBuffer(codec_.get(), 2000);
+    if (index < 0) return 0;
+    size_t capacity = 0;
+    uint8_t* buffer = AMediaCodec_getInputBuffer(codec_.get(), index, &capacity);
+    if (eos) size = 0;
+    if (size && (!buffer || size > capacity)) return -1;
+    if (size) memcpy(buffer, data, size);
+    return AMediaCodec_queueInputBuffer(codec_.get(), index, 0, size, pts,
+                                        eos ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0) == AMEDIA_OK
+                   ? 1
+                   : -1;
 }
 
 bool Session::submit(int size) {
-    int64_t deadline = nowMs() + 2000;
-    ssize_t index;
-    while ((index = AMediaCodec_dequeueInputBuffer(codec_.get(), 2000)) < 0) {
-        // The decoder may need an output buffer back before it takes input.
-        if (receive(0) < 0 || outputEos_ || nowMs() >= deadline) return false;
-    }
     bool eos = size == 0;
-    size_t capacity = 0;
-    uint8_t* input = AMediaCodec_getInputBuffer(codec_.get(), index, &capacity);
-    int64_t pts = 0;
+    if (!eos && pending_.size() >= kMaxPending) return false;
+    int64_t pts = eos ? 0 : (submitted_ + 1) * 1000;
+    int64_t deadline = nowMs() + 2000;
+    int took;
+    while (!(took = input(sample_.data(), size, pts, eos))) {
+        // The decoder may need an output buffer back before it takes input.
+        if (receive(0, *this) < 0 || outputEos_ || nowMs() >= deadline) return false;
+    }
+    if (took < 0) return false;
     if (!eos) {
-        if (!input || size_t(size) > capacity || pending_.size() >= kMaxPending) return false;
-        memcpy(input, sample_.data(), size);
-        pts = ++submitted_ * 1000;
+        submitted_++;
         pending_.insert(pts);
     }
-    if (AMediaCodec_queueInputBuffer(codec_.get(), index, 0, size, pts,
-                                     eos ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0) != AMEDIA_OK)
-        return false;
     // A player may send nothing more until it has this picture (Safari's media source does), and
     // the pictures only travel while a request is open: wait for every one. The stream was told to
     // have no reordering (sps.h); what a codec keeps back anyway, a wait that ran out tells, and
@@ -207,7 +234,7 @@ bool Session::submit(int size) {
         bool due = pending_.size() > held_;
         int64_t left = deadline - nowMs();
         if (left <= 0) break;
-        int got = receive(eos ? 10000 : due ? left * 1000 : 0);
+        int got = receive(eos ? 10000 : due ? left * 1000 : 0, *this);
         if (got < 0) return false;
         if (!got && !eos && !due) break;
     }
@@ -215,7 +242,8 @@ bool Session::submit(int size) {
     return outputEos_ == eos && !(outputEos_ && !pending_.empty());
 }
 
-int Session::receive(int64_t waitUs) {
+template <typename Out>
+int Session::receive(int64_t waitUs, Out& out) {
     AMediaCodecBufferInfo info;
     ssize_t index = AMediaCodec_dequeueOutputBuffer(codec_.get(), &info, waitUs);
     if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
@@ -230,20 +258,20 @@ int Session::receive(int64_t waitUs) {
     outputEos_ = info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
     bool ok = true;
     if (info.size > 0 && !(info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG)) {
-        // B frames change the order: the time says which request's picture this is.
-        ok = pending_.erase(info.presentationTimeUs) == 1;
         size_t capacity = 0;
         const uint8_t* data = AMediaCodec_getOutputBuffer(codec_.get(), index, &capacity);
         Format format(AMediaCodec_getBufferFormat(codec_.get(), index));
-        ok = ok && data && format &&
-             send(int32_t(info.presentationTimeUs / 1000), data + info.offset, info.size,
-                  format.get());
+        // B frames change the order: the time says which request's picture this is.
+        ok = data && format &&
+             send(info.presentationTimeUs, data + info.offset, info.size, format.get(), out);
     }
     AMediaCodec_releaseOutputBuffer(codec_.get(), index, false);
     return ok ? 1 : -1;
 }
 
-bool Session::send(int32_t tag, const uint8_t* data, size_t size, const AMediaFormat* format) {
+template <typename Out>
+bool Session::send(int64_t pts, const uint8_t* data, size_t size, const AMediaFormat* format,
+                   Out& out) {
     AMediaFormat* f = const_cast<AMediaFormat*>(format);
     int bytes = tenBit_ ? 2 : 1;
     int32_t left = 0, top = 0, right = 0, bottom = 0;
@@ -284,7 +312,6 @@ bool Session::send(int32_t tag, const uint8_t* data, size_t size, const AMediaFo
         planes[2] = {chroma + bytes, 2 * bytes, stride};
     }
     size_t row = size_t(width_) * bytes;
-    size_t luma = row * height_;
     bool packed = false;
     auto pack = [&](uint8_t* y, uint8_t* uv, size_t stride) {
         packed = packPlanes(data, size, planes, left, top, width_, height_, bytes, y, uv, stride);
@@ -294,30 +321,31 @@ bool Session::send(int32_t tag, const uint8_t* data, size_t size, const AMediaFo
             toVideoRange(uv, 0, plane / 2, tenBit_);
         }
     };
-    if (!writeInt(fd_, tag)) return false;
+    return out.picture(pts, row, height_, pack, packed);
+}
+
+template <typename Pack>
+bool Session::picture(int64_t pts, size_t row, size_t height, Pack pack, const bool& packed) {
+    if (pending_.erase(pts) != 1 || !writeInt(fd_, int32_t(pts / 1000))) return false;
     Surfaces::Result result = Surfaces::Result::Socket;
-    if (surfaces_) result = surface_.deliver(fd_, row, height_, pack);
-    if (result == Surfaces::Result::Failed) return false;
-    if (result == Surfaces::Result::Socket) {
-        picture_.resize(luma * 3 / 2);
-        pack(picture_.data(), picture_.data() + luma, row);
-    }
-    if (result != Surfaces::Result::Discarded && !packed) {
-        LOGW("picture does not fit its buffer");
-        return false;
-    }
-    if (result == Surfaces::Result::Socket && !writeAll(fd_, picture_.data(), picture_.size()))
-        return false;
-    if (result == Surfaces::Result::Written) {
-        if (!writeInt(fd_, 1)) return false;
-        direct_++;
-    }
+    if (surfaces_) result = surface_.deliver(fd_, row, height, pack);
+    if (!finishPicture(fd_, result, row, height, pack, packed, &picture_, &direct_)) return false;
     delivered_++;
     return true;
 }
 
 bool Session::run() {
     if (!header() || !start() || !writeInt(fd_, tenBit_ ? 10 : 0)) return false;
+    if (pipelined_) {
+        Pipeline<Session> pipeline(fd_, *this, hevc_);
+        bool drained = pipeline.run();
+        LOGI("decoder: %lld pictures of %lld, %lld into the guest's surfaces, pipelined, "
+             "%zu at once at most",
+             static_cast<long long>(pipeline.delivered()),
+             static_cast<long long>(pipeline.submitted()),
+             static_cast<long long>(pipeline.direct()), pipeline.peak());
+        return drained;
+    }
     bool drained = false;
     while (!drained) {
         // A paused player waits between requests; half a request still times out.
