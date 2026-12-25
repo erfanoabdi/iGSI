@@ -379,11 +379,11 @@ index f579118d..369aec59 100644
  constexpr int kPresentDrawnPanVkMs = 250;
  
 +// Why surfaces' own buffers do not go to the display (zero copy), or null where they do: with the
-+// phone's driver and with Turnip, unless persist.igsi.zero_copy is 0, read as gpuhost starts.
++// phone's driver, Turnip and PanVK, unless persist.igsi.zero_copy is 0, read as gpuhost starts.
 +// Where a surface's buffer is not made or imported, the library draws that surface as before.
 +static const char* zero_copy_off() {
 +  const char* driver = getenv("IDROID_VULKAN_DRIVER_NAME");
-+  if (driver && !strstr(driver, "freedreno")) return "not tried with this driver";
++  if (driver && !strstr(driver, "freedreno") && !strstr(driver, "panfrost")) return "not tried with this driver";
 +  char value[PROP_VALUE_MAX] = "";
 +  __system_property_get("persist.igsi.zero_copy", value);
 +  return strcmp(value, "0") ? nullptr : "persist.igsi.zero_copy is 0";
@@ -443,7 +443,7 @@ index f579118d..369aec59 100644
    }
    const char* path = argv[arg];
    if ((driver || adapt || extension_filter_requested()) && !use_driver(driver, adapt)) return 1;
-+  // Zero copy with Turnip is new: the library's warnings, and its count of the copies it makes
++  // Zero copy with a bundled driver is new: the library's warnings, and its count of the copies it makes
 +  // for textures over buffers, a line a second while it grows.
 +  if (getenv("IDROID_VULKAN_DRIVER_NAME") && !zero_copy_off())
 +    setenv("REIMS_VGPU_LOG", "warn,reims_vgpu::copy_counts=debug", 0);
