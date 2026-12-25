@@ -5,7 +5,7 @@ The surface path macOS has (VideoToolbox passes the pool buffer's surface, the
 decoder writes into its RAM) for the iPhone as well.
 
 diff --git a/kernel/avc.cpp b/kernel/avc.cpp
-index b5da85bf..e8bd11a1 100644
+index b5da85bf..37afb7ac 100644
 --- a/kernel/avc.cpp
 +++ b/kernel/avc.cpp
 @@ -119,11 +119,10 @@ struct Api {
@@ -33,8 +33,41 @@ index b5da85bf..e8bd11a1 100644
      if (surfaces) magic |= 0x80000000u;
      if (!put(magic) || !put(width) || !put(height)) return false;
      if (aerial && (!put(active.panel_width) || !put(active.panel_height))) return false;
+@@ -360,11 +359,13 @@ struct Video {
+       int transfer = -1;
+       auto y = reinterpret_cast<uint64_t>(api.CVPixelBufferGetBaseAddressOfPlane(buffer, 0));
+       auto uv = reinterpret_cast<uint64_t>(api.CVPixelBufferGetBaseAddressOfPlane(buffer, 1));
+-      if (surface && y && uv && api.CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) == rowBytes &&
+-          api.CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) == rowBytes &&
++      Size stride = api.CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
++      if (surface && y && uv && stride >= rowBytes && stride - rowBytes <= 4096 &&
++          api.CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) == stride &&
+           api.CVPixelBufferGetHeightOfPlane(buffer, 0) >= height &&
+           api.CVPixelBufferGetHeightOfPlane(buffer, 1) >= height / 2) {
+-        VideoSurface range{y, uv, api.IOSurfaceGetID(surface), rowBytes * height};
++        VideoSurface range{y, uv, api.IOSurfaceGetID(surface), static_cast<uint32_t>(stride * height),
++                           stride == rowBytes ? 0u : static_cast<uint32_t>(stride), 0};
+         transfer = api.ioctl(fd, kVideoSurface, &range, nullptr, nullptr, nullptr, nullptr, nullptr, &range);
+       }
+       if (transfer >= 0) {
+diff --git a/kernel/avc.h b/kernel/avc.h
+index 1640a1eb..1f401e53 100644
+--- a/kernel/avc.h
++++ b/kernel/avc.h
+@@ -42,8 +42,10 @@ inline unsigned device_codec(const char* path) {
+ struct VideoSurface {
+   uint64_t y, uv;
+   uint32_t id, luma;
++  // The planes' row bytes where the pool pads them (854 wide: 896), else 0.
++  uint32_t stride, reserved;
+ };
+-inline constexpr uint32_t kVideoSurface = 0x80185601;  // _IOW('V', 1, VideoSurface)
++inline constexpr uint32_t kVideoSurface = 0x80205601;  // _IOW('V', 1, VideoSurface)
+ 
+ inline unsigned mac_codecs(const char* exe) {
+   if (!exe) return 0;
 diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
-index 9dee422b..8010c9f1 100644
+index 9dee422b..a86dd313 100644
 --- a/kernel/bsd.cpp
 +++ b/kernel/bsd.cpp
 @@ -254,7 +254,7 @@ bool folder_provider() {
@@ -46,3 +79,46 @@ index 9dee422b..8010c9f1 100644
    sockaddr_un peer{};
    socklen_t len = sizeof(peer);
    ucred owner{};
+@@ -279,7 +279,8 @@ Sys send_video_surface(int fd, uint64_t arg) {
+   if (!iosurface::ram_pixels(frame.id, frame.y, bytes, &at) ||
+       !gpu::surface_ram(&ram, &capacity) || at > capacity || bytes > capacity - at || at > INT32_MAX)
+     return Sys::fail(d::EINVAL_);
+-  auto result = avc::write_surface(fd, ram, static_cast<uint32_t>(at), static_cast<uint32_t>(frame.uv - frame.y));
++  auto result = avc::write_surface(fd, ram, static_cast<uint32_t>(at), static_cast<uint32_t>(frame.uv - frame.y),
++                                   frame.stride);
+   if (result == avc::Transfer::Fallback) return Sys::fail(d::EIO_);
+   return Sys::ok(result == avc::Transfer::Complete ? 0 : 1);
+ }
+diff --git a/kernel/video_surface.h b/kernel/video_surface.h
+index c5ec77e2..f0423dcb 100644
+--- a/kernel/video_surface.h
++++ b/kernel/video_surface.h
+@@ -33,13 +33,16 @@ namespace idroid::avc {
+ // socket. The guest keeps its pixel buffer locked until this function exits.
+ enum class Transfer { Fallback, Complete, Failed };
+ 
+-inline Transfer write_surface(int socket, int ram, uint32_t start, uint32_t uv) {
++// A padded picture's row bytes follow the offsets, announced by mode 3 instead of 1.
++inline Transfer write_surface(int socket, int ram, uint32_t start, uint32_t uv, uint32_t stride = 0) {
+   trap::VideoFence fence;
+   uint8_t mode = 1;
+   if (fence.writer < 0 || write(fence.writer, &mode, 1) != 1) return Transfer::Fallback;
+ 
+-  uint32_t offsets[] = {__builtin_bswap32(start), __builtin_bswap32(uv)};
+-  iovec io[] = {{&mode, 1}, {offsets, sizeof offsets}};
++  uint32_t offsets[] = {__builtin_bswap32(start), __builtin_bswap32(uv), __builtin_bswap32(stride)};
++  size_t words = stride ? sizeof offsets : sizeof offsets - sizeof stride;
++  uint8_t kind = stride ? 3 : 1;
++  iovec io[] = {{&kind, 1}, {offsets, words}};
+   int rights[] = {fence.reader, ram};
+   alignas(cmsghdr) char data[CMSG_SPACE(sizeof rights)]{};
+   msghdr message{};
+@@ -54,7 +57,7 @@ inline Transfer write_surface(int socket, int ram, uint32_t start, uint32_t uv)
+   memcpy(CMSG_DATA(hdr), rights, sizeof rights);
+   ssize_t sent = sendmsg(socket, &message, MSG_NOSIGNAL);
+   uint32_t ack;
+-  bool done = sent == 1 + sizeof offsets &&
++  bool done = sent == static_cast<ssize_t>(1 + words) &&
+               recv(socket, &ack, sizeof ack, MSG_WAITALL) == sizeof ack && ack == __builtin_bswap32(1u);
+   if (!done && sent > 0) {
+     uint8_t token;

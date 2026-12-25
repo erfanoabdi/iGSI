@@ -36,6 +36,14 @@ int main() {
     assert((out == Bytes{0, 1, 2, 3, 8, 9, 10, 11, 32, 40, 33, 41}));
     assert(!packPicture(buffer, 40, nv12, 2, 2, 4, 2, 1, &out));
 
+    // Into a surface whose rows are padded to 6 bytes: the padding is left alone.
+    uint8_t y[12], uv[6];
+    memset(y, 0xee, sizeof y);
+    memset(uv, 0xee, sizeof uv);
+    assert(packPlanes(buffer, 48, nv12, 2, 2, 4, 2, 1, y, uv, 6));
+    assert((Bytes(y, y + 12) == Bytes{18, 19, 20, 21, 0xee, 0xee, 26, 27, 28, 29, 0xee, 0xee}));
+    assert((Bytes(uv, uv + 6) == Bytes{42, 43, 44, 45, 0xee, 0xee}));
+
     uint8_t full[] = {0, 255, 0, 255};
     toVideoRange(full, 2, 4, false);
     assert(full[0] == 16 && full[1] == 235 && full[2] == 16 && full[3] == 240);
