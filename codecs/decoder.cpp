@@ -14,6 +14,7 @@
 #include "codec.h"
 #include "io.h"
 #include "protocol.h"
+#include "sps.h"
 #include "surface.h"
 
 namespace igsi::codecs {
@@ -77,6 +78,7 @@ class Session {
     Bytes csd0_, csd1_, sample_, picture_;
     std::set<int64_t> pending_;
     size_t held_ = 0;  // pictures the codec keeps back until it gets more input
+    int64_t probe_ = 32;  // the request that next checks whether it still does
     int64_t submitted_ = 0, delivered_ = 0, direct_ = 0;
     Codec codec_;
 };
@@ -109,11 +111,17 @@ bool Session::header() {
     if (!readInt(fd_, &width) || !readInt(fd_, &height) || !validSize(width, height)) return false;
     width_ = width;
     height_ = height;
-    if (!hevc_) return parameter(7, &csd0_, nullptr) && parameter(8, &csd1_, nullptr);
-    Bytes sps;
-    return parameter(32, &csd0_, nullptr) && parameter(33, &csd0_, &sps) &&
-           parameter(34, &csd0_, nullptr) &&
-           hevcDepth(sps.data(), sps.size(), width_, height_, &tenBit_);
+    if (!hevc_) {
+        if (!parameter(7, &csd0_, nullptr) || !parameter(8, &csd1_, nullptr)) return false;
+    } else {
+        Bytes sps;
+        if (!parameter(32, &csd0_, nullptr) || !parameter(33, &csd0_, &sps) ||
+            !parameter(34, &csd0_, nullptr) ||
+            !hevcDepth(sps.data(), sps.size(), width_, height_, &tenBit_))
+            return false;
+    }
+    decodeOrder(csd0_, hevc_);
+    return true;
 }
 
 bool Session::start() {
@@ -157,7 +165,8 @@ int Session::readSample() {
         return -1;
     sample_.resize(size);
     if (!readAll(fd_, sample_.data(), size) || !annexB(sample_.data(), size, hevc_)) return -1;
-    return hevc_ ? size : int(stripTrailingNonVcl(sample_.data(), size));
+    decodeOrder(sample_, hevc_);  // a stream may repeat its parameter sets
+    return int(hevc_ ? sample_.size() : stripTrailingNonVcl(sample_.data(), sample_.size()));
 }
 
 bool Session::submit(int size) {
@@ -181,10 +190,14 @@ bool Session::submit(int size) {
                                      eos ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0) != AMEDIA_OK)
         return false;
     // A player may send nothing more until it has this picture (Safari's media source does), and
-    // the pictures only travel while a request is open: wait for all but those the codec is known
-    // to keep back for more input (B frames), which a wait that ran out tells. A drain takes all
-    // there is.
-    deadline = nowMs() + (eos ? 3000 : 250);
+    // the pictures only travel while a request is open: wait for every one. The stream was told to
+    // have no reordering (sps.h); what a codec keeps back anyway, a wait that ran out tells, and
+    // later requests do not wait for that many until one checks again. A drain takes all there is.
+    if (held_ && submitted_ >= probe_) {
+        held_ = 0;
+        probe_ = submitted_ * 2;
+    }
+    deadline = nowMs() + (eos ? 3000 : 500);
     while (!outputEos_) {
         bool due = pending_.size() > held_;
         int64_t left = deadline - nowMs();
