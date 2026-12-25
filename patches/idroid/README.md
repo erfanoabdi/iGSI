@@ -78,8 +78,25 @@ with Xcode 26.6; upstream's was built with the iOS 27.2 SDK).
 ## passcode.patch: a real passcode
 
 `ikernel --passcode-socket PATH` gives iOS a passcode that igsi-keys (security/) checks on the
-phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Builds; its host test passes
-(`passcodetest` in scripts/test-host.sh); not run on a device.
+phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Host tests pass (`passcodetest`,
+`acmtest`). Run on the Pixel test phone (AIDL; HIDL untested), 6-digit code: set from Settings,
+wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
+
+Turn Passcode Off works (Settings > Face ID & Passcode; on the Pixel: the passcode is gone,
+`aks.key` back to 32 bytes, no key record). LocalAuthentication allows removal only when the
+biometrics-only policy fails as "not enrolled" or "not available". With a passcode set we answer
+that policy with a biometry requirement (ACM type 3) whose data is the 221 bytes ACMLib expects
+(shorter: -16, which also reads as Face ID being set up), and coreauthd then reports -7, "No
+identities are enrolled". Before, the passcode requirement made it -1004 ("User interaction is
+required").
+
+Not working yet:
+- The number pad: the lock screen still shows the full keyboard. The keypad's kind now reaches
+  `usersession.kb` (`kernel/keypad.h`, `keypadtest`; seen in the file on the Pixel, under the
+  generation we count in `aks.generation`), but usermanagerd refuses SpringBoard's
+  `userKeybagOpaqueData` request before reading it: "USESSION_SET_UID was set but no
+  UserSessionID was given!", then error 2. Next: find what session id iOS's client
+  (UserManagement) puts in that request and why it is -1 here.
 
 ## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
 
