@@ -14,3 +14,10 @@ on property:sys.boot_completed=1
 # The modem has to listen when iOS first looks for it.
 on property:init.svc.igsi-kernel=running
     start igsi-cellular
+
+# Should it die in a call, the phone does not stay in one.
+on property:init.svc.igsi-cellular=restarting
+    setprop igsi.call 0
+
+on property:init.svc.igsi-cellular=stopped
+    setprop igsi.call 0

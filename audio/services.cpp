@@ -6,11 +6,15 @@
 // package and permissions. This stands in for both: nothing is restricted, and only iDroid's
 // user (2900) is made known. Runs as system, which audioserver demands for that push.
 //
+// It is also AudioService for calls and Bluetooth headsets (call.h): the audio mode, the
+// headset's devices and the call's volume.
+//
 // Cameras and codecs need two more: "processinfo", without which no camera opens, and
 // "media.camera.proxy", without which cameraserver takes the camera for disabled by policy.
 
 #define LOG_TAG "igsi-audio-services"
 
+#include <android-base/properties.h>
 #include <android/media/IAudioPolicyService.h>
 #include <android/os/BnProcessInfoService.h>
 #include <binder/IPCThreadState.h>
@@ -22,11 +26,15 @@
 #include <private/android_filesystem_config.h>
 #include <sched.h>
 #include <string.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <vector>
 
+#include "call_policy.h"
+
 using namespace android;
+namespace calls = igsi::audio;
 using android::media::audio::common::AudioDeviceDescription;
 using android::media::audio::common::AudioDeviceType;
 using android::media::audio::common::AudioStreamType;
@@ -233,9 +241,23 @@ int main() {
 
     // Again each time audioserver restarts.
     sp<IBinder> told;
+    calls::CallAudio call;
+    uint32_t serial = 0;
     for (;;) {
         sp<IBinder> policy = sm->checkService(String16("media.audio_policy"));
-        if (policy != nullptr && policy != told && populate(policy)) told = policy;
-        sleep(1);
+        if (policy != nullptr && policy != told && populate(policy)) {
+            told = policy;
+            call.reset();
+        }
+        if (policy != nullptr && policy == told) {
+            calls::State state;
+            state.call = base::GetProperty(calls::kCallProperty, "") == "1";
+            state.sco = calls::parseSco(base::GetProperty(calls::kScoProperty, ""));
+            state.volume = calls::parseVolume(base::GetProperty(calls::kVolumeProperty, ""));
+            call.apply(state, calls::audioserverPolicy());
+        }
+        // Until a property changes, or a second to look for a new audioserver.
+        const timespec second = {1, 0};
+        __system_property_wait(nullptr, serial, &serial, &second);
     }
 }

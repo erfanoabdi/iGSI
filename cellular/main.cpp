@@ -8,7 +8,8 @@
 //
 // It is also the modem iOS's CommCenter drives (modem/): registration, messages and calls go
 // between it and the radio HAL, and iOS reads the card's files through it. No PIN is entered
-// and nothing is written to a card. There is no sound in a call.
+// and nothing is written to a card. A call's sound stays in the vendor's audio path, which
+// igsi-audio-services (audio/) switches on while igsi.call says there is one.
 //
 //   persist.igsi.cellular.roaming=1  ... while roaming too
 //   persist.igsi.cellular.slot=2     ... over the second SIM card, not the first
@@ -73,6 +74,15 @@ bool apnFor(Radio& radio, int slot, Apn* out) {
             return true;
     }
     return false;
+}
+
+// For audio/, which switches the phone to a call's sound.
+void setInCall(bool in) {
+    static int said = -1;
+    if (in != said) SetProperty("igsi.call", in ? "1" : "0");
+    said = in;
+    // The CPU stays up: iOS is what runs the call. Ends by itself should this process.
+    if (in) android::base::WriteStringToFile("igsi-call 15000000000", "/sys/power/wake_lock");
 }
 
 void send(int fd, const Record& r) {
@@ -172,7 +182,10 @@ int main(int argc, char** argv) {
                 igsi::modem::incomingSms(slot, std::move(pdu));
             },
     };
-    if (!print) netDown("");  // what a run that was killed left; before waiting for the HAL
+    if (!print) {
+        netDown("");  // what a run that was killed left; before waiting for the HAL
+        setInCall(false);
+    }
     ABinderProcess_setThreadPoolMaxThreadCount(2);
     ABinderProcess_startThreadPool();
     std::unique_ptr<Radio> radio = aidlRadio(&events);
@@ -221,10 +234,16 @@ int main(int argc, char** argv) {
                 silent = 0;
             } else if (++silent > 12) {
                 data.stop(*radio);
+                if (!print) setInCall(false);
                 return 1;  // a HAL that died: init starts us again
             }
         }
         if (!print) {
+            bool inCall = false;
+            for (int i = 0; i < radio->slots(); i++) {
+                for (const auto& c : sims[i].calls) inCall |= callHasSound(c.state);
+            }
+            setInCall(inCall);  // before mobile data, which may take long
             data.step(*radio, sims);
             igsi::modem::Phone phone;
             for (int i = 0; i < radio->slots(); i++) {
@@ -279,6 +298,7 @@ int main(int argc, char** argv) {
         if (signal > 0 && signal != SIGUSR1) break;
     }
     data.stop(*radio);
+    if (!print) setInCall(false);
     Record none = {};
     none.magic = igsi::kSimRecord;
     if (!print) send(fd, none);

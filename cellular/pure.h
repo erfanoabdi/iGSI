@@ -96,6 +96,13 @@ inline void putCarrier(const std::string& name, char (&out)[61]) {
     memcpy(out, name.data(), end);
 }
 
+// ---- a call ----
+
+// Whether a call in this state (the HAL's CallState, modem/phone.h) has sound: active, held,
+// dialing and alerting, whose ringing tone the network sends. Not one that only rings here: iOS
+// plays its own ringtone.
+inline bool callHasSound(int state) { return state >= 0 && state <= 3; }
+
 // ---- a data call ----
 
 struct DataCall {

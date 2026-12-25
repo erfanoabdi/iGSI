@@ -28,9 +28,26 @@ int main() {
                   0, 0, 0, 0, 0x18, 0, 0, 0, 0x2a, 0, 0}));
     assert(event({0x0e, 4, 1, 0x03, 0x0c, 1}));  // a reset that failed
     assert(!event({0x0e, 4, 1, 0x03, 0x0c, 0}));
+    // A headset's voice link: CVSD, then transparent data.
+    auto sync = [&](uint8_t status, uint8_t handle, uint8_t air) {
+        event({0x2c, 17, status, handle, 0, 6, 5, 4, 3, 2, 0xa1, 2, 12, 2, 60, 0, 60, 0, air});
+        return c.sco();
+    };
+    assert(sync(0x10, 0x50, 2).empty());  // failed
+    assert(sync(0, 0x50, 2) == "A1:02:03:04:05:06 nb" && c.any());
+    event({0x05, 4, 0, 0x41, 0, 0x13});  // another link
+    assert(!c.sco().empty());
+    event({0x05, 4, 0, 0x50, 0, 0x13});
+    assert(c.sco().empty() && !c.any());
+    assert(sync(0, 0x51, 3) == "A1:02:03:04:05:06 wb");
+    event({0x0e, 4, 1, 0x03, 0x0c, 0});  // a reset ends it
+    assert(c.sco().empty());
+    // Cut short.
+    event({0x2c, 5, 0, 0x50, 0, 1, 2});
+    assert(c.sco().empty());
     // Advertising reports are none; cut events are not read past their end.
     assert(!event({0x3e, 4, 0x02, 0, 0x40, 0}));
-    for (uint8_t code : {0x03, 0x05, 0x0e, 0x3e}) {
+    for (uint8_t code : {0x03, 0x05, 0x0e, 0x2c, 0x3e}) {
         for (size_t n = 0; n < 6; n++) {
             std::vector<uint8_t> e(n, 0);
             if (n) e[0] = code;

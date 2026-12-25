@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What Android's audio policy is told for a call and for a Bluetooth headset's voice link, as
+// system_server's AudioService tells it. Plain C++, so that call_test.cpp runs anywhere.
+#pragma once
+
+#include <math.h>
+#include <stdlib.h>
+
+#include <algorithm>
+#include <optional>
+#include <string>
+
+namespace igsi::audio {
+
+// Where the others say what is going on (system properties).
+constexpr char kCallProperty[] = "igsi.call";            // "1": a call has sound (cellular/)
+constexpr char kScoProperty[] = "igsi.bluetooth.sco";    // "AA:BB:CC:DD:EE:FF nb|wb" (bluetooth/)
+constexpr char kVolumeProperty[] = "igsi.audio.volume";  // iOS's level in percent (bridge.cpp)
+
+constexpr int kVolumeSteps = 15;
+
+// A headset's voice link; no address: none.
+struct Sco {
+    std::string address;
+    bool wideband = false;
+    bool operator==(const Sco&) const = default;
+};
+
+inline Sco parseSco(const std::string& s) {
+    if (s.size() != 20 || s[17] != ' ') return {};
+    const std::string band = s.substr(18);
+    if (band != "nb" && band != "wb") return {};
+    return {s.substr(0, 17), band == "wb"};
+}
+
+struct State {
+    bool call = false;
+    Sco sco;
+    int volume = 75;  // percent
+};
+
+inline int parseVolume(const std::string& s) {
+    if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return 75;
+    return std::min(100, atoi(s.c_str()));
+}
+
+// The step of a call's volume: never silent, as on any phone.
+inline int voiceIndex(int percent) {
+    return std::clamp(static_cast<int>(lround(percent * kVolumeSteps / 100.0)), 1, kVolumeSteps);
+}
+
+class Policy {
+  public:
+    virtual ~Policy() = default;
+    virtual void phoneState(bool inCall) = 0;
+    virtual void scoDevices(const std::string& address, bool connected) = 0;
+    virtual void halParameters(const std::string& pairs) = 0;
+    // The device for calls, and what follows them. No address: Android's choice.
+    virtual void preferSco(const std::string& address) = 0;
+    virtual void voiceVolume(int index) = 0;
+};
+
+class CallAudio {
+  public:
+    // Tells `policy` what differs from what it was told last.
+    void apply(const State& want, Policy& policy) {
+        const bool callEnds = !want.call && (!mCall || *mCall);
+        if (callEnds) policy.phoneState(false);
+
+        if (!mSco || *mSco != want.sco) {
+            if (!mSco || !mSco->address.empty()) policy.preferSco("");
+            if (mSco && !mSco->address.empty()) {
+                policy.halParameters("BT_SCO=off");
+                policy.halParameters("A2dpSuspended=false");
+                policy.scoDevices(mSco->address, false);
+            }
+            if (!want.sco.address.empty()) {
+                policy.scoDevices(want.sco.address, true);
+                policy.halParameters(std::string("bt_headset_nrec=on;bt_wbs=") +
+                                     (want.sco.wideband ? "on" : "off"));
+                policy.halParameters("A2dpSuspended=true");
+                policy.halParameters("BT_SCO=on");
+                policy.preferSco(want.sco.address);
+            }
+            mSco = want.sco;
+            mVolume.reset();  // the level is kept for each device
+        }
+
+        // Before the mode, so that a call does not start at another level.
+        if (want.call || !want.sco.address.empty()) {
+            const int index = voiceIndex(want.volume);
+            if (mVolume != index) policy.voiceVolume(index);
+            mVolume = index;
+        }
+
+        if (want.call && (!mCall || !*mCall)) policy.phoneState(true);
+        mCall = want.call;
+    }
+
+    // audioserver is new, or this process: nothing is known of what it was told.
+    void reset() {
+        mCall.reset();
+        mSco.reset();
+        mVolume.reset();
+    }
+
+  private:
+    std::optional<bool> mCall;
+    std::optional<Sco> mSco;
+    std::optional<int> mVolume;
+};
+
+}  // namespace igsi::audio

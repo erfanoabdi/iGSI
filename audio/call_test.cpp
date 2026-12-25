@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// call.h: m igsi-call-audio-test, or with any C++20 compiler on its own.
+#include "call.h"
+
+#include <assert.h>
+#include <stdio.h>
+
+#include <vector>
+
+using namespace igsi::audio;
+
+struct Log : Policy {
+    std::vector<std::string> said;
+    void phoneState(bool c) override { said.push_back(c ? "call" : "normal"); }
+    void scoDevices(const std::string& a, bool c) override {
+        said.push_back((c ? "connect " : "disconnect ") + a.substr(0, 2));
+    }
+    void halParameters(const std::string& p) override { said.push_back(p); }
+    void preferSco(const std::string& a) override { said.push_back("prefer " + a.substr(0, 2)); }
+    void voiceVolume(int i) override { said.push_back("volume " + std::to_string(i)); }
+    std::vector<std::string> take() {
+        std::vector<std::string> r;
+        r.swap(said);
+        return r;
+    }
+};
+
+using Said = std::vector<std::string>;
+
+int main() {
+    assert(parseSco("").address.empty());
+    assert(parseSco("AA:BB:CC:DD:EE:FF").address.empty());
+    assert(parseSco("AA:BB:CC:DD:EE:FF xx").address.empty());
+    assert((parseSco("AA:BB:CC:DD:EE:FF wb") == Sco{"AA:BB:CC:DD:EE:FF", true}));
+    assert(!parseSco("AA:BB:CC:DD:EE:FF nb").wideband);
+    assert(parseVolume("") == 75 && parseVolume("x") == 75 && parseVolume("0") == 0);
+    assert(parseVolume("500") == 100);
+    assert(voiceIndex(0) == 1 && voiceIndex(100) == 15 && voiceIndex(50) == 8);
+
+    CallAudio audio;
+    Log log;
+    State s;
+    // The first time, what may be left of an earlier run is taken back.
+    audio.apply(s, log);
+    assert((log.take() == Said{"normal", "prefer "}));
+    audio.apply(s, log);
+    assert(log.take().empty());
+
+    s.call = true;
+    audio.apply(s, log);
+    assert((log.take() == Said{"volume 11", "call"}));
+    s.volume = 100;
+    audio.apply(s, log);
+    assert((log.take() == Said{"volume 15"}));
+
+    // A headset joins in the call, wideband.
+    s.sco = {"11:22:33:44:55:66", true};
+    audio.apply(s, log);
+    assert((log.take() == Said{"connect 11", "bt_headset_nrec=on;bt_wbs=on", "A2dpSuspended=true",
+                               "BT_SCO=on", "prefer 11", "volume 15"}));
+    // Another one takes over, narrowband.
+    s.sco = {"22:22:33:44:55:66", false};
+    audio.apply(s, log);
+    assert((log.take() == Said{"prefer ", "BT_SCO=off", "A2dpSuspended=false", "disconnect 11",
+                               "connect 22", "bt_headset_nrec=on;bt_wbs=off",
+                               "A2dpSuspended=true", "BT_SCO=on", "prefer 22", "volume 15"}));
+    // Both end: the mode first.
+    s.call = false;
+    s.sco = {};
+    audio.apply(s, log);
+    assert((log.take() == Said{"normal", "prefer ", "BT_SCO=off", "A2dpSuspended=false",
+                               "disconnect 22"}));
+
+    // Both at once: the headset is there when the call starts.
+    s.call = true;
+    s.sco = {"11:22:33:44:55:66", false};
+    audio.apply(s, log);
+    Said said = log.take();
+    assert(said.front() == "connect 11" && said.back() == "call");
+
+    // A new audioserver is told it all again.
+    audio.reset();
+    audio.apply(s, log);
+    said = log.take();
+    assert(said.front() == "prefer " && said.back() == "call" && said.size() == 8);
+    puts("ok");
+}
