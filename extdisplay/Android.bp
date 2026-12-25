@@ -5,6 +5,7 @@ cc_library_static {
     system_ext_specific: true,
     compile_multilib: "64",
     srcs: ["extdisplay.cpp"],
+    defaults: ["latest_android_media_audio_common_types_cpp_shared"],
     cflags: [
         "-Wall",
         "-Wextra",
@@ -12,6 +13,9 @@ cc_library_static {
         "-Wno-unused-parameter",
     ],
     shared_libs: [
+        "audioclient-types-aidl-cpp",
+        "libaudiobase",
+        "libaudioclient",
         "libbinder",
         "libgui",
         "liblog",

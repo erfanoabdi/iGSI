@@ -89,6 +89,11 @@ $(call inherit-product, device/igsi/slim/slim.mk)
 # draws.
 PRODUCT_SYSTEM_EXT_PROPERTIES += debug.sf.nobootanimation=1
 
+# Android 17's SurfaceFlinger composes a second screen that is slower than the panel with the GPU.
+# The test phone's composer then asks for the planes back, frames are lost, and a 30 Hz monitor
+# stays black. Off: the composer shows it as it does the panel (extdisplay/).
+PRODUCT_SYSTEM_EXT_PROPERTIES += debug.sf.force_slower_follower_gpu_composition_platform=false
+
 # A Mali vendor service logs every query about compression, over a thousand lines a second
 # while iOS draws, pushing everything else out of logcat. Nothing on other GPUs uses the tag.
 PRODUCT_SYSTEM_EXT_PROPERTIES += log.tag.mali_platform_hal=W
