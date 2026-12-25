@@ -36,20 +36,20 @@ int main() {
     assert(!parseSco("AA:BB:CC:DD:EE:FF nb").wideband);
     assert(parseVolume("") == 75 && parseVolume("x") == 75 && parseVolume("0") == 0);
     assert(parseVolume("500") == 100);
-    assert(voiceIndex(0) == 1 && voiceIndex(100) == 15 && voiceIndex(50) == 8);
+    assert(voiceIndex(0) == 8 && voiceIndex(100) == 15 && voiceIndex(75) == 13);
 
     CallAudio audio;
     Log log;
     State s;
     // The first time, what may be left of an earlier run is taken back.
     audio.apply(s, log);
-    assert((log.take() == Said{"normal", "prefer "}));
+    assert((log.take() == Said{"normal", "prefer ", "BT_SCO=off", "A2dpSuspended=false"}));
     audio.apply(s, log);
     assert(log.take().empty());
 
     s.call = true;
     audio.apply(s, log);
-    assert((log.take() == Said{"volume 11", "call"}));
+    assert((log.take() == Said{"volume 13", "call"}));
     s.volume = 100;
     audio.apply(s, log);
     assert((log.take() == Said{"volume 15"}));
@@ -83,6 +83,6 @@ int main() {
     audio.reset();
     audio.apply(s, log);
     said = log.take();
-    assert(said.front() == "prefer " && said.back() == "call" && said.size() == 8);
+    assert(said.front() == "prefer " && said.back() == "call" && said.size() == 10);
     puts("ok");
 }

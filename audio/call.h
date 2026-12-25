@@ -45,9 +45,13 @@ inline int parseVolume(const std::string& s) {
     return std::min(100, atoi(s.c_str()));
 }
 
-// The step of a call's volume: never silent, as on any phone.
+// The step of a call's volume, from the upper half of the scale. iOS keeps a volume of its own
+// for calls, which its audio driver does not report: what arrives is the media volume, and with
+// that turned down a call must still be heard.
 inline int voiceIndex(int percent) {
-    return std::clamp(static_cast<int>(lround(percent * kVolumeSteps / 100.0)), 1, kVolumeSteps);
+    constexpr int kLowest = (kVolumeSteps + 1) / 2;
+    return std::clamp(kLowest + static_cast<int>(lround(percent * (kVolumeSteps - kLowest) / 100.0)),
+                      kLowest, kVolumeSteps);
 }
 
 class Policy {
@@ -69,11 +73,12 @@ class CallAudio {
         if (callEnds) policy.phoneState(false);
 
         if (!mSco || *mSco != want.sco) {
-            if (!mSco || !mSco->address.empty()) policy.preferSco("");
-            if (mSco && !mSco->address.empty()) {
+            // Also when nothing is known: the HAL may still have an earlier link's.
+            if (!mSco || !mSco->address.empty()) {
+                policy.preferSco("");
                 policy.halParameters("BT_SCO=off");
                 policy.halParameters("A2dpSuspended=false");
-                policy.scoDevices(mSco->address, false);
+                if (mSco) policy.scoDevices(mSco->address, false);
             }
             if (!want.sco.address.empty()) {
                 policy.scoDevices(want.sco.address, true);

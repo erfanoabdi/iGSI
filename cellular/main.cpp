@@ -124,7 +124,7 @@ struct Data {
         if (slot >= 0 && slot < radio.slots()) end(radio);
     }
 
-    void step(Radio& radio, const SimState* sims) {
+    void step(Radio& radio, const SimState* sims, bool inCall) {
         const bool other = otherNetworkUp();
         if (other) otherSeen = now();
         const bool roamingToo = GetBoolProperty("persist.igsi.cellular.roaming", false);
@@ -140,7 +140,9 @@ struct Data {
                 netKeep(call);
             return;
         }
-        if (!wanted || !sims[want].dataRegistered || now() - otherSeen < kWithoutOther || now() < retryAt)
+        // Not begun in a call: setting it up may take long, with nothing looking at the call.
+        if (!wanted || inCall || !sims[want].dataRegistered || now() - otherSeen < kWithoutOther ||
+            now() < retryAt)
             return;
         Apn apn;
         if (!apnFor(radio, want, &apn)) {
@@ -243,8 +245,8 @@ int main(int argc, char** argv) {
             for (int i = 0; i < radio->slots(); i++) {
                 for (const auto& c : sims[i].calls) inCall |= callHasSound(c.state);
             }
-            setInCall(inCall);  // before mobile data, which may take long
-            data.step(*radio, sims);
+            setInCall(inCall);
+            data.step(*radio, sims, inCall);
             igsi::modem::Phone phone;
             for (int i = 0; i < radio->slots(); i++) {
                 const SimState& s = sims[i];

@@ -26,6 +26,7 @@ cc_binary {
         "audiopolicy-aidl-cpp",
         "audiopolicy-types-aidl-cpp",
         "libaudio_aidl_conversion_common_cpp",
+        "libaudiobase",
         "libaudioclient",
         "libaudiofoundation",
         "libbase",

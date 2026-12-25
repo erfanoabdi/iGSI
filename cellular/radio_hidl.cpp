@@ -36,6 +36,7 @@ struct Operator {
 struct Slot {
     Replies replies;
     sp<IRadio> radio;
+    LastCalls lastCalls;
 };
 
 struct Response : stubs::HidlResponse {
@@ -427,12 +428,16 @@ class HidlRadio : public Radio {
     void calls(Slot& s, std::vector<igsi::modem::Call>* out) {
         std::vector<Call> calls;
         const int32_t n = s.replies.next();
-        if (!get(s, n, s.radio->getCurrentCalls(n), &calls)) return;
+        if (!get(s, n, s.radio->getCurrentCalls(n), &calls)) {
+            *out = s.lastCalls.missed();
+            return;
+        }
         for (const Call& c : calls) {
             if (!c.isVoice) continue;
             out->push_back({static_cast<uint8_t>(c.index), static_cast<uint8_t>(c.state), c.isMT,
                             c.number});
         }
+        s.lastCalls.listed(*out);
     }
 
     std::vector<std::unique_ptr<Slot>> slots_;

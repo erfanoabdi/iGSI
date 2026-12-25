@@ -48,6 +48,27 @@ inline std::vector<uint8_t> unhex(const std::string& s) {
     return out;
 }
 
+// The calls last listed, for a list that does not come: one lost reply does not end a call.
+// Given up after a few, so that a call is not held for ever.
+class LastCalls {
+  public:
+    void listed(const std::vector<igsi::modem::Call>& calls) {
+        std::lock_guard lock(mutex_);
+        calls_ = calls;
+        missed_ = 0;
+    }
+    std::vector<igsi::modem::Call> missed() {
+        std::lock_guard lock(mutex_);
+        if (++missed_ > 3) calls_.clear();
+        return calls_;
+    }
+
+  private:
+    std::mutex mutex_;
+    std::vector<igsi::modem::Call> calls_;
+    int missed_ = 0;
+};
+
 // What the HAL says unasked. Called on its threads.
 struct Events {
     std::function<void()> changed;  // calls or the network
