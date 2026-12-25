@@ -155,3 +155,12 @@ socket (`cellular/modem/`). `kernel/modem.h` has the protocol.
 
 Stage 1: Settings shows the modem's firmware and IMEIs (checked 2026-12-25 on the test phone).
 Calls, SMS and data are not implemented. `ikernel` and `fwprep` belong together here.
+
+## wifi-join.patch: joining a network from iOS's Settings
+
+An association request for another network than the one in use goes to the host over
+`--wifi-socket`, with its passphrase or derived key; `igsi-wifilink` has `igsi-wifi` join it
+(`JOIN`), which replaces what was saved only when the new one works and else goes back to the
+saved networks. The request's layout was read from 24B156's `Apple80211AssociateAsync`
+(IO80211.framework). Open, WPA2 and WPA3 personal; not enterprise or WEP. Passwords are not
+logged. Untested on a device, as are the result codes iOS is given for a failure.

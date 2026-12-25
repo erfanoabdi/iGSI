@@ -9,8 +9,13 @@
 //                                    <ssid or -> <ipv4 or ->
 //   CONNECT <ssid> <security> <passphrase or ->
 //   FORGET <ssid>
-//   LINK                    -> LINK <bssid> <MHz> <dBm> <Mbit/s>, or LINK - when not associated;
-//                              a value the supplicant does not give is -
+//   JOIN <ssid> <security> <passphrase, 64 hex digits of key, or ->
+//                           -> CONNECT that costs nothing where it fails: what was saved for the
+//                              name is replaced only once the new one is joined, else the radio
+//                              goes back to the saved networks
+//   JOINED                  -> JOINED <none|pending|ok|wrong-password|failed>, the last JOIN
+//   LINK                    -> LINK <bssid> <MHz> <dBm> <Mbit/s> <open|psk|sae|eap|owe>, or
+//                              LINK - when not associated; a value the supplicant does not give is -
 //   APS                     -> AP <bssid> <MHz> <dBm> <ssid> ... END, one per scanned BSSID
 #pragma once
 

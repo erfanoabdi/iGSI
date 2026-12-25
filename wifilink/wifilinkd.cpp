@@ -4,7 +4,8 @@
 // is a framework. It asks igsi-wifi for the state and the nearby networks and speaks ikernel's
 // Wi-Fi link (--wifi-socket; records as in iDroid's kernel/wifi.h).
 //
-// The link only mirrors: iOS can ask for a scan, but has no way to ask for a join.
+// iOS's requests are a scan and a join; the join, with its password, needs an ikernel with
+// patches/idroid/wifi-join.patch. Passwords are never logged.
 //
 // Runs as root, which igsi-wifi demands of its callers, and connects to ikernel as ikernel's
 // user, which the link demands: both look at the effective user at the time of connect().
@@ -46,7 +47,7 @@ constexpr uid_t kIdroidUid = 2900;
 constexpr uint32_t kReportMagic = 0x46574449;   // 'IDWF'
 constexpr uint32_t kScanMagic = 0x53574449;     // 'IDWS'
 constexpr uint32_t kCommandMagic = 0x43574449;  // 'IDWC'
-constexpr uint32_t kCmdScan = 1;
+constexpr uint32_t kCmdScan = 1, kCmdJoin = 4;
 constexpr size_t kMaxScanResults = 64;
 // Where igsi-wifi does not tell a frequency, channel 6. It has to be 2.4 GHz: with all of the
 // networks on a 5 GHz channel, iOS listed no other network.
@@ -63,7 +64,7 @@ struct Report {
     uint32_t ssidLength;
     uint8_t ssid[32];
     uint8_t bssid[6];
-    uint8_t security, reserved;
+    uint8_t security, joinFailed;
     uint32_t carplayPeer, carplaySession;
 };
 static_assert(sizeof(Report) == 4 + 84);
@@ -84,6 +85,18 @@ struct Command {
     uint32_t magic, seq, op, arg;
 };
 static_assert(sizeof(Command) == 16);
+
+// Follows a kCmdJoin command (kernel/wifi.h).
+enum JoinKey : uint32_t { kJoinOpen, kJoinPassphrase, kJoinPmk };
+struct JoinRequest {
+    uint32_t kind, ssidLength, keyLength;
+    uint8_t ssid[32];
+    uint8_t key[64];
+};
+static_assert(sizeof(JoinRequest) == 108);
+
+// Report::joinFailed, apple80211's association results.
+constexpr uint8_t kJoinFailed = 2, kJoinWrongPassword = 15;
 
 struct Network {
     std::string ssid;
@@ -167,12 +180,37 @@ void bssidOf(const std::string& ssid, uint8_t* out) {
     out[0] = (out[0] & 0xfc) | 0x02;  // locally administered, unicast
 }
 
+// Asks igsi-wifi to join what iOS asked for.
+bool join(const JoinRequest& j, const std::vector<Network>& networks) {
+    if (j.ssidLength < 1 || j.ssidLength > sizeof(j.ssid) || j.keyLength > sizeof(j.key))
+        return false;
+    const std::string ssid(reinterpret_cast<const char*>(j.ssid), j.ssidLength);
+    std::string key(reinterpret_cast<const char*>(j.key), j.keyLength);
+    // A derived key is WPA2's; a passphrase does for SAE too, where the network has only that.
+    std::string security = "psk";
+    if (j.kind == kJoinOpen) {
+        security = "open";
+        key.clear();
+    } else if (j.kind == kJoinPmk) {
+        key = igsi::toHex(key);  // as 64 hex digits
+    }
+    for (const auto& n : networks) {
+        if (n.ssid != ssid) continue;
+        if (j.kind == kJoinPassphrase && n.security == kSecWpa3Sae) security = "sae";
+    }
+    return ask("JOIN\t" + igsi::toHex(ssid) + "\t" + security + "\t" +
+               (key.empty() ? "-" : igsi::toHex(key))) == "OK\n";
+}
+
 Report report(const std::vector<Network>& networks) {
     Report r{};
     r.magic = kReportMagic;
     auto f = Split(android::base::Trim(ask("STATUS")), "\t");
     if (f.size() < 4 || f[0] != "STATE") return r;
     r.powered = f[1] != "off";
+    const std::string joined = android::base::Trim(ask("JOINED"));
+    if (joined == "JOINED\twrong-password") r.joinFailed = kJoinWrongPassword;
+    if (joined == "JOINED\tfailed") r.joinFailed = kJoinFailed;
     if (f[1] != "online" || f[2] == "-") return r;
     const std::string ssid = igsi::fromHex(f[2]);
     r.associated = 1;
@@ -193,6 +231,8 @@ Report report(const std::vector<Network>& networks) {
         if (l[2] != "-") r.frequency = atoi(l[2].c_str());
         if (l[3] != "-") r.rssi = atoi(l[3].c_str());
         if (l[4] != "-") r.linkSpeed = atoi(l[4].c_str());
+        // The list may not have the network in use: no security would show it as open.
+        if (l.size() >= 6) r.security = securityOf(l[5]);
     }
     // What igsi-wifi published for ikernel: address, mask, gateway, flags (2: Wi-Fi's, not
     // igsi-cellular's).
@@ -288,6 +328,23 @@ void session(int fd) {
         if (have < sizeof(command)) continue;
         have = 0;
         if (command.magic != kCommandMagic) return;
+        if (command.op == kCmdJoin) {
+            JoinRequest j{};
+            if (command.arg != sizeof(j) || !android::base::ReadFully(fd, &j, sizeof(j))) return;
+            // The answer to an earlier one must not count for this.
+            Report r = report(networks);
+            r.joinFailed = 0;
+            if (!sendAll(fd, &r, sizeof(r))) return;
+            const bool asked = join(j, networks);
+            memset(&j, 0, sizeof(j));  // the password's copy
+            asm volatile("" : : "r"(&j) : "memory");
+            ALOGI("iOS asked to join a network: %s", asked ? "joining" : "refused");
+            r = report(networks);
+            if (!asked) r.joinFailed = kJoinFailed;
+            if (!sendAll(fd, &r, sizeof(r))) return;
+            last = r;
+            nextStatus = nowMs() + 1000;
+        }
         if (command.op == kCmdScan) {
             ask("SCAN");
             scanned = nowMs();
