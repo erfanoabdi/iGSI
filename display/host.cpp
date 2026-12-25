@@ -98,11 +98,13 @@ std::atomic<uint64_t> gPictureSize{0};  // width << 32 | height of iOS's picture
 std::atomic<bool> gShown{false};
 
 void onPicture(uint32_t width, uint32_t height) {
-    gPictureSize = uint64_t(width) << 32 | height;
-    ARect r;
-    igsi_fit(width, height, gWidth, gHeight, &r);
-    igsi::extdisplay::picture(Rect(r.left, r.top, r.right, r.bottom),
-                              igsi_rotated(width, height, gWidth, gHeight));
+    const uint64_t size = uint64_t(width) << 32 | height;
+    if (gPictureSize.exchange(size) != size) {
+        ARect r;
+        igsi_fit(width, height, gWidth, gHeight, &r);
+        igsi::extdisplay::picture(Rect(r.left, r.top, r.right, r.bottom),
+                                  igsi_rotated(width, height, gWidth, gHeight));
+    }
     if (gShown.exchange(true)) return;
     Transaction().show(gRoot).apply();
     // Something else draws now: ends the running boot animation, for this boot only.
@@ -131,8 +133,8 @@ void setPanelPower(bool on) {
     if (on == powered) return;
     powered = on;
     igsi_link_set_powered(on);
-    igsi::extdisplay::screen(on);
     SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
+    igsi::extdisplay::screen(on);  // last: the phone's own does not wait for it
     ALOGI("panel %s", on ? "on" : "off");
 }
 
