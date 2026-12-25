@@ -33,6 +33,13 @@ a time (Safari's media source) gets no overlap from it. Host-tested with a fake 
 An `ikernel` with it needs the `igsi-codecs` of the same tree (an older one turns the session
 away); an older `ikernel` with the new `igsi-codecs` decodes as before.
 
+## thread-suspend-wait.patch: a slow thread is still suspended
+
+`thread_suspend` waits up to ten seconds for its target, not one, and logs a wait past one second.
+After a second it answered `KERN_FAILURE`, and MobileSafari aborted (JavaScriptCore's allocator
+asserts on any failure to suspend a thread). Why that thread took over a second is unknown. Never
+run.
+
 ## gpu-direct-display.patch: gpuhost to igsi-display without the relay
 
 Removes the relay process between them: one socket hop fewer for each frame and each release

@@ -16,3 +16,4 @@ zero-copy.patch
 bluetooth-sco.patch
 camera-surfaces.patch
 video-pipeline.patch
+thread-suspend-wait.patch
