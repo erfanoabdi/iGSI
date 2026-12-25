@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// igsi-sleep: CPU suspend while iOS's screen is off, in system_server's place. init holds the
+// igsi-sleep: CPU suspend while iOS's screen is off or it shows its Always-On display, in
+// system_server's place. init holds the
 // wake lock "igsi" from boot; this takes it over, starts the suspend service's autosuspend
 // (ISuspendControlServiceInternal, which only system_server would call) and lets the lock go
 // when nothing needs the CPU. Wake locks of the HALs and drivers hold the phone awake as on
 // Android, and if this dies autosuspend ends with it.
 //
 // The phone stays awake in Recovery (its downloads too); while iOS starts; while its screen is
-// on, and for a moment after; while a computer with adb is connected; while adb
+// on, and for a moment after (under the Always-On display only while that draws, and around
+// each new minute, aod.h); while a computer with adb is connected; while adb
 // over Wi-Fi is on; while sound plays or the microphone records; while the network is busy
 // (downloads, over Wi-Fi or mobile data); while an external screen is connected or the GNSS
 // receiver runs; and around iOS's alarms and timers (schedule.h, clockstore.h), for which the
@@ -45,8 +47,10 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <string>
 
+#include "aod.h"
 #include "clockstore.h"
 #include "counter.h"
 #include "schedule.h"
@@ -202,7 +206,9 @@ bool networkBusy() {
     static uint64_t bytes;
     static int64_t at, busyUntil;
     static bool known;
-    const int64_t now = nowMs(), span = now - at;
+    // In time spent awake: across a suspend, a sample would be stale, and each wake for a
+    // minute of the Always-On display would wait for two new ones.
+    const int64_t now = clockNs(CLOCK_MONOTONIC) / 1000000, span = now - at;
     const uint64_t limit = GetIntProperty("persist.igsi.sleep.net", 64);
     if (span >= kNetSample) {
         const uint64_t total = networkBytes();
@@ -268,11 +274,26 @@ bool watch(int epoll, int fd) {
     return false;
 }
 
-// The devices with a power key; how many.
-int watchPowerKeys(int epoll) {
-    int found = 0;
+// Only the two keys come through: a touchscreen with KEY_WAKEUP would else wake this at each
+// report of a finger.
+void onlyKeys(int fd) {
+    uint8_t none[(KEY_MAX + 8) / 8] = {}, keys[(KEY_MAX + 8) / 8] = {};
+    keys[KEY_POWER / 8] |= 1 << (KEY_POWER % 8);
+    keys[KEY_WAKEUP / 8] |= 1 << (KEY_WAKEUP % 8);
+    for (const int type : {EV_KEY, EV_REL, EV_ABS, EV_MSC, EV_SW}) {
+        input_mask mask{};
+        mask.type = type;
+        mask.codes_size = sizeof none;
+        mask.codes_ptr = reinterpret_cast<uintptr_t>(type == EV_KEY ? keys : none);
+        if (ioctl(fd, EVIOCSMASK, &mask) != 0) ALOGW("EVIOCSMASK: %s", strerror(errno));
+    }
+}
+
+// The devices with a power key, and those a sleeping touchscreen wakes with (KEY_WAKEUP); how
+// many have a power key, their descriptors in `power`.
+int watchPowerKeys(int epoll, std::set<int>* power) {
     DIR* dir = opendir("/dev/input");
-    if (!dir) return found;
+    if (!dir) return 0;
     while (dirent* e = readdir(dir)) {
         if (strncmp(e->d_name, "event", 5) != 0) continue;
         const int fd = open((std::string("/dev/input/") + e->d_name).c_str(),
@@ -280,14 +301,17 @@ int watchPowerKeys(int epoll) {
         if (fd < 0) continue;
         uint8_t keys[(KEY_MAX + 8) / 8] = {};
         ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
-        if ((keys[KEY_POWER / 8] & (1 << (KEY_POWER % 8))) && watch(epoll, fd)) {
-            found++;
+        const bool hasPower = keys[KEY_POWER / 8] & (1 << (KEY_POWER % 8));
+        const bool hasWake = keys[KEY_WAKEUP / 8] & (1 << (KEY_WAKEUP % 8));
+        if (hasPower || hasWake) onlyKeys(fd);
+        if ((hasPower || hasWake) && watch(epoll, fd)) {
+            if (hasPower) power->insert(fd);
         } else {
             close(fd);
         }
     }
     closedir(dir);
-    return found;
+    return power->size();
 }
 
 // Autosuspend, started if it is not: it ends with the service. The service asks after the
@@ -310,11 +334,11 @@ bool startAutosuspend() {
     return control != nullptr;
 }
 
-void setInteractive(bool on) {
+void setMode(Mode mode, bool on) {
     static const std::string name = std::string(IPower::descriptor) + "/default";
     if (!AServiceManager_isDeclared(name.c_str())) return;
     auto power = IPower::fromBinder(ndk::SpAIBinder(AServiceManager_checkService(name.c_str())));
-    if (power) power->setMode(Mode::INTERACTIVE, on);
+    if (power) power->setMode(mode, on);
 }
 
 }  // namespace
@@ -339,9 +363,15 @@ int main() {
         ALOGE("no wake lock or timers, staying awake: %s", strerror(errno));
         for (;;) pause();  // autosuspend was never started
     }
-    int powerKeys = watchPowerKeys(epoll);
+    const int minute = timerfd_create(CLOCK_REALTIME_ALARM, TFD_NONBLOCK | TFD_CLOEXEC);
+    const bool minutes = minute >= 0 && watch(epoll, minute);
+    std::set<int> power;
+    int powerKeys = watchPowerKeys(epoll, &power);
 
-    bool held = true, screen = true;
+    bool held = true, interactive = true, alwaysOn = false;
+    time_t armedMinute = 0;
+    igsi::aod::Minute newMinute;
+    int timeout = 1000;
     int64_t holdUntil = 0, screenOffAt = 0, slept = sleptMs();
     time_t armed = 0, nextChores = 0;
     igsi::counter::Sample before = sample();
@@ -349,12 +379,15 @@ int main() {
     std::string last;
     for (;;) {
         epoll_event events[8];
-        const int n = epoll_wait(epoll, events, 8, 1000);
+        const int n = epoll_wait(epoll, events, 8, timeout);
         const int64_t now = nowMs();
         auto hold = [&](int64_t ms) { holdUntil = std::max(holdUntil, now + ms); };
         for (int i = 0; i < n; i++) {
             const int fd = events[i].data.fd;
-            if (fd == alarm || fd == chores || fd == jump) {
+            if (fd == minute) {
+                uint64_t count;
+                if (read(fd, &count, sizeof count) == sizeof count) armedMinute = 0;
+            } else if (fd == alarm || fd == chores || fd == jump) {
                 uint64_t count;
                 const ssize_t got = read(fd, &count, sizeof count);
                 if (fd == jump) {
@@ -373,19 +406,25 @@ int main() {
                 ssize_t got;
                 while ((got = read(fd, keys, sizeof keys)) > 0) {
                     for (size_t k = 0; k < got / sizeof keys[0]; k++) {
-                        if (keys[k].type == EV_KEY && keys[k].code == KEY_POWER) hold(kKeyHold);
+                        if (keys[k].type == EV_KEY &&
+                            (keys[k].code == KEY_POWER || keys[k].code == KEY_WAKEUP)) {
+                            hold(kKeyHold);
+                        }
                     }
                 }
                 if (got < 0 && errno == ENODEV) {  // the device went
                     close(fd);
-                    powerKeys--;
+                    powerKeys -= power.erase(fd);
                 }
             }
         }
         const igsi::counter::Sample after = sample();
+        const time_t wall = time(nullptr);
+        static time_t lastMinute = 0;  // what the timer was armed for, fired or not
         if (sleptMs() - slept > 100) {
             slept = sleptMs();
-            hold(kWakeHold);
+            // A wake for the new minute is as short as iOS's drawing of it.
+            if (!igsi::aod::clockWake(wall, lastMinute)) hold(kWakeHold);
             if (igsi::counter::stopped(before, after, rate)) {
                 ALOGE("the CPU's counter stops while suspended, and iOS's clocks with it: sleep "
                       "is off now (persist.igsi.sleep.broken); restart for the right time");
@@ -399,16 +438,26 @@ int main() {
 
         // igsi-display says what iOS does with its panel; nothing said means on.
         const bool on = GetProperty("igsi.screen", "1") != "0";
-        if (on != screen) {
-            screen = on;
-            screenOffAt = now;
-            setInteractive(on);
+        const int aod = on ? igsi::aod::state(GetProperty("igsi.aod", "").c_str())
+                           : igsi::aod::kNone;
+        if ((aod != igsi::aod::kNone) != alwaysOn) {
+            alwaysOn = !alwaysOn;
+            // A tap is to wake the sleeping phone, as it does the woken one.
+            setMode(Mode::DOUBLE_TAP_TO_WAKE, alwaysOn);
+            if (!alwaysOn) newMinute.reset();
         }
+        // An iPhone under its Always-On display is as asleep as with the screen off.
+        if ((on && !alwaysOn) != interactive) {
+            interactive = !interactive;
+            screenOffAt = now;
+            setMode(Mode::INTERACTIVE, interactive);
+        }
+        const bool updating = alwaysOn && newMinute.holding(wall, now, aod);
+        timeout = updating ? 200 : 1000;
         const bool boot = starting(now), busy = networkBusy();
 
         std::string why;
         time_t event = 0;
-        const time_t wall = time(nullptr);
         if (!wanted()) {
             why = "sleep is off";
         } else if (GetProperty("init.svc.igsi-recovery", "") != "stopped") {
@@ -419,8 +468,14 @@ int main() {
             why = "no power key to wake it";
         } else if (boot) {
             why = "iOS is starting";
-        } else if (screen) {
+        } else if (interactive) {
             why = "screen on";
+        } else if (aod == igsi::aod::kDrawing) {
+            why = "Always-On drawing";
+        } else if (updating) {
+            why = "Always-On minute";
+        } else if (alwaysOn && !minutes) {
+            why = "no timer for the Always-On clock";
         } else if (now - screenOffAt < GetIntProperty("persist.igsi.sleep.delay", 10) * 1000) {
             why = "screen just off";
         } else if (now < holdUntil) {
@@ -461,6 +516,15 @@ int main() {
             if (nextChores <= sinceBoot) {
                 if (arm(chores, sinceBoot + kChores)) nextChores = sinceBoot + kChores;
                 else why = "the timer cannot be set";
+            }
+            if (why.empty() && alwaysOn) {
+                const time_t next = igsi::aod::wakeAt(wall);
+                if (next != armedMinute) {
+                    if (arm(minute, next)) armedMinute = lastMinute = next;
+                    else why = "the minute cannot be set";
+                }
+            } else if (why.empty() && armedMinute && arm(minute, 0)) {
+                armedMinute = lastMinute = 0;
             }
             if (why.empty() && held && !startAutosuspend()) why = "no suspend service";
         }

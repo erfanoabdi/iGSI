@@ -14,7 +14,9 @@
 #include <android/binder_manager.h>
 #include <android/looper.h>
 #include <android/sensor.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <log/log.h>
 #include <string.h>
 #include <sys/eventfd.h>
@@ -28,9 +30,11 @@
 #include <atomic>
 #include <initializer_list>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include "motion.h"
+#include "watch.h"
 
 namespace igsi::sensors {
 namespace {
@@ -39,8 +43,9 @@ using namespace igsi::motion;
 
 // hostlink.h's sensors, and the Compass app's.
 // (8, proximity, is added by patches/idroid/proximity.patch: an unpatched ikernel never asks.)
+// The last is ours: what tells of a move while the CPU sleeps (watch.h).
 enum { kAccel = 1, kGyro, kMag, kMotion, kOrientation, kLight, kCompass, kProximity, kSnapshot,
-       kStreams };
+       kTrigger, kStreams };
 constexpr int kWake = 100, kAccept = 101;  // looper idents beside the streams' own
 constexpr int kFastestUs = 5000;           // faster needs a permission; iOS asks 10000 at most
 constexpr int kSnapshotUs = 20000;
@@ -83,6 +88,7 @@ static_assert(sizeof(Snapshot) == 152);
 std::mutex gLock;
 uint32_t gWanted[kSnapshot];  // by sensor, microseconds; guarded by gLock, as the next
 bool gScreen = true;
+bool gAlwaysOn = false;
 int gWake = -1;
 std::atomic<bool> gServiceDied;
 Send gSend;
@@ -120,6 +126,10 @@ bool gNear;                                           // what proximity said las
 Snapshot gSnapshot;
 bool gSnapshotNorth;
 int64_t gSnapshotUntil;                               // ms; 0: nobody reads it
+bool gWatching;                                       // for a move, for StandBy
+int64_t gWindowUntil;                                 // ms; 0: no accelerometer for it
+watch::Trigger gTrigger = watch::kNone;               // while watching
+float gGravity[3];                                    // what the batched accelerometer saw
 
 int64_t clockNs(clockid_t clock) {
     timespec t;
@@ -141,14 +151,14 @@ const ASensor* magRaw() {
     return sensor({ASENSOR_TYPE_MAGNETIC_FIELD_UNCALIBRATED, ASENSOR_TYPE_MAGNETIC_FIELD});
 }
 
-void enable(int index, const ASensor* s, uint32_t us) {
+void enable(int index, const ASensor* s, uint32_t us, int64_t latencyUs = 0) {
     Stream& stream = gStreams[index];
     if (!s) return;
     for (int i = 0; i < stream.count; i++) {
         if (stream.on[i] == s) return;
     }
     const int rate = std::max<int>({static_cast<int>(us), kFastestUs, ASensor_getMinDelay(s)});
-    const int err = ASensorEventQueue_registerSensor(stream.queue, s, rate, 0);
+    const int err = ASensorEventQueue_registerSensor(stream.queue, s, rate, latencyUs);
     if (err) {
         ALOGW("%s: cannot enable: %d", ASensor_getName(s), err);
         return;
@@ -170,6 +180,43 @@ void send(int64_t boottime, const R& record) {
 
 void sample(int64_t at, uint32_t id, float x, float y, float z) {
     send(at, SampleRecord{magic("IDSN"), id, {x, y, z}});
+}
+
+const ASensor* waking(int type) {
+    const ASensor* s = ASensorManager_getDefaultSensorEx(gManager, type, true);
+    return s && ASensor_isWakeUpSensor(s) ? s : nullptr;
+}
+
+// A kernel wake lock that ends by itself (/sys/power/wake_lock).
+void stayAwake(const char* name, int ms) {
+    char line[64];
+    const int n = snprintf(line, sizeof line, "%s %lld", name, ms * 1000000LL);
+    const int fd = open("/sys/power/wake_lock", O_WRONLY | O_CLOEXEC);
+    if (fd < 0 || write(fd, line, n) != n) ALOGW("wake lock: %s", strerror(errno));
+    if (fd >= 0) close(fd);
+}
+
+// On a charger or USB, as healthd reads it.
+bool externalPower() {
+    DIR* dir = opendir("/sys/class/power_supply");
+    if (!dir) return false;
+    bool found = false;
+    while (dirent* e = readdir(dir)) {
+        if (e->d_name[0] == '.') continue;
+        const std::string supply = std::string("/sys/class/power_supply/") + e->d_name;
+        auto first = [&](const char* name) {
+            char c = 0;
+            const int fd = open((supply + name).c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                if (read(fd, &c, 1) != 1) c = 0;
+                close(fd);
+            }
+            return c;
+        };
+        found |= first("/type") != 'B' && first("/online") == '1';  // not the Battery
+    }
+    closedir(dir);
+    return found;
 }
 
 // Turns a stream's sensors on at `us`, or all off with 0.
@@ -237,6 +284,16 @@ void apply(int index, uint32_t us) {
             enable(index, sensor({ASENSOR_TYPE_LINEAR_ACCELERATION}), us);
             break;
         }
+        case kTrigger:
+            if (gTrigger == watch::kDetector) {
+                for (int type : {watch::kTiltDetector, watch::kDeviceOrientation}) {
+                    enable(index, waking(type), us);
+                }
+            } else {
+                gGravity[0] = gGravity[1] = gGravity[2] = 0;
+                enable(index, waking(ASENSOR_TYPE_ACCELEROMETER), us, watch::kBatchLatencyUs);
+            }
+            break;
         case kSnapshot: {
             for (int type : {ASENSOR_TYPE_ACCELEROMETER, ASENSOR_TYPE_GYROSCOPE,
                              ASENSOR_TYPE_MAGNETIC_FIELD, ASENSOR_TYPE_GRAVITY,
@@ -251,21 +308,65 @@ void apply(int index, uint32_t us) {
     }
 }
 
-// What iOS wants now, unless the screen is off.
+// iOS gets the accelerometer for a while, to see whether the phone now stands on its side.
+void openWindow() {
+    gWindowUntil = clockNs(CLOCK_MONOTONIC) / 1000000 + watch::kWindowMs;
+    stayAwake("igsi-standby", watch::kWindowMs + 1000);
+}
+
+// What iOS wants now, as far as the panel's state allows it.
 void applyAll() {
     uint32_t wanted[kSnapshot];
-    bool screen;
+    bool screen, alwaysOn;
     {
         std::lock_guard<std::mutex> hold(gLock);
         memcpy(wanted, gWanted, sizeof wanted);
         screen = gScreen;
+        alwaysOn = gAlwaysOn;
     }
+    // iOS wants the accelerometer with its screen off or Always-On only where StandBy may
+    // come: on power (igsi-ambient). The CPU sleeps then, so a wake-up sensor watches.
+    const bool watching = (!screen || alwaysOn) && wanted[kAccel] && externalPower();
+    if (watching && !gWatching) {
+        gTrigger = watch::trigger(waking(watch::kTiltDetector), waking(watch::kDeviceOrientation),
+                                  waking(ASENSOR_TYPE_ACCELEROMETER));
+        ALOGI("watching for StandBy: %s", gTrigger == watch::kDetector  ? "a wake-up detector"
+                                          : gTrigger == watch::kBatched ? "a wake-up accelerometer"
+                                                                        : "staying awake");
+        openWindow();  // it may be standing already
+    } else if (!watching) {
+        gWindowUntil = 0;
+    }
+    gWatching = watching;
+    // With nothing to wake the CPU, the window stays open.
+    if (watching && gTrigger == watch::kNone) openWindow();
+    apply(kTrigger, watching && gTrigger != watch::kNone ? watch::kBatchSampleUs : 0);
     // Proximity stays on with the panel off: iOS turns it off itself because something is near.
     for (int i = kAccel; i < kSnapshot; i++) {
-        apply(i, screen || i == kProximity ? wanted[i] : 0);
+        const bool on = i == kProximity || (screen && (!alwaysOn || i == kLight)) ||
+                        (i == kAccel && gWindowUntil);
+        apply(i, on ? wanted[i] : 0);
     }
-    if (!screen) gSnapshotUntil = 0;
+    if (!screen || alwaysOn) gSnapshotUntil = 0;
     apply(kSnapshot, gSnapshotUntil ? kSnapshotUs : 0);
+}
+
+// An event of the trigger's: the lock first, as reading it lets go of the sensor service's.
+void drainTrigger() {
+    stayAwake("igsi-trigger", 1000);
+    bool moved = false;
+    ASensorEvent e;
+    while (ASensorEventQueue_getEvents(gStreams[kTrigger].queue, &e, 1) > 0) {
+        if (e.type == ASENSOR_TYPE_ACCELEROMETER) {
+            moved |= watch::turned(gGravity, e.data);
+        } else if (e.type == watch::kTiltDetector || e.type == watch::kDeviceOrientation) {
+            moved = true;
+        }
+    }
+    if (moved && gWatching) {
+        openWindow();
+        applyAll();
+    }
 }
 
 void deviceMotion(const ASensorEvent& e) {
@@ -463,6 +564,7 @@ void reconnect() {
         if (stream.queue) ASensorManager_destroyEventQueue(gManager, stream.queue);
         stream = {};
     }
+    gWatching = false;  // the trigger is chosen and registered anew
     watchService();
 }
 
@@ -478,14 +580,22 @@ void run() {
     applyAll();
     for (;;) {
         int timeout = -1;
-        if (gSnapshotUntil) {
-            const int64_t left = gSnapshotUntil - clockNs(CLOCK_MONOTONIC) / 1000000;
+        bool expired = false;
+        for (int64_t* until : {&gSnapshotUntil, &gWindowUntil}) {
+            if (!*until) continue;
+            int64_t left = *until - clockNs(CLOCK_MONOTONIC) / 1000000;
+            // A window that is never to close is renewed, lock and all, half way.
+            if (until == &gWindowUntil && gTrigger == watch::kNone) left -= watch::kWindowMs / 2;
             if (left <= 0) {
-                gSnapshotUntil = 0;
-                applyAll();
-                continue;
+                *until = 0;
+                expired = true;
+            } else if (timeout < 0 || left < timeout) {
+                timeout = static_cast<int>(left);
             }
-            timeout = static_cast<int>(left);
+        }
+        if (expired) {
+            applyAll();
+            continue;
         }
         const int ident = ALooper_pollOnce(timeout, nullptr, nullptr, nullptr);
         if (ident == kWake) {
@@ -495,6 +605,8 @@ void run() {
             applyAll();
         } else if (ident == kAccept) {
             serveSnapshot(server);
+        } else if (ident == kTrigger && gStreams[ident].queue) {
+            drainTrigger();
         } else if (ident > 0 && ident < kStreams && gStreams[ident].queue) {
             ASensorEvent e;
             while (ASensorEventQueue_getEvents(gStreams[ident].queue, &e, 1) > 0) {
@@ -533,11 +645,21 @@ void screen(bool on) {
     wake();
 }
 
+void alwaysOn(bool on) {
+    {
+        std::lock_guard<std::mutex> hold(gLock);
+        if (gAlwaysOn == on) return;
+        gAlwaysOn = on;
+    }
+    wake();
+}
+
 void closed() {
     {
         std::lock_guard<std::mutex> hold(gLock);
         memset(gWanted, 0, sizeof gWanted);
         gScreen = true;
+        gAlwaysOn = false;
     }
     wake();
 }

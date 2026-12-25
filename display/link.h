@@ -19,6 +19,10 @@ void igsi_fit(uint32_t width, uint32_t height, int screen_width, int screen_heig
 int igsi_link_start(ASurfaceControl* parent, int screen_width, int screen_height, int64_t period_ns,
                       void (*on_frame)(uint32_t width, uint32_t height));
 
+// `call` is made on the link's thread before each frame reaches the screen, with no lock held.
+// Set before igsi_link_start.
+void igsi_link_set_on_activity(void (*call)(void));
+
 // Whether the panel is on: the GPU host is told.
 void igsi_link_set_powered(int on);
 

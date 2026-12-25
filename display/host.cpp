@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -54,6 +55,7 @@
 #include <utils/String16.h>
 #include <utils/String8.h>
 
+#include "aod.h"
 #include "backlight.h"
 #include "cursor.h"
 #include "extdisplay.h"
@@ -121,8 +123,78 @@ void onPicture(uint32_t width, uint32_t height) {
 }
 
 std::mutex gPowerLock;
-bool gPowered = true, gLowPower = false;  // guarded by gPowerLock, as the next
+bool gPowered = true, gLowPower = false;  // guarded by gPowerLock, as the next four
+int gMode = igsi::kPanelOn;               // what SurfaceFlinger was last told
+igsi::PanelState gState = igsi::kStateOn;
+igsi::PanelSupport gSupport;              // set once, before any thread
+int64_t gActivityMs = 0;                  // when what the panel shows last changed
+unsigned gRests = 0;                      // times it was left to keep the picture
+std::condition_variable gPanelChanged;
 float gBacklight = -1;  // the lights HAL's level; negative: the composer has the brightness
+
+int64_t monotonicMs() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+// As Android's draw wake lock: held from when a sleeping panel is to draw again until it rests,
+// so that the CPU does not go before igsi-sleep has seen it. It ends by itself.
+void drawLock(bool hold) {
+    const char* line = hold ? "igsi-aod 3000000000" : "igsi-aod";
+    const int fd = open(hold ? "/sys/power/wake_lock" : "/sys/power/wake_unlock",
+                        O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    // Letting go of a lock that has ended already is refused: nothing to tell.
+    if (write(fd, line, strlen(line)) < 0 && hold) ALOGW("wake lock: %s", strerror(errno));
+    close(fd);
+}
+
+// Puts the panel into the state that is due (aod.h) and tells igsi-sleep, which may let the CPU
+// suspend under an Always-On display once the panel keeps the picture. gPowerLock held.
+void applyPanel() {
+    const igsi::PanelState state = igsi::panelState(gSupport, gPowered, gLowPower,
+                                                    monotonicMs() - gActivityMs);
+    if (state == gState) return;
+    const int mode = igsi::panelMode(gSupport, state);
+    // Said before the panel draws again, and after it has stopped.
+    const bool drawing = state == igsi::kStateDrawing && gSupport.suspend;
+    const bool rest = state == igsi::kStateResting;
+    if (drawing) drawLock(true);
+    if (!rest) __system_property_set("igsi.aod", drawing ? "1" : "0");
+    if (mode != gMode) SurfaceComposerClient::setDisplayPowerMode(gDisplay, mode);
+    gMode = mode;
+    gState = state;
+    if (rest) {
+        char value[16];
+        snprintf(value, sizeof value, "r%u", ++gRests);
+        __system_property_set("igsi.aod", value);
+        drawLock(false);
+    }
+}
+
+// Something new is on its way to the panel.
+void panelActivity() {
+    std::lock_guard<std::mutex> hold(gPowerLock);
+    if (!gLowPower || !gSupport.suspend) return;
+    gActivityMs = monotonicMs();
+    applyPanel();
+    gPanelChanged.notify_one();
+}
+
+// Leaves the panel to itself once an Always-On picture has stood still. Only where it can.
+void restPanel() {
+    std::unique_lock<std::mutex> hold(gPowerLock);
+    for (;;) {
+        if (gState != igsi::kStateDrawing) {
+            gPanelChanged.wait(hold);
+            continue;
+        }
+        const int64_t left = gActivityMs + igsi::kPanelQuietMs - monotonicMs();
+        if (left > 0) gPanelChanged.wait_for(hold, std::chrono::milliseconds(left));
+        else applyPanel();
+    }
+}
 
 // iOS's brightness slider (0..1) on the backlight, linear and never below the floor the app
 // keeps (WindowBrightness.java). Panel link thread only.
@@ -131,6 +203,7 @@ void setBrightness(float slider) {
     const float wanted = std::clamp(slider, 0.04f, 1.f);
     if (wanted == level) return;
     level = wanted;
+    panelActivity();
     static bool composer = false;  // it may only know once the panel has been on
     if (!composer) composer = SurfaceComposerClient::getDisplayBrightnessSupport(gDisplay);
     if (!composer) {
@@ -148,21 +221,17 @@ void setBrightness(float slider) {
     if (status != NO_ERROR) ALOGW("brightness %.2f: error %d", level, status);
 }
 
-// android::hardware::graphics::composer's PowerMode: OFF, DOZE, ON. SurfaceFlinger makes DOZE
-// ON where the panel has none.
-int powerMode() {
-    return !gPowered ? 0 : gLowPower ? 1 : 2;
-}
-
 void setPanelPower(bool on) {
     std::lock_guard<std::mutex> hold(gPowerLock);
     if (on == gPowered) return;
     gPowered = on;
+    gActivityMs = monotonicMs();
     igsi_link_set_powered(on);
     __system_property_set("igsi.screen", on ? "1" : "0");  // igsi-location
     if (!on && gBacklight >= 0) igsi::setBacklight(gBacklight, false);
-    SurfaceComposerClient::setDisplayPowerMode(gDisplay, powerMode());
+    applyPanel();
     if (on && gBacklight >= 0) igsi::setBacklight(gBacklight, true);
+    gPanelChanged.notify_one();
     igsi::extdisplay::screen(on);  // last: the phone's own does not wait for it
     ALOGI("panel %s", on ? "on" : "off");
 }
@@ -172,9 +241,12 @@ void setLowPower(bool low) {
     std::lock_guard<std::mutex> hold(gPowerLock);
     if (low == gLowPower) return;
     gLowPower = low;
-    if (!gPowered) return;
-    SurfaceComposerClient::setDisplayPowerMode(gDisplay, powerMode());
-    ALOGI("panel %s", low ? "in low power" : "on");
+    gActivityMs = monotonicMs();
+    applyPanel();
+    gPanelChanged.notify_one();
+    // Without suspend the sensors run on as they did.
+    igsi::sensors::alwaysOn(low && gSupport.suspend);
+    ALOGI("Always-On display %s", low ? "on" : "off");
 }
 
 // iOS's interface orientation, as igsi-ambient writes it; 0 where it has not.
@@ -262,6 +334,7 @@ bool openScreen(int32_t z) {
     const float rate = mode.peakRefreshRate;
     const int64_t period = rate > 0 ? static_cast<int64_t>(1e9 / rate) : 0;
     ALOGI("screen %dx%d at %.1f Hz", gWidth, gHeight, rate);
+    igsi_link_set_on_activity(panelActivity);
     return igsi_link_start(parent, gWidth, gHeight, period, onPicture) == 0;
 }
 
@@ -307,6 +380,7 @@ void showPicture(const uint8_t* pixels, uint32_t width, uint32_t height) {
                                          WINDOW_FORMAT_RGBA_8888);
         layerWidth = width, layerHeight = height;
     }
+    panelActivity();
     ANativeWindow_Buffer b;
     if (ANativeWindow_lock(gPanelSurface.get(), &b, nullptr) != 0) return;
     const size_t row = std::min<uint32_t>(width, b.width) * 4u;
@@ -650,6 +724,14 @@ void sendTouches(Device& d, uint64_t nanos) {
 
 void inputEvent(Device& d, int index, const input_event& e) {
     if (e.type == EV_KEY) {
+        // A sleeping touchscreen's own word for a tap on it (the power HAL's
+        // DOUBLE_TAP_TO_WAKE, which igsi-sleep sets under the Always-On display).
+        if (e.code == KEY_WAKEUP) {
+            if (is("") && e.value == 1) {
+                wake(uint64_t(e.input_event_sec) * 1000000000ull + e.input_event_usec * 1000ull);
+            }
+            return;
+        }
         // A watch has no volume keys: these turn its crown (WatchActivity).
         if (is("watch") && (e.code == KEY_VOLUMEUP || e.code == KEY_VOLUMEDOWN)) {
             if (e.value) {
@@ -806,6 +888,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--print-mac-panel")) return printMacPanel();
     __system_property_get("persist.igsi.system", gSystem);
     __system_property_set("igsi.screen", "1");  // whatever an earlier run left
+    __system_property_set("igsi.aod", "0");
+    gSupport = igsi::readPanelSupport({"/vendor/overlay", "/odm/overlay"});
     const char* path = kSocket;
     int32_t z = kLayerZ;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -835,6 +919,7 @@ int main(int argc, char** argv) {
             igsi::extdisplay::locate, // The phone's own touchscreen says nothing in the dark; a monitor's goes on.
             [](uint64_t nanos) { return dark() || (is("") && wake(nanos)); });
     igsi::extdisplay::start(gClient, gRoot);
+    if (gSupport.suspend) std::thread(restPanel).detach();
     std::thread(panelLink, path).detach();
     if (is("")) std::thread(watchGuest).detach();
     inputLoop();

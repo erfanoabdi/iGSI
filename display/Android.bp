@@ -12,6 +12,7 @@ cc_binary {
         "backlight.cpp",
         "host.cpp",
         "link.c",
+        "panelsupport.cpp",
     ],
     cflags: [
         "-Wall",
@@ -22,7 +23,9 @@ cc_binary {
     shared_libs: [
         "audioclient-types-aidl-cpp",
         "libandroid",
+        "libandroidfw",
         "libaudiobase",
+        "libbase",
         "libaudioclient",
         "libbinder",
         "libbinder_ndk",
@@ -58,6 +61,41 @@ cc_test_host {
     name: "igsi_backlight_test",
     gtest: false,
     srcs: ["backlight_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}
+
+// The panel's modes (aod.h).
+cc_test_host {
+    name: "igsi_aod_test",
+    gtest: false,
+    srcs: ["aod_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}
+
+// What the vendor's overlays say of the panel (panelsupport.h).
+cc_test_host {
+    name: "igsi_panelsupport_test",
+    gtest: false,
+    srcs: [
+        "panelsupport.cpp",
+        "panelsupport_test.cpp",
+    ],
+    static_libs: [
+        "libandroidfw",
+        "android.content.res.flags-aconfig-cc-host-ro",  // libandroidfw's flags
+        "libbase",
+        "libcutils",
+        "liblog",
+        "libutils",
+        "libziparchive",
+        "libz",
+    ],
     cflags: [
         "-Wall",
         "-Werror",
