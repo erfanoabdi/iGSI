@@ -42,6 +42,8 @@ ended() {
         trap - EXIT
         start igsi-gpu
         start igsi-kernel
+        # As below: a restart within the first minute must not leave the boot unmarked.
+        [ -n "$(getprop igsi.boot.ok)" ] && healthy
         return
     fi
 

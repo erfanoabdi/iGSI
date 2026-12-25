@@ -233,6 +233,47 @@ func TestJailbreakDownloadAndSwitches(t *testing.T) {
 	}
 }
 
+// The whole of "install", with a stand-in for fwprep.
+func TestJailbreakAfterReinstall(t *testing.T) {
+	dir, jb := phone(t)
+	bin := t.TempDir()
+	archived := filepath.Join(bin, "jb.tar")
+	os.WriteFile(archived, tarOf(t, bootstrapTar...), 0o644)
+	body := "the file"
+	sum := sha256.Sum256([]byte(body))
+	stub := func(tarStatus string) {
+		os.WriteFile(filepath.Join(bin, "fwprep"), []byte("#!/bin/sh\n"+
+			"[ $2 = list ] && printf 'a\\t8\\t"+hex.EncodeToString(sum[:])+"\\thttps://x/a\\n' && exit\n"+
+			"cat "+archived+"; exit "+tarStatus+"\n"), 0o755)
+	}
+	get := func(context.Context, string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader(body)), nil
+	}
+	ctx := context.Background()
+	// Switches left from an iOS since erased.
+	writeState(dir, true, true)
+	stub("0")
+	if err := jailbreakInstall(ctx, dir, bin, get); err != nil {
+		t.Fatal(err)
+	}
+	if on, tweaks := readState(dir); !on || tweaks || !jailbreakInstalled(dir) || exists(filepath.Join(dir, downloadDir)) {
+		t.Fatal("after a reinstall: ", on, tweaks)
+	}
+	// An install that does not finish: the next boot leaves it alone.
+	os.RemoveAll(jb)
+	stub("1")
+	if err := jailbreakInstall(ctx, dir, bin, get); err == nil {
+		t.Fatal("installed from a failed archive")
+	}
+	stub("0")
+	if err := jailbreakRefresh(ctx, dir, bin); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := readState(dir); on || jailbreakInstalled(dir) {
+		t.Fatal("finished behind the user's back")
+	}
+}
+
 // Upstream's Java against this port, on the same archive: IGSI_JB_TAR is "fwprep sileo tar" of
 // the real downloads, IGSI_JB_OUT where to leave the root made of it, to be compared.
 func TestJailbreakReal(t *testing.T) {

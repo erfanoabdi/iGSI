@@ -132,6 +132,11 @@ func jailbreakInstall(ctx context.Context, dir, bin string, get fetcher) error {
 	}
 	downloads := filepath.Join(dir, downloadDir)
 	if !jailbreakInstalled(dir) {
+		// The switches of an iOS since erased are not this one's: tweaks are to be opted into
+		// again, and a cancelled install is not to be finished by the next boot.
+		if err := writeState(dir, false, false); err != nil {
+			return err
+		}
 		if !isFile(filepath.Join(downloads, readyFile)) {
 			list, err := exec.CommandContext(ctx, filepath.Join(bin, "fwprep"), "sileo", "list").Output()
 			if err != nil {

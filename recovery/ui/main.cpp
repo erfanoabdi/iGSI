@@ -846,13 +846,24 @@ void jailbreakScreen() {
                   ui::fonts().body, ui::kText);
 
     // ikernel leaves it when SpringBoard kept crashing with tweaks, and it started without.
-    std::string culprit;
-    if (android::base::ReadFileToString(gDir + "/root/private/var/idroid/safe-mode.txt",
-                                        &culprit)) {
-        culprit = android::base::Trim(culprit);
+    // Read as SafeModeNotice.java reads it.
+    std::string note;
+    if (android::base::ReadFileToString(gDir + "/root/private/var/idroid/safe-mode.txt", &note)) {
+        std::string culprit;
+        bool exact = false;
+        for (const auto& line : android::base::Split(note, "\n")) {
+            if (android::base::StartsWith(line, "culprit=")) {
+                culprit = android::base::Trim(line.substr(8));
+            } else if (android::base::StartsWith(line, "exact=")) {
+                exact = android::base::Trim(line.substr(6)) == "1";
+            }
+        }
         ui::paragraph(p.body,
-                      "SpringBoard crashed repeatedly with tweaks, so tweaks were turned off for "
-                      "that run." + (culprit.empty() ? std::string() : "\nSuspected: " + culprit),
+                      "SpringBoard crashed repeatedly with tweaks, so it was started without them." +
+                              (culprit.empty() || culprit == "unknown"
+                                       ? std::string(" Remove recently installed tweaks in Sileo.")
+                                       : std::string(exact ? "\nSuspected tweak: "
+                                                           : "\nLoaded tweaks: ") + culprit),
                       ui::fonts().footnote, ui::kRed);
     }
 
@@ -878,9 +889,8 @@ void jailbreakScreen() {
         ui::button(p.footer, "Turn Off Jailbreak", [] {
             if (iosInTheWay()) return;
             ui::confirm("Turn Off Jailbreak?",
-                        "As in iDroid, installed packages and icons stay in iOS; they stop "
-                        "working until it is turned on again. Only reinstalling iOS removes "
-                        "them.",
+                        "As in iDroid, installed packages and icons stay in iOS. Only "
+                        "reinstalling iOS removes them.",
                         "Turn Off", [] { jailbreakRun("off"); });
         }, false);
     } else {
