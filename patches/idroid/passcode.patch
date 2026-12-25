@@ -189,10 +189,10 @@ index a4210e6a..436f765f 100644
    sensors::init();  // the same for location fixes
 diff --git a/kernel/passcode.cpp b/kernel/passcode.cpp
 new file mode 100644
-index 00000000..80c55e8f
+index 00000000..4d9cd64a
 --- /dev/null
 +++ b/kernel/passcode.cpp
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,316 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +#include "passcode.h"
@@ -344,6 +344,8 @@ index 00000000..80c55e8f
 +  g = new (shm::alloc(sizeof(Shared))) Shared();
 +  g_dir = aks::key_store::parent_dir_of(root);
 +  g_socket = socket;
++  if (!aks::default_random(g->contexts.seed_key, sizeof g->contexts.seed_key))
++    logf("ikernel: passcode: no random bytes (errno %d)", errno);
 +  if (!load(g->bag, g_dir, host()))
 +    logf("ikernel: cannot read AppleKeyStore's key beside %s (errno %d)", root, errno);
 +  else
@@ -509,10 +511,10 @@ index 00000000..80c55e8f
 +}  // namespace idroid::passcode
 diff --git a/kernel/passcode.h b/kernel/passcode.h
 new file mode 100644
-index 00000000..8b570819
+index 00000000..6dbe387e
 --- /dev/null
 +++ b/kernel/passcode.h
-@@ -0,0 +1,747 @@
+@@ -0,0 +1,764 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// AppleKeyStore and AppleCredentialManager with a passcode (ikernel --passcode-socket PATH): the
@@ -1116,6 +1118,9 @@ index 00000000..8b570819
 +constexpr size_t kRequestBody = 8 + 16;       // after the header and the context's identifier
 +constexpr uint32_t kDataPasscode = 5;         // ContextSetData's types: a passcode, and one that
 +constexpr uint32_t kDataReadablePasscode = 7; // ContextGetData gives back (length checks)
++// What LocalAuthentication's library encrypts a typed passcode with, inside one process, before it
++// passes it on: ContextGetData gives it, and the same one to the same context each time.
++constexpr uint32_t kDataEncryptionSeed = 13;
 +constexpr uint32_t kCredentialPassphrase = 2;
 +constexpr int64_t kContextLife = 300'000'000'000;
 +
@@ -1131,6 +1136,7 @@ index 00000000..8b570819
 +struct Contexts {
 +  Lock lock;
 +  Context c[kContexts];
++  uint8_t seed_key[32];  // random, this start's
 +
 +  Context* find(const uint8_t* id, int64_t now) {
 +    for (auto& x : c) {
@@ -1228,11 +1234,24 @@ index 00000000..8b570819
 +      return c.put(id, type, body + 8, word(4), now) ? Acm::kDone : Acm::kBad;
 +    }
 +    case 0x29: {
-+      if (size < 4 || word(0) != kDataReadablePasscode) return Acm::kOther;
-+      Guard<L> hold(c.lock);
-+      const Context* x = c.find(id, now);
-+      if (!x || x->type != kDataReadablePasscode) return Acm::kOther;
-+      out.assign(x->secret, x->secret + x->size);
++      // ContextGetData(type, whether only its length is asked, parameters).
++      if (size < 4) return Acm::kOther;
++      if (word(0) == kDataEncryptionSeed) {
++        out.resize(32);
++        aks::crypto::hmac_sha256(c.seed_key, sizeof c.seed_key, id, kIdSize, out.data());
++      } else if (word(0) == kDataReadablePasscode) {
++        Guard<L> hold(c.lock);
++        const Context* x = c.find(id, now);
++        if (!x || x->type != kDataReadablePasscode) return Acm::kOther;
++        out.assign(x->secret, x->secret + x->size);
++      } else {
++        return Acm::kOther;
++      }
++      if (size >= 8 && word(4)) {
++        const uint32_t length = static_cast<uint32_t>(out.size());
++        aks::crypto::secure_zero(out.data(), out.size());
++        out.assign(reinterpret_cast<const uint8_t*>(&length), reinterpret_cast<const uint8_t*>(&length) + 4);
++      }
 +      return Acm::kData;
 +    }
 +    case 0x05:
@@ -1388,10 +1407,10 @@ index 94f6a378..2d860990 100644
      "aiotest",
 diff --git a/tests/host/passcodetest.cpp b/tests/host/passcodetest.cpp
 new file mode 100644
-index 00000000..88cb931d
+index 00000000..2ed1654c
 --- /dev/null
 +++ b/tests/host/passcodetest.cpp
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,414 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// Host test of AppleKeyStore with a passcode (kernel/passcode.h): the key file's two forms and
@@ -1744,6 +1763,12 @@ index 00000000..88cb931d
 +  biometric.back() = 'W';
 +  biometric.push_back(0);
 +
++  // The seed: its length, then itself; the same again, another for another context.
++  CHECK(command(0x29, id, {13, 0, 0, 0, 1, 0, 0, 0}) == Acm::kData && out == (Bytes{32, 0, 0, 0}));
++  CHECK(command(0x29, id, {13, 0, 0, 0, 0, 0, 0, 0}) == Acm::kData && out.size() == 32);
++  const Bytes seed = out;
++  CHECK(command(0x29, id, {13, 0, 0, 0, 0, 0, 0, 0}) == Acm::kData && out == seed);
++  CHECK(command(0x29, other, {13, 0, 0, 0, 0, 0, 0, 0}) == Acm::kData && out != seed);
 +  CHECK(command(0x28, id, data(5)) == Acm::kBad);  // no such context
 +  c->created(id, now);
 +  CHECK(command(0x28, id, data(5)) == Acm::kDone);
@@ -1751,6 +1776,7 @@ index 00000000..88cb931d
 +  CHECK(command(0x29, id, {5, 0, 0, 0, 0}) == Acm::kOther);  // not given back
 +  CHECK(command(0x29, id, {7, 0, 0, 0, 0}) == Acm::kOther);
 +  CHECK(command(0x28, id, data(7)) == Acm::kDone && command(0x29, id, {7, 0, 0, 0, 0}) == Acm::kData && out == four);
++  CHECK(command(0x29, id, {7, 0, 0, 0, 1, 0, 0, 0}) == Acm::kData && out == (Bytes{4, 0, 0, 0}));
 +  Bytes bad = data(5);
 +  bad[4] = 200;
 +  CHECK(command(0x28, id, bad) == Acm::kBad);
