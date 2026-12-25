@@ -15,29 +15,17 @@ int main() {
     State s;
     EXPECT(!shouldRun(s));  // iOS not running
     s.linked = true;
-    EXPECT(!shouldRun(s));  // iOS has not said
-    s.pref = "1";
-    EXPECT(shouldRun(s));
-    s.wanted = 0;
-    EXPECT(!shouldRun(s));
-    s.wanted = -1;
-    s.screen = "0";
-    EXPECT(!shouldRun(s));
-    s.pref = "always";
-    EXPECT(shouldRun(s));
-    s.pref = "0";
-    s.screen = "1";
-    EXPECT(!shouldRun(s));
-    s.pref = "";
+    EXPECT(shouldRun(s));  // iOS cannot say: with its screen
     s.wanted = 0;
     EXPECT(!shouldRun(s));
     s.wanted = 1;
     EXPECT(shouldRun(s));
+    s.screen = "0";
+    EXPECT(!shouldRun(s));
+    s.screen = "1";
     s.system = "pad";
     EXPECT(shouldRun(s));
     s.system = "mac";
-    EXPECT(!shouldRun(s));
-    s.pref = "always";
     EXPECT(!shouldRun(s));
 
     Fix f;

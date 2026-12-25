@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A second screen: iOS's picture is shown on it too, upright and as large as it fits, in place
-// of the mirroring DisplayManagerService would do. persist.igsi.extdisplay=0 leaves it dark.
+// of the mirroring DisplayManagerService would do.
 #pragma once
 #include <gui/SurfaceComposerClient.h>
 #include <gui/SurfaceControl.h>

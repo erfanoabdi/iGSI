@@ -18,8 +18,7 @@ stub() { cat >"$1"; chmod 755 "$1"; }
 stub "$t/bin/getprop" <<EOF
 #!/bin/sh
 case \$1 in persist.igsi.system) echo "\$SYSTEM" ;; persist.sys.timezone) echo Europe/Berlin ;;
-persist.igsi.mode) echo "\$MODE" ;; persist.igsi.always_on) echo "\$AOD" ;;
-persist.igsi.standby) echo "\$STANDBY" ;; persist.igsi.actionbutton) echo "\$BUTTON" ;; esac
+persist.igsi.mode) echo "\$MODE" ;; esac
 EOF
 stub "$t/bin/setprop" </dev/null
 stub "$t/bin/toybox" <<EOF
@@ -177,20 +176,10 @@ run "" >/dev/null
 mv "$t/aks.key" "$t/data/aks.key"
 [ ! -L "$t/data/volume.sock" ] || fail "iOS: another system's volume.sock is left"
 job=$t/data/root/private/var/jb/Library/LaunchDaemons/dev.igsi.ambient.plist
-export AOD STANDBY BUTTON
-while read AOD STANDBY BUTTON want gestalt; do
-    [ "$want" != none ] || want=
-    run "" >/dev/null
-    has "^igsi-gestalt /data/igsi/root/.*MobileGestalt.plist /data/igsi/gestalt.igsi${gestalt:+ $gestalt}$" "always-on $AOD, button $BUTTON"
-    has "^igsi-usdz $((BUTTON * 3 + 1))$" "the page's model, button $BUTTON"
-    got=$(sed -n '/ProgramArguments/,$s/.*<string>\([a-z-]*\)<.string>$/\1/p' "$job" 2>/dev/null | tr '\n' ,)
-    [ "$got" = "$want" ] || fail "always-on $AOD, standby $STANDBY: '$got'"
-    [ -n "$want" ] || [ ! -e "$t/data/root/usr/libexec/igsi-ambient" ] || fail "igsi-ambient is left"
-done <<EOF
-1 1 1 standby,always-on, always-on action-button
-1 0 0 always-on, always-on
-0 1 1 standby, action-button
-0 0 0 none
-EOF
+run "" >/dev/null
+has "^igsi-gestalt /data/igsi/root/.*MobileGestalt.plist /data/igsi/gestalt.igsi always-on action-button$" "gestalt"
+has "^igsi-usdz 4$" "the Action Button page's model"
+got=$(sed -n '/ProgramArguments/,$s/.*<string>\([a-z-]*\)<.string>$/\1/p' "$job" 2>/dev/null | tr '\n' ,)
+[ "$got" = "standby,always-on," ] || fail "igsi-ambient: '$got'"
 [ $failed = 0 ] && echo PASS
 exit $failed

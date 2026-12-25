@@ -44,15 +44,8 @@ struct State {
     bool turned = false, powered = true;
 } g;
 
-bool enabled() {
-    char value[PROP_VALUE_MAX] = "";
-    __system_property_get("persist.igsi.extdisplay", value);
-    return strcmp(value, "0") != 0;
-}
-
 // The first external screen with a mode, or null.
 sp<IBinder> find(int* width, int* height) {
-    if (!enabled()) return nullptr;
     for (const PhysicalDisplayId id : SurfaceComposerClient::getPhysicalDisplayIds()) {
         ui::StaticDisplayInfo info;
         if (SurfaceComposerClient::getStaticDisplayInfo(id.value, &info) != NO_ERROR ||

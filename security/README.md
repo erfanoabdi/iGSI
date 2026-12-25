@@ -1,7 +1,7 @@
 # iOS's passcode on the phone's gatekeeper and KeyMint
 
-Off unless `persist.igsi.passcode=1`. Nothing here has run on a phone yet: a mistake can lock a
-person out of their keychain, so try it on a separate iOS install first.
+On where the phone can keep a passcode. Not yet working: iOS shows its keypad, but Settings stops
+when the code is entered. A mistake here can lock a person out of their keychain.
 
 `igsi-keys` (root) holds the passcode's record and is the only one to talk to Android's
 services. ikernel (patches/idroid/passcode.patch) plays iOS's AppleKeyStore and asks it over a
@@ -64,8 +64,7 @@ a secure OS reset, a relocked or differently verified boot, an older image whose
 level KeyMint refuses. **Remove the passcode before any of these.** Files survive, the keychain
 does not (forgotten passcode: the same).
 
-Where a passcode is set, igsi-boot starts igsi-keys whatever `persist.igsi.passcode` says: the
-property only decides whether a phone without one can get one. An ikernel without the patch is
+Where a passcode is set, igsi-boot always starts igsi-keys. An ikernel without the patch is
 not started on a locked `aks.key`.
 
 ## Protocol

@@ -62,11 +62,7 @@ Press Volume Down while "Press Volume Down for Recovery" is on screen to open it
 ## SIM cards
 
 iOS's status bar shows the signal and carrier of a card that is in the phone, and mobile data is
-used while there is no Wi-Fi: **your carrier may charge for it**. Untested on hardware. To turn
-them off, as root:
-
-    setprop persist.igsi.cellular.data 0     # no mobile data
-    setprop persist.igsi.cellular 0          # neither, and the radio off (next start of the phone)
+used while there is no Wi-Fi: **your carrier may charge for it**. Untested on hardware.
 
 With two SIM cards mobile data also needs `persist.igsi.cellular.slot` (1 or 2). It stays off while
 roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
@@ -81,10 +77,7 @@ works) and an APN that gives an IPv4 address.
 ## Location
 
 The phone's GPS as iOS's location, untested on hardware. The receiver runs while iOS's screen is on
-and iOS asks for the location, or whenever the screen is on until iOS has said. To turn it off, as
-root:
-
-    setprop persist.igsi.location 0
+and iOS asks for the location, or whenever the screen is on until iOS has said.
 
 There is no network location: the first position can take minutes, outdoors.
 
@@ -92,10 +85,7 @@ There is no network location: the first position can take minutes, outdoors.
 
 iOS's own Bluetooth on the phone's controller, only for the iPhone's iOS. The controller runs and
 scans on the test phone; not yet seen working in iOS. Where it does not start, Bluetooth is on in
-iOS and finds nothing. Call audio is not carried. To turn it off, as root, from the next start of
-iOS:
-
-    setprop persist.igsi.bluetooth 0
+iOS and finds nothing. Call audio is not carried.
 
 ## Sleep
 

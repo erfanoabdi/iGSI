@@ -6,8 +6,6 @@
 // mobile data turned on it also connects, while there is no Wi-Fi: netd's default network is
 // then the SIM card's, and iOS uses it as any other. iOS itself has no modem: no calls, no SMS.
 //
-//   persist.igsi.cellular=1          status (the build's default; powers the radio on for a card)
-//   persist.igsi.cellular.data=1     mobile data too (HAL in AIDL)
 //   persist.igsi.cellular.roaming=1  ... while roaming too
 //   persist.igsi.cellular.slot=2     ... over the second SIM card (needed where there are two)
 //   persist.igsi.cellular.apn=NAME   ... through this APN, not the one of /product/etc
@@ -81,8 +79,6 @@ void send(int fd, const Record& r) {
 // The data call there is, "SLOT CID INTERFACE": for the next run, should this one be killed.
 constexpr char kCall[] = "igsi.cellular.call";
 
-bool enabled() { return GetBoolProperty("persist.igsi.cellular", false); }
-
 struct Data {
     bool up = false;
     int slot = 0;
@@ -118,8 +114,7 @@ struct Data {
         const bool roamingToo = GetBoolProperty("persist.igsi.cellular.roaming", false);
         const int want = dataSlot({sims[0].present, sims[1].present},
                                   GetIntProperty("persist.igsi.cellular.slot", 0));
-        const bool wanted = GetBoolProperty("persist.igsi.cellular.data", false) && enabled() &&
-                            GetProperty("init.svc.igsi-kernel", "") == "running" &&
+        const bool wanted = GetProperty("init.svc.igsi-kernel", "") == "running" &&
                             want >= 0 && want < radio.slots() && radio.canData(want) &&
                             (!sims[want].roaming || roamingToo);
         if (up) {

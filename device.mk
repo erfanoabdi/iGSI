@@ -35,11 +35,7 @@ PRODUCT_PACKAGES += igsi-bluetooth
 PRODUCT_PACKAGES += igsi-wifilink
 
 # The SIM cards in iOS's status bar and mobile data while there is no Wi-Fi (cellular/), and
-# location (location/). All on, by the owner's choice; roaming is not. Set to 0 to turn one off.
-PRODUCT_SYSTEM_EXT_PROPERTIES += \
-    persist.igsi.cellular=1 \
-    persist.igsi.cellular.data=1 \
-    persist.igsi.location=1
+# location (location/).
 PRODUCT_PACKAGES += igsi-cellular
 
 # Sound without the framework (audio/): what audioserver waits for, and iOS's speaker,
@@ -51,12 +47,7 @@ PRODUCT_PACKAGES += \
 # Video decoding on the phone's hardware codecs (codecs/).
 PRODUCT_PACKAGES += igsi-codecs
 
-# iOS's Always-On display, StandBy and Action button (ambient/). Set to 0 to turn one off, from
-# the next boot.
-PRODUCT_SYSTEM_EXT_PROPERTIES += \
-    persist.igsi.always_on=1 \
-    persist.igsi.standby=1 \
-    persist.igsi.actionbutton=1
+# iOS's Always-On display, StandBy and Action button (ambient/).
 PRODUCT_PACKAGES += igsi-ambient-prepare
 
 # iOS's haptics on the vibrator HAL (haptics/).
@@ -85,8 +76,7 @@ PRODUCT_PACKAGES += igsi-power
 # CPU suspend while iOS's screen is off (sleep/).
 PRODUCT_PACKAGES += igsi-sleep
 
-# iOS's passcode on the phone's gatekeeper and KeyMint (security/). Off: a mistake can lock a
-# person out of their keychain. persist.igsi.passcode=1 turns it on from the next boot.
+# iOS's passcode on the phone's gatekeeper and KeyMint (security/).
 PRODUCT_PACKAGES += igsi-keys
 
 # The Android apps nothing can run without zygote (remove_packages/Android.mk).

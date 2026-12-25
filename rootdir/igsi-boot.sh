@@ -246,9 +246,8 @@ kernel)
     esac
     # Bluetooth (bluetooth/): only an ikernel built with patches/idroid takes a real
     # controller, and only the iPhone's iOS gets one. Not without a HAL for it: iOS's bluetoothd
-    # is then restarted forever, where without the flag it stays idle. persist.igsi.bluetooth=0
-    # turns it off.
-    if [ -z "$S" ] && [ "$(getprop persist.igsi.bluetooth)" != 0 ] &&
+    # is then restarted forever, where without the flag it stays idle.
+    if [ -z "$S" ] &&
         grep -qF -e --bluetooth-hci $B/ikernel &&
         timeout 5 /system_ext/bin/igsi-bluetooth --check; then
         args="$args --bluetooth-hci $LOG/bluetooth.sock"
@@ -256,7 +255,7 @@ kernel)
     # The flashlight (torch/), for the iPhone and the iPad.
     case $S in "" | pad) args="$args --torch-socket $LOG/torch.sock" ;; esac
     # iOS's video decoding on the phone's codecs (igsi-codecs): the iPhone's VideoToolbox only.
-    [ -n "$S" ] || [ "$(getprop persist.igsi.hwvideo)" = 0 ] ||
+    [ -n "$S" ] ||
         args="$args --avc-decoder --hevc-decoder"
     # As the app does where no camera is set up; the iPhone's is left as it was.
     [ -z "$S" ] || [ -f $H/root/System/Library/MediaCapture/ISP.mediacapture ] ||
@@ -266,9 +265,9 @@ kernel)
     "" | pad) grep -q -e --location-wanted-socket $B/ikernel &&
         args="$args --location-wanted-socket $LOG/location.sock" ;;
     esac
-    # A passcode on the phone's secure hardware (security/), for the iPhone. Off unless
-    # persist.igsi.passcode=1, but never where one is set (an aks.key of 160 bytes): without
-    # igsi-keys iOS's keychain stays shut, and iOS could delete what it cannot open.
+    # A passcode on the phone's secure hardware (security/), for the iPhone, where the phone can
+    # keep one. Never start on a set one (an aks.key of 160 bytes) without igsi-keys: iOS's
+    # keychain stays shut, and iOS could delete what it cannot open.
     if [ -z "$S" ]; then
         locked=
         [ "$(stat -c %s $H/aks.key 2>/dev/null)" != 160 ] || locked=yes
@@ -278,8 +277,7 @@ kernel)
                 ended kernel 1
                 exit 1
             fi
-        elif [ -n "$locked" ] || { [ "$(getprop persist.igsi.passcode)" = 1 ] &&
-            timeout 10 /system_ext/bin/igsi-keys --check; }; then
+        elif [ -n "$locked" ] || timeout 10 /system_ext/bin/igsi-keys --check; then
             setprop igsi.keys 1
             args="$args --passcode-socket /dev/socket/igsi-keys"
         fi

@@ -5,10 +5,6 @@
 // battery link, which igsi-battery holds and passes it on (battery/relay.h), and iDroid's
 // idroid-location in iOS hands it to locationd. The receiver runs only while logic.h says
 // so; whether iOS wants fixes comes from ikernel, where it has patches/idroid/location.patch.
-//   persist.igsi.location=0       never
-//   (unset)                       while iOS wants fixes and its screen is on: never without the patch
-//   persist.igsi.location=1       also where iOS cannot say (no patch): whenever its screen is on
-//   persist.igsi.location=always  whenever iOS runs
 // The time the HAL asks for comes from an NTP server, as system_server's does.
 //
 //   igsi-location SOCKET     serve (SOCKET: ikernel's --location-wanted-socket)
@@ -227,13 +223,12 @@ int serve(const char* path) {
         }
         state.system = property("persist.igsi.system");
         state.screen = property("igsi.screen");
-        state.pref = property("persist.igsi.location");
         if (shouldRun(state)) {
             idleSince = 0;
             receiver->set(true);
         } else if (receiver->running()) {
             if (!idleSince) idleSince = elapsedMs();
-            const bool off = state.screen == "0" || state.pref == "0";
+            const bool off = state.screen == "0";
             if (!state.linked || elapsedMs() - idleSince >= (off ? kOffLingerMs : kIdleLingerMs))
                 receiver->set(false);
         }

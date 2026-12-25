@@ -15,7 +15,6 @@
 // work cannot be seen from here takes a kernel wake lock of its own, with a timeout so that it
 // ends with the daemon (bluetooth/).
 //
-//   persist.igsi.sleep=0           never suspend
 //   igsi.sleep=0                   the same until the next boot
 //   persist.igsi.sleep.charging=1  suspend on a charger too
 //   persist.igsi.sleep.delay       seconds awake after the screen goes off (10)
@@ -100,7 +99,8 @@ igsi::counter::Sample sample() {
 }
 
 bool wanted() {
-    return GetProperty("persist.igsi.sleep", "") != "0" && GetProperty("igsi.sleep", "") != "0";
+    // Not a setting: left by the check below on a phone whose clocks cannot survive suspend.
+    return GetProperty("persist.igsi.sleep.broken", "") != "1" && GetProperty("igsi.sleep", "") != "0";
 }
 
 std::string readFile(const std::string& path) {
@@ -190,9 +190,8 @@ bool sound() {
     return recording;
 }
 
-// A second screen, unless the user has turned its use off (extdisplay/).
+// A second screen (extdisplay/).
 bool externalScreen() {
-    if (GetProperty("persist.igsi.extdisplay", "") == "0") return false;
     // Without the service, the client would wait for it.
     if (android::defaultServiceManager()->checkService(String16("SurfaceFlingerAIDL")) == nullptr) {
         return false;
@@ -451,8 +450,8 @@ int main() {
             hold(kWakeHold);
             if (igsi::counter::stopped(before, after, rate)) {
                 ALOGE("the CPU's counter stops while suspended, and iOS's clocks with it: sleep "
-                      "is off now (persist.igsi.sleep); restart for the right time");
-                SetProperty("persist.igsi.sleep", "0");
+                      "is off now (persist.igsi.sleep.broken); restart for the right time");
+                SetProperty("persist.igsi.sleep.broken", "1");
             }
             before = after;
         } else if (after.awake - before.awake >= 5000000000) {
@@ -473,7 +472,7 @@ int main() {
         time_t event = 0;
         const time_t wall = time(nullptr);
         if (!wanted()) {
-            why = "sleep is off (persist.igsi.sleep)";
+            why = "sleep is off";
         } else if (GetProperty("init.svc.igsi-recovery", "") != "stopped") {
             why = "Recovery";
         } else if (!GetProperty("sys.powerctl", "").empty()) {
