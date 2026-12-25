@@ -8,8 +8,8 @@
 //	download DONE TOTAL   bytes of the firmware that are here
 //	retry SECONDS REASON  the network failed; trying again after that long
 //	verify NAME
-//	step NAME             fwprep's steps, and its
-//	progress N TOTAL
+//	step NAME             fwprep's steps, its
+//	progress N TOTAL      and "step finish", from which on it is not to be stopped
 //	error MESSAGE         final
 //	done                  the root is in place
 //
@@ -22,9 +22,11 @@ import (
 	"archive/zip"
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -32,13 +34,14 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 )
 
 // The systems that can be installed, as iDroid's Device.java (at b0020f9, the commit of the
 // prebuilt fwprep, which reads these) pins them. The keys are the app's directory names; the
-// iPhone, which the app keeps at the top, is "". recovery/ui/systems.cpp lists the same.
+// iPhone, which the app keeps at the top, is "". recovery/ui/systems.h lists the same.
 
 type member struct {
 	name string
@@ -131,10 +134,20 @@ func main() {
 	defer stop()
 	if err := run(ctx, *url, *dir, *bin, *downloadOnly); err != nil {
 		if ctx.Err() == nil {
-			say("error %v", err)
+			say("error %s", explain(err))
 		}
 		os.Exit(1)
 	}
+}
+
+// explain is what the user reads of an error.
+func explain(err error) string {
+	text := err.Error()
+	// fwprep's errors are text alone.
+	if errors.Is(err, syscall.ENOSPC) || strings.Contains(text, syscall.ENOSPC.Error()) {
+		return "The storage is full. Free some space, then try again."
+	}
+	return text
 }
 
 func run(ctx context.Context, url, dir, bin string, downloadOnly bool) error {
@@ -153,7 +166,7 @@ func run(ctx context.Context, url, dir, bin string, downloadOnly bool) error {
 	}
 
 	// The root an earlier install replaced, if it was cut short before removing it.
-	if err := os.RemoveAll(filepath.Join(dir, "root.old")); err != nil {
+	if err := removeTree(filepath.Join(dir, "root.old")); err != nil {
 		return err
 	}
 
@@ -168,7 +181,7 @@ func run(ctx context.Context, url, dir, bin string, downloadOnly bool) error {
 	}
 	// An interrupted install's files are removed before it starts over.
 	if free+have < chosen.needed && !downloadOnly {
-		os.RemoveAll(filepath.Join(dir, "root.new"))
+		removeTree(filepath.Join(dir, "root.new"))
 		if free, err = freeSpace(dir); err != nil {
 			return err
 		}
@@ -206,18 +219,54 @@ func freeSpace(dir string) (int64, error) {
 	return int64(s.Bavail) * int64(s.Bsize), nil
 }
 
+// removeTree is os.RemoveAll, for a root too that has run: a directory iOS made read-only in it
+// is ours all the same (FirmwareInstall.java, deleteTree).
+func removeTree(tree string) error {
+	if err := os.RemoveAll(tree); !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	filepath.WalkDir(tree, func(name string, d fs.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			os.Chmod(name, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(tree)
+}
+
+// damaged is the member that fwprep's error says is not as Apple made it, "" if none: the
+// error has the file's path and then what is wrong (FirmwareInstall.java, integrityError).
+func damaged(failure, firmware string) string {
+	causes := strings.Split(failure, ": ")
+	for i, cause := range causes[1:] {
+		if !(strings.HasPrefix(cause, "invalid ") &&
+			(strings.HasSuffix(cause, " HMAC") || strings.Contains(cause, " checksum"))) &&
+			!strings.HasPrefix(cause, "integrity check failed") {
+			continue
+		}
+		for _, m := range chosen.members {
+			if causes[i] == local(firmware, m.name) {
+				return m.name
+			}
+		}
+	}
+	return ""
+}
+
 // install runs fwprep into root.new, which becomes root once it is all there.
 func install(ctx context.Context, dir, bin, firmware string) error {
 	staging, root := filepath.Join(dir, "root.new"), filepath.Join(dir, "root")
 	tmp := filepath.Join(dir, "tmp")
 	// What a killed run left: fwprep is to start from nothing.
-	if err := os.RemoveAll(staging); err != nil {
+	if err := removeTree(staging); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(tmp, 0o770); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, filepath.Join(bin, "fwprep"), "install", "-firmware", firmware,
+	// -keep: the download stays until the root is in its place, or a power cut in between
+	// would cost all of it.
+	cmd := exec.CommandContext(ctx, filepath.Join(bin, "fwprep"), "install", "-keep", "-firmware", firmware,
 		"-root", staging, "-ikernel", filepath.Join(bin, "ikernel"), "-device", chosen.model)
 	cmd.Dir = dir
 	// Not to go on writing with the lock released, should this process be killed. The signal
@@ -253,12 +302,18 @@ func install(ctx context.Context, dir, bin, firmware string) error {
 		}
 	}
 	if err := cmd.Wait(); err != nil || !finished {
-		os.RemoveAll(staging)
+		removeTree(staging)
+		if m := damaged(failure, firmware); m != "" {
+			// It would fail the same way each time.
+			os.Remove(local(firmware, m))
+			return fmt.Errorf("The download is damaged. Try again to download that part anew.")
+		}
 		if failure != "" {
 			return fmt.Errorf("%s", failure)
 		}
 		return fmt.Errorf("fwprep failed: %v", err)
 	}
+	say("step finish")
 	// Renames, not a removal first: a removal cut short would leave half an iOS, which looks
 	// installed. The new root is on the storage before it takes the old one's place.
 	syscall.Sync()
@@ -270,7 +325,7 @@ func install(ctx context.Context, dir, bin, firmware string) error {
 		return err
 	}
 	syscall.Sync()
-	os.RemoveAll(old)
+	removeTree(old)
 	os.RemoveAll(firmware)
 	syscall.Sync()
 	say("done")

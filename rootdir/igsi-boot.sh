@@ -34,8 +34,8 @@ hz=$(/system_ext/bin/igsi-display --print-refresh)
 while [ ! -e $H/root/sbin/launchd ]; do sleep 5; done
 
 # The other systems' pictures (Gpu.java): a Mac's panel takes the screen's shape lying down,
-# a watch's frames are left to gpuhost, the rest have the panel their firmware was
-# installed with.
+# the rest have the panel their firmware was installed with. So has a watch here: the app
+# leaves its frames an iPhone's size and squeezes them into the watch's shape itself.
 identity() { sed -n "s/^$1=//p" $H/root/System/Library/Caches/idroid/identity; }
 case $S in
 "") gpu_mode="--mode $mode" ;;
@@ -44,7 +44,6 @@ mac)
     panel=${panel:-1920x1080@160}
     gpu_mode="--mode ${panel%@*}"
     ;;
-watch) gpu_mode= ;;
 *)
     w=$(identity panel_width)
     h=$(identity panel_height)
@@ -96,6 +95,8 @@ prepare() {
             done
             echo '</dict></dict></plist>'
         } >$jobs/dev.igsi.commcenter.plist
+        # The SIM cards in the status bar, where turned on (cellular/).
+        /system_ext/bin/igsi-cellular-prepare $H/root
         # -lockscreen yes: the power key locks iOS only with its lock screen on.
         $B/fwprep job -root $H/root -island-fill no -lockscreen yes -packages
         ;;
@@ -135,6 +136,30 @@ prepare() {
     fi
 }
 
+# gpuhost keeps what iOS asks it to compile in precompile/ and, when its libraries or the
+# vendor's build change, makes it all again while idle instead of at each screen's first
+# open. As the app does (Gpu.java, updateCaches), the old compiled shaders go then.
+gpu_cache() {
+    export REIMS_VGPU_PRECOMPILE=$H/gpu/precompile
+    mkdir -p $REIMS_VGPU_PRECOMPILE
+    key="$(getprop ro.vendor.build.fingerprint) $(cat $B/gpuhost \
+        /system_ext/lib64/libreims_vgpu.so /system_ext/lib64/libreims_vgpu_compile.so | cksum)"
+    old=$(cat $H/gpu/.igsi-cache-key 2>/dev/null)
+    [ "$key" != "$old" ] || return 0
+    if [ -n "$old" ]; then
+        rt=$H/gpu/.cache/reims-vgpu-rt
+        # The same vendor build: the driver's own caches (pipelines-*) stay usable.
+        if [ "${old%% *}" = "${key%% *}" ]; then
+            [ ! -d $rt ] || find $rt -mindepth 1 -maxdepth 1 ! -name 'pipelines-*' -exec rm -rf {} +
+        else
+            rm -rf $rt
+        fi
+        rm -rf $H/gpu/.cache/mesa
+        touch $REIMS_VGPU_PRECOMPILE/force
+    fi
+    echo "$key" >$H/gpu/.igsi-cache-key
+}
+
 # The logs of the three runs before are kept: FILE.1 is the last one's.
 keep() {
     for f in 2.3 1.2; do [ -e $1.${f%.*} ] && mv -f $1.${f%.*} $1.${f#*.}; done
@@ -161,6 +186,10 @@ gpu)
     # --no-frame-hint: Android's performance hints are system_server's, which does not run
     # here, and gpuhost would wait for them forever in its first swap.
     keep $LOG/gpu.log
+    gpu_cache
+    # Frames straight to igsi-display, without the relay: only a gpuhost with
+    # patches/idroid/gpu-direct-display.patch knows "root", any other goes on using the relay.
+    export IDROID_DISPLAY_DIRECT=root
     $B/gpuhost --no-frame-hint $gpu_mode --display /system_ext/bin/igsi-display-relay \
         @igsi.gpu >$LOG/gpu.log 2>&1
     ended gpu $?
@@ -206,14 +235,30 @@ kernel)
     pad) args="--wifi-socket $LOG/wifi.sock" ;;
     mac)
         args="--wifi-socket $LOG/wifi.sock --panel $panel --touch-rotate 0"
+        # igsi-display types the login password on it.
         args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 iGSI"
         ;;
     esac
     # The flashlight (torch/), for the iPhone and the iPad.
     case $S in "" | pad) args="$args --torch-socket $LOG/torch.sock" ;; esac
+    # As the app does where no camera is set up; the iPhone's is left as it was.
+    [ -z "$S" ] || [ -f $H/root/System/Library/MediaCapture/ISP.mediacapture ] ||
+        args="$args --gpu-not cameracaptured"
+    # igsi-location learns whether iOS wants fixes, from an ikernel with that patch.
+    case $S in
+    "" | pad) grep -q -e --location-wanted-socket $B/ikernel &&
+        args="$args --location-wanted-socket $LOG/location.sock" ;;
+    esac
+    # More ikernel options, an argument a line, as the app's ikernel.args: for measurements.
+    set --
+    if [ -f $H/ikernel.args ]; then
+        while IFS= read -r arg || [ -n "$arg" ]; do
+            [ -z "$arg" ] || set -- "$@" "$arg"
+        done <$H/ikernel.args
+    fi
     $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
         --battery-socket $LOG/battery.sock \
-        --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args \
+        --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args "$@" \
         /sbin/launchd >$LOG/ikernel.log 2>&1
     ended kernel $?
     ;;

@@ -31,6 +31,11 @@ PRODUCT_PACKAGES += igsi-battery
 # Wi-Fi's state and nearby networks for iOS (wifilink/).
 PRODUCT_PACKAGES += igsi-wifilink
 
+# The SIM cards in iOS's status bar (cellular/), unless persist.igsi.cellular is set to 0. Mobile
+# data only once turned on: it may cost money.
+PRODUCT_SYSTEM_EXT_PROPERTIES += persist.igsi.cellular=1
+PRODUCT_PACKAGES += igsi-cellular
+
 # Sound without the framework (audio/): what audioserver waits for, and iOS's speaker,
 # volume and microphone over AAudio.
 PRODUCT_PACKAGES += \
@@ -42,6 +47,9 @@ PRODUCT_PACKAGES += igsi-haptics
 
 # iOS's flashlight on the camera LED (torch/).
 PRODUCT_PACKAGES += igsi-torch
+
+# The phone's GNSS receiver for iOS (location/).
+PRODUCT_PACKAGES += igsi-location
 
 # The sensors' service, in system_server's place; igsi-display takes iOS what it asks for
 # (sensors/).

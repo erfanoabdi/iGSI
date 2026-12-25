@@ -1,0 +1,295 @@
+Bluetooth on a real controller: ikernel --bluetooth-hci PATH
+
+Instead of the Android panel's high-level link (--bluetooth-socket), the socket at PATH
+carries H4 packets, one a message, to a real controller, so iOS's bluetoothd does discovery,
+pairing and profiles itself. The virtual controller still answers for identity, the command
+set and Apple's vendor commands. The other end is igsi-bluetooth (bluetooth/).
+Against b0020f9.
+
+diff --git a/kernel/bluetooth.cpp b/kernel/bluetooth.cpp
+index 8a53b84..e62e89c 100644
+--- a/kernel/bluetooth.cpp
++++ b/kernel/bluetooth.cpp
+@@ -793,12 +793,151 @@ struct Central {
+   }
+ };
+ 
++// Passthrough to a real controller. The virtual controller above still answers for the
++// chip's identity, the command set 24B156 is known to work with and Apple's vendor commands,
++// which a real chip does not have; everything else goes to the radio.
++struct Relay {
++  int commands, events, radio;
++  Controller state{};
++  // The radio's answers to these carry the opcode bluetoothd sent.
++  bool scan_alias = false, connect_alias = false;
++
++  static bool writable(int fd) {
++    pollfd p{fd, POLLOUT, 0};
++    int r;
++    do { r = poll(&p, 1, 5000); } while (r < 0 && errno == EINTR);
++    return r == 1 && p.revents == POLLOUT;
++  }
++
++  bool to_radio(const uint8_t* p, size_t n) {
++    while (send(radio, p, n, MSG_NOSIGNAL) != static_cast<ssize_t>(n))
++      if ((errno != EAGAIN && errno != EINTR) || !writable(radio)) return false;
++    return true;
++  }
++
++  bool to_radio(unsigned op, const uint8_t* p, unsigned n) {
++    uint8_t packet[4 + 255] = {1, uint8_t(op), uint8_t(op >> 8), uint8_t(n)};
++    memcpy(packet + 4, p, n);
++    return to_radio(packet, 4 + n);
++  }
++
++  // Advertising reports are dropped when bluetoothd falls behind; nothing else is.
++  bool to_guest(const uint8_t* p, size_t n) {
++    bool report = n > 3 && p[0] == 4 && p[1] == 0x3e && (p[3] == 0x02 || p[3] == 0x0d);
++    while (!send_event(events, p, n)) {
++      if (errno != EAGAIN) return false;
++      if (report) return true;
++      if (!writable(events)) return false;
++    }
++    return true;
++  }
++
++  bool command(const uint8_t* packet) {
++    const unsigned op = packet[1] | packet[2] << 8, n = packet[3];
++    const uint8_t* p = packet + 4;
++    uint8_t event[258]{};
++    if (op == 0xfe29 && n == 9) {  // 24B156's LE scan enable
++      uint8_t enable[2] = {uint8_t(p[0] != 0), 0};
++      scan_alias = true;
++      return to_radio(0x200c, enable, sizeof enable);
++    }
++    // A controller refuses extended commands after legacy scanning, which 24B156 uses:
++    // connect with the legacy command, on the 1M PHY's parameters.
++    if (op == 0x2043 && n >= 26 && (p[9] & 1)) {
++      uint8_t legacy[25];
++      memcpy(legacy, p + 10, 4);        // scan interval and window
++      legacy[4] = p[0];                 // filter policy
++      memcpy(legacy + 5, p + 2, 7);     // peer address type and address
++      legacy[12] = p[1];                // own address type
++      memcpy(legacy + 13, p + 14, 12);  // interval, latency, timeout, event length
++      connect_alias = true;
++      return to_radio(0x200d, legacy, sizeof legacy);
++    }
++    if ((op >= 0x1001 && op <= 0x1004) || op == 0x2003 || op == 0x201c || op >> 10 == 0x3f) {
++      unsigned size = state.command(op, p, n, event);
++      // Encryption for LE links, which the virtual controller has none of.
++      if (op == 0x1002 && !event[6]) {
++        event[7 + 27] |= 0x40;  // LE Encrypt
++        event[7 + 28] |= 0x07;  // LE Enable Encryption, Long Term Key replies
++      }
++      if (op == 0x2003 && !event[6]) event[7] |= 0x01;
++      return to_guest(event, size);
++    }
++    // Keep what the local answers are made of.
++    if (op == 0x0c03 || op == 0x0c56 || op == 0x0c6d) state.command(op, p, n, event);
++    return to_radio(packet, 4 + n);
++  }
++
++  bool receive() {
++    uint8_t packet[2048];
++    ssize_t n = recv(radio, packet, sizeof packet, MSG_TRUNC);
++    if (n < 0) return errno == EAGAIN || errno == EINTR;
++    if (n < 3 || n > static_cast<ssize_t>(sizeof packet) || (packet[0] != 4 && packet[0] != 2))
++      return false;
++    if (packet[0] == 4) {
++      if (packet[1] == 0xff) return true;  // the real chip's vendor events
++      // Where Command Complete and Command Status hold the opcode.
++      int at = packet[1] == 0x0e && n >= 6 ? 4 : packet[1] == 0x0f && n >= 7 ? 5 : 0;
++      if (at) {
++        unsigned op = packet[at] | packet[at + 1] << 8;
++        unsigned alias = 0;
++        if (op == 0x200c && std::exchange(scan_alias, false)) alias = 0xfe29;
++        if (op == 0x200d && std::exchange(connect_alias, false)) alias = 0x2043;
++        if (alias) {
++          packet[at] = alias;
++          packet[at + 1] = alias >> 8;
++        }
++      }
++    }
++    return to_guest(packet, n);
++  }
++
++  void run() {
++    uint8_t packet[5 + 2048];
++    size_t have = 0;
++    while (true) {
++      pollfd fds[] = {{commands, POLLIN, 0}, {radio, POLLIN, 0}, {events, 0, 0}};
++      int r = poll(fds, 3, -1);
++      if (r < 0 && errno == EINTR) continue;
++      if (r < 0 || fds[2].revents) break;
++      if (fds[1].revents && !receive()) break;
++      if (!fds[0].revents) continue;
++      // H4: a command's header is 4 bytes, ACL data's 5.
++      size_t header = have && packet[0] == 2 ? 5 : 4;
++      size_t need = header;
++      if (have >= header) need += packet[0] == 2 ? packet[3] | packet[4] << 8 : packet[3];
++      ssize_t n = read(commands, packet + have, need - have);
++      if (n < 0 && errno == EINTR) continue;
++      if (n <= 0) break;
++      have += n;
++      if (packet[0] != 1 && packet[0] != 2) break;
++      header = packet[0] == 2 ? 5 : 4;
++      if (have < header) continue;
++      size_t length = packet[0] == 2 ? packet[3] | packet[4] << 8 : packet[3];
++      if (length > sizeof packet - header) break;
++      if (have < header + length) continue;
++      if (packet[0] == 1 ? !command(packet) : !to_radio(packet, have)) break;
++      have = 0;
++    }
++  }
++};
++
+ struct Transport { int commands, events; };
+ 
+ void* serve(void* opaque) {
+   auto* transport = static_cast<Transport*>(opaque);
+   const auto [commands, events] = *transport;
+   delete transport;
++  if (hci_passthrough) {
++    int radio = connect_panel();
++    if (radio >= 0) {
++      Relay{commands, events, radio}.run();
++      close(radio);
++    }
++    close(commands);
++    close(events);
++    return nullptr;
++  }
+   Controller state;
+   // On 24B156 Settings off resets and closes the transport. A subsequent
+   // power-on opens it afresh. Ordinary scan/filter changes must never bring
+diff --git a/kernel/bluetooth.h b/kernel/bluetooth.h
+index 117a502..a112bb2 100644
+--- a/kernel/bluetooth.h
++++ b/kernel/bluetooth.h
+@@ -9,6 +9,9 @@ namespace idroid::bluetooth {
+ // Set once before launchd, only for a boot with the optional Bluetooth link.
+ inline const char* socket_path = nullptr;
+ inline std::atomic<bool> wireless_iap{false};
++// --bluetooth-hci: the socket is a real controller, one H4 packet a message, instead of the
++// panel's high-level link. bluetoothd then does discovery, pairing and profiles itself.
++inline bool hci_passthrough = false;
+ inline bool daemon(const char* path) { return !strcmp(path, "/usr/sbin/bluetoothd"); }
+ bool supported(const char* machine, const char* build, const char* socket);
+ 
+diff --git a/kernel/main.cpp b/kernel/main.cpp
+index efc0033..a27bed3 100644
+--- a/kernel/main.cpp
++++ b/kernel/main.cpp
+@@ -65,7 +65,7 @@ void usage() {
+   fprintf(stderr,
+           "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
+           "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
+-          "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
++          "[--bluetooth-socket PATH] [--bluetooth-hci PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
+           "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
+           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
+           "[--p-cores PROGRAMS] [--e-cores PROGRAMS] "
+@@ -188,6 +188,10 @@ int main(int argc, char** argv) {
+       }
+     }
+     else if (!strcmp(argv[i], "--bluetooth-socket") && i + 1 < argc) bluetooth::socket_path = argv[++i];
++    else if (!strcmp(argv[i], "--bluetooth-hci") && i + 1 < argc) {
++      bluetooth::socket_path = argv[++i];
++      bluetooth::hci_passthrough = true;
++    }
+     else if (!strcmp(argv[i], "--carplay")) g_carplay = true;
+     else if (!strcmp(argv[i], "--carplay-bluetooth")) bluetooth::wireless_iap = true;
+     else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
+diff --git a/tests/host/bluetoothtest.cpp b/tests/host/bluetoothtest.cpp
+index b56dc30..a9a850b 100644
+--- a/tests/host/bluetoothtest.cpp
++++ b/tests/host/bluetoothtest.cpp
+@@ -48,6 +48,80 @@ static Bytes event(int fd) {
+   return data;
+ }
+ 
++// --bluetooth-hci: the far end of the socket is the radio.
++static void passthrough(int server) {
++  hci_passthrough = true;
++  int commands = open_endpoint(true, O_WRONLY);
++  int events = open_endpoint(false, O_RDONLY);
++  assert(commands >= 0 && events >= 0);
++  assert(ready(server));
++  int radio = accept(server, nullptr, nullptr);
++  assert(radio >= 0);
++  auto from_guest = [&] {
++    Bytes b(2048);
++    assert(ready(radio));
++    ssize_t n = recv(radio, b.data(), b.size(), 0);
++    assert(n > 0);
++    b.resize(n);
++    return b;
++  };
++  auto from_radio = [&](const Bytes& b) {
++    assert(send(radio, b.data(), b.size(), 0) == static_cast<ssize_t>(b.size()));
++  };
++
++  // Standard commands reach the radio untouched, however they are split.
++  send_bytes(commands, {1, 0x03, 0x0c});
++  send_bytes(commands, {0});
++  assert((from_guest() == Bytes{1, 0x03, 0x0c, 0}));
++  from_radio({4, 0x0e, 4, 1, 0x03, 0x0c, 0});
++  assert((event(events) == Bytes{4, 0x0e, 4, 1, 0x03, 0x0c, 0}));
++
++  // Identity is answered here, with LE encryption added.
++  send_bytes(commands, {1, 0x02, 0x10, 0});
++  Bytes e = event(events);
++  assert(e.size() == 71 && !e[6] && (e[7 + 28] & 0x0f) == 0x0f);
++  send_bytes(commands, {1, 0x03, 0x20, 0});
++  e = event(events);
++  assert(!e[6] && e[7] == 1);
++  send_bytes(commands, {1, 0x01, 0xfc, 6, 1, 2, 3, 4, 5, 6});
++  e = event(events);
++  assert(e[4] == 0x01 && e[5] == 0xfc && !e[6]);
++
++  // Apple's scan enable becomes the standard one, and its answer back.
++  send_bytes(commands, {1, 0x29, 0xfe, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0});
++  assert((from_guest() == Bytes{1, 0x0c, 0x20, 2, 1, 0}));
++  from_radio({4, 0x0e, 4, 1, 0x0c, 0x20, 0});
++  assert((event(events) == Bytes{4, 0x0e, 4, 1, 0x29, 0xfe, 0}));
++
++  // Extended Create Connection becomes the legacy command.
++  send_bytes(commands, {1, 0x43, 0x20, 26, 0, 1, 0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 1,
++                        0x60, 0, 0x30, 0, 0x18, 0, 0x28, 0, 0, 0, 0xf4, 1, 0, 0, 0, 0});
++  assert((from_guest() == Bytes{1, 0x0d, 0x20, 25, 0x60, 0, 0x30, 0, 0, 0,
++                                0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 1,
++                                0x18, 0, 0x28, 0, 0, 0, 0xf4, 1, 0, 0, 0, 0}));
++  from_radio({4, 0x0f, 4, 0, 1, 0x0d, 0x20});
++  assert((event(events) == Bytes{4, 0x0f, 4, 0, 1, 0x43, 0x20}));
++
++  // ACL data both ways, longer than the panel's link carries. Vendor events stay out.
++  Bytes acl{2, 1, 0, 0x90, 0x01};
++  acl.resize(5 + 400, 0x5a);
++  send_bytes(commands, acl);
++  assert(from_guest() == acl);
++  from_radio({4, 0xff, 1, 0});
++  from_radio(acl);
++  Bytes got(acl.size());
++  assert(ready(events) && read(events, got.data(), got.size()) == static_cast<ssize_t>(got.size()));
++  assert(got == acl);
++
++  close(commands);
++  assert(ready(radio));
++  char c;
++  assert(recv(radio, &c, 1, 0) == 0);
++  close(radio);
++  close(events);
++  hci_passthrough = false;
++}
++
+ int main() {
+   signal(SIGPIPE, SIG_IGN);
+   assert(!socket_path && daemon("/usr/sbin/bluetoothd") && !daemon("/tmp/bluetoothd"));
+@@ -723,6 +797,7 @@ int main() {
+   assert(!ready(rx, 25));
+   close(rx);
+   close(tx);
++  passthrough(server);
+   close(server);
+   assert(!unlink(socket_path) && !rmdir(dir));
+   puts("bluetoothtest: ok");

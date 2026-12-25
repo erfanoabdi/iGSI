@@ -317,9 +317,11 @@ void chooseSystem(const System& s) {
         return;
     }
     const long long have = igsi::availableFor(gDir, igsi::systemDir(gDir, s));
-    // An unfinished install's files are freed before it starts over: igsi-setup decides.
+    // An unfinished install's files, and a replaced root's, are freed before it starts over:
+    // igsi-setup decides.
     const std::string dir = igsi::systemDir(gDir, s);
-    if (have < s.needed && access((dir + "/root.new").c_str(), F_OK) != 0) {
+    if (have < s.needed && access((dir + "/root.new").c_str(), F_OK) != 0 &&
+        access((dir + "/root.old").c_str(), F_OK) != 0) {
         ui::confirm("Not Enough Storage",
                     std::string(s.name) + " needs " + rounded(s.needed) + ", and " +
                     rounded(have / 100000000 * 100000000) + " is free.",
@@ -338,7 +340,11 @@ void systemsScreen() {
                   ui::fonts().footnote);
     lv_obj_t* c = ui::card(p.body);
     for (const auto& s : igsi::kSystems) {
-        const std::string right = !installed(s)      ? LV_SYMBOL_RIGHT
+        std::error_code e;
+        const std::filesystem::path firmware = igsi::systemDir(gDir, s) + "/firmware";
+        const bool begun = std::filesystem::exists(firmware, e) &&
+                           !std::filesystem::is_empty(firmware, e) && !e;
+        const std::string right = !installed(s)      ? begun ? "Unfinished" : LV_SYMBOL_RIGHT
                                   : s.key == gActive ? "In Use"
                                                      : "Installed";
         ui::row(c, std::string(s.name) + " " + s.version, right, [&s] { chooseSystem(s); },
@@ -385,18 +391,20 @@ void installScreen() {
                   "where it stopped.",
                   ui::fonts().footnote);
     lv_obj_t* action = ui::button(p.footer, "Pause", [] {
+        if (gSetup.finishing()) return;
         if (gSetup.running()) {
             gSetup.stop();
         } else {
             startSetup();
         }
     });
-    ui::button(p.footer, "Wi-Fi", [] {
+    lv_obj_t* wifi = ui::button(p.footer, "Wi-Fi", [] {
+        if (gSetup.finishing()) return;
         gSetup.stop();
         wifiScreen();
     }, false);
 
-    show([what, bar, detail, problem, action] {
+    show([what, bar, detail, problem, action, wifi] {
         gSetup.poll();
         if (gSetup.done) {
             setActive(*gSystem);
@@ -430,7 +438,8 @@ void installScreen() {
             // Each step's share of the whole, roughly by how long it takes.
             static const struct { const char* name; int from, to; } kSteps[] = {
                     {"system", 0, 620}, {"cryptex", 620, 900}, {"cache", 900, 930},
-                    {"registry", 930, 940}, {"data", 940, 1000}};
+                    {"registry", 930, 940}, {"data", 940, 1000},
+                    {"finish", 1000, 1000}};
             for (const auto& s : kSteps) {
                 if (gSetup.step != s.name) continue;
                 double part = 0;
@@ -453,6 +462,9 @@ void installScreen() {
         } else if (!gSetup.retry.empty()) {
             title = "Waiting for the Network…";
             trouble = gSetup.retry;
+        }
+        for (lv_obj_t* b : {action, wifi}) {
+            lv_obj_set_style_opa(b, gSetup.finishing() ? LV_OPA_30 : LV_OPA_COVER, 0);
         }
         lv_label_set_text(what, title.c_str());
         lv_bar_set_value(bar, value, LV_ANIM_OFF);
