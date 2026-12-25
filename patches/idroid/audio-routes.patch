@@ -1,5 +1,5 @@
 diff --git a/guest/audio/idroid_audio.c b/guest/audio/idroid_audio.c
-index 9b3dcc2e..181073a7 100644
+index 9b3dcc2e..dbf485a7 100644
 --- a/guest/audio/idroid_audio.c
 +++ b/guest/audio/idroid_audio.c
 @@ -50,15 +50,18 @@ enum { kSpeaker, kDeviceCount };
@@ -40,7 +40,7 @@ index 9b3dcc2e..181073a7 100644
      gSpeakerChannels = 4;
      gSpeakerFormat = kStereoFormat;
      gSpeakerFormat.mChannelsPerFrame = 4;
-@@ -282,6 +289,22 @@ static float category_volume(CFStringRef category) {
+@@ -282,6 +289,36 @@ static float category_volume(CFStringRef category) {
  
  static float system_volume(void) { return category_volume(kVolumeValueKey); }
  
@@ -55,15 +55,29 @@ index 9b3dcc2e..181073a7 100644
 +
 +static atomic_bool gSpeakerRunning, gReceiverRunning;
 +
++// iOS's level for the route that plays, where that is not the speaker; -1: not known.
++static _Atomic float gRouteVolume = -1;
++
 +// The receiver has the output while it alone runs: the two share one link to the host.
-+static void receiver_report(void) {
-+  volume_report(kReceiverBase + (atomic_load(&gReceiverRunning) && !atomic_load(&gSpeakerRunning)));
++static bool receiver_active(void) { return atomic_load(&gReceiverRunning) && !atomic_load(&gSpeakerRunning); }
++
++static void receiver_report(void) { volume_report(kReceiverBase + receiver_active()); }
++
++// The level of what the host plays: iOS keeps one for each route.
++static float media_volume(void) {
++  const float route = atomic_load(&gRouteVolume);
++  return receiver_active() && route >= 0 ? route : gVolume;
++}
++
++static void media_report(void) {
++  const float v = media_volume();
++  if (v >= 0) volume_report(v);
 +}
 +
  // Setting it is MediaExperience's too: the preference file alone is mediaserverd's to write.
  static id gAVController;
  static bool gAVTried;
-@@ -320,15 +343,67 @@ static void haptic_retry(void) {
+@@ -320,16 +357,84 @@ static void haptic_retry(void) {
  // carries 2 + level, so that ikernel passes it on as any volume and the host tells the two apart.
  // The media level follows it: ikernel replays the last record to a host that comes back.
  #define kCallVolumeBase 2.0f
@@ -76,6 +90,7 @@ index 9b3dcc2e..181073a7 100644
 -  if (gCallVolume >= 0 && d <= 0.002f) return;
 -  gCallVolume = v;
 -  volume_report(kCallVolumeBase + v);
+-  if (gVolume >= 0) volume_report(gVolume);
 +extern void* objc_autoreleasePoolPush(void);
 +extern void objc_autoreleasePoolPop(void*);
 +
@@ -99,7 +114,10 @@ index 9b3dcc2e..181073a7 100644
 +    volume_report(kCallVolumeBase + gStoredVolume);
 +    told = true;
 +  }
-+  if (av_ready()) {
++  // Not while audiomxd is still coming up: the controller is its own, and is asked once.
++  static int polls;
++  if (polls < 40) polls++;  // half a second each
++  if (polls == 40 && av_ready()) {
 +    float v = -1;
 +    CFStringRef category = NULL;
 +    const SEL get = sel_registerName("getActiveCategoryVolume:andName:");
@@ -112,14 +130,27 @@ index 9b3dcc2e..181073a7 100644
 +      told = true;
 +    }
 +    if (!call) gCallVolume = -1;  // the next call says its level anew
++    if (!call && receiver_active() && v >= 0 && v <= 1 && v != atomic_load(&gRouteVolume)) {
++      atomic_store(&gRouteVolume, v);
++      told = true;
++    }
 +    // The speaker button: in a call, the route the button shows.
 +    int speaker = 0;
 +    CFStringRef* key = (CFStringRef*)dlsym(RTLD_DEFAULT, "AVSystemController_ActiveAudioRouteAttribute");
 +    if (call && key && *key) {
 +      CFTypeRef route = ((CFTypeRef(*)(id, SEL, CFStringRef))objc_msgSend)(
 +          gAVController, sel_registerName("attributeForKey:"), *key);
-+      speaker = route && CFGetTypeID(route) == CFStringGetTypeID() &&
-+                CFStringCompare((CFStringRef)route, CFSTR("Speaker"), 0) == kCFCompareEqualTo;
++      if (route && CFGetTypeID(route) == CFStringGetTypeID()) {
++        // "Speaker", or with the microphone's name as "SpeakerAndMicrophone".
++        speaker = CFStringFind((CFStringRef)route, CFSTR("Speaker"), 0).location != kCFNotFound;
++        static char last[64];
++        char name[64] = "";
++        CFStringGetCString((CFStringRef)route, name, sizeof name, kCFStringEncodingUTF8);
++        if (strcmp(name, last) != 0) {
++          strlcpy(last, name, sizeof last);
++          os_log(gLog, "the call's route: %{public}s", name);
++        }
++      }
 +    }
 +    if (speaker != gCallSpeaker) {
 +      gCallSpeaker = speaker;
@@ -129,7 +160,7 @@ index 9b3dcc2e..181073a7 100644
 +    }
 +  }
 +  // The media level follows: ikernel replays the last record to a host that comes back.
-+  if (told && gVolume >= 0) volume_report(gVolume);
++  if (told) media_report();
 +}
 +
 +// A host that has just connected knows nothing.
@@ -137,10 +168,11 @@ index 9b3dcc2e..181073a7 100644
 +  receiver_report();
 +  gCallVolume = gStoredVolume = -1;
 +  gCallSpeaker = -1;
-   if (gVolume >= 0) volume_report(gVolume);
++  media_report();
  }
  
-@@ -353,6 +428,7 @@ static void* volume_reader(void* arg) {
+ // Half a second's pace: the HUD and the players change it, no notification comes to a HAL
+@@ -353,6 +458,7 @@ static void* volume_reader(void* arg) {
            float v;
            memcpy(&magic, r, 4);
            memcpy(&v, r + 4, 4);
@@ -148,7 +180,7 @@ index 9b3dcc2e..181073a7 100644
            if (magic == kVolumeMagic && v >= 0 && v <= 1) {
              float d = v > gVolume ? v - gVolume : gVolume - v;
              if (gVolume < 0 || d > 0.002f) {
-@@ -366,13 +442,15 @@ static void* volume_reader(void* arg) {
+@@ -366,13 +472,15 @@ static void* volume_reader(void* arg) {
        struct timespec ts = {0, 500 * 1000 * 1000};
        nanosleep(&ts, NULL);
      }
@@ -157,7 +189,8 @@ index 9b3dcc2e..181073a7 100644
      float d = v > gVolume ? v - gVolume : gVolume - v;
      if (v >= 0 && (gVolume < 0 || d > 0.002f)) {
        gVolume = v;
-       volume_report(v);  // the phone follows
+-      volume_report(v);  // the phone follows
++      media_report();  // the phone follows
      }
 -    call_volume_poll();
 +    call_poll();
@@ -165,7 +198,7 @@ index 9b3dcc2e..181073a7 100644
    }
    return NULL;
  }
-@@ -422,17 +500,27 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+@@ -422,17 +530,27 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
    const AudioObjectID device[1] = {kObjDevice};
    const AudioObjectID stream[1] = {kObjStream};
  #else
@@ -199,7 +232,7 @@ index 9b3dcc2e..181073a7 100644
  #endif
    const bool present = input ? a->mScope == kAudioObjectPropertyScopeInput || a->mScope == kAudioObjectPropertyScopeGlobal
                               : output_side;
-@@ -455,6 +543,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+@@ -455,6 +573,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
  #if !IDROID_AUDIO_MAC
            if (wanted && CFEqual(wanted, kActuatorUID)) found = kObjActuator;
            if (wanted && mic_available() && CFEqual(wanted, kMicUID)) found = kObjInput;
@@ -207,7 +240,7 @@ index 9b3dcc2e..181073a7 100644
  #endif
            PUT(AudioObjectID, found);
          }
-@@ -478,6 +567,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+@@ -478,6 +597,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
        break;
      case kObjInput:
      case kObjActuator:
@@ -215,7 +248,7 @@ index 9b3dcc2e..181073a7 100644
  #endif
      case kObjDevice:
        switch (a->mSelector) {
-@@ -504,7 +594,11 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+@@ -504,7 +624,11 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
          }
          case kAudioDevicePropertyDeviceCanBeDefaultDevice:
          case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
@@ -228,7 +261,7 @@ index 9b3dcc2e..181073a7 100644
          case kAudioDevicePropertyLatency:
          case kAudioDevicePropertySafetyOffset: PUT(UInt32, 0);
  #if IDROID_AUDIO_MAC
-@@ -583,6 +677,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+@@ -583,6 +707,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
      case kObjStream:
  #if !IDROID_AUDIO_MAC
      case kObjActuatorStream:
@@ -236,7 +269,7 @@ index 9b3dcc2e..181073a7 100644
      case kObjMic:
  #endif
        switch (a->mSelector) {
-@@ -597,7 +692,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
+@@ -597,7 +722,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
            PUT(UInt32, kAudioStreamTerminalTypeSpeaker);
  #else
            PUT(UInt32, input ? kAudioStreamTerminalTypeMicrophone :
@@ -246,7 +279,7 @@ index 9b3dcc2e..181073a7 100644
  #endif
          case kAudioStreamPropertyStartingChannel: PUT(UInt32, 1);
          case kAudioStreamPropertyLatency: PUT(UInt32, 0);
-@@ -683,9 +779,9 @@ static bool settable(AudioObjectID object, AudioObjectPropertySelector selector)
+@@ -683,9 +809,9 @@ static bool settable(AudioObjectID object, AudioObjectPropertySelector selector)
    if (object == kObjMute) return selector == kAudioBooleanControlPropertyValue;
  #else
    if ((object == kObjInput || object == kObjMic) && !mic_available()) return false;
@@ -258,7 +291,7 @@ index 9b3dcc2e..181073a7 100644
      return selector == kAudioStreamPropertyIsActive || selector == kAudioStreamPropertyVirtualFormat ||
             selector == kAudioStreamPropertyPhysicalFormat;
  #endif
-@@ -906,6 +1002,7 @@ static int device_index(AudioObjectID device) {
+@@ -906,6 +1032,7 @@ static int device_index(AudioObjectID device) {
    return device == kObjDevice ? kSpeaker : -1;
  #else
    if (device == kObjInput) return mic_available() ? kInput : -1;
@@ -266,33 +299,37 @@ index 9b3dcc2e..181073a7 100644
    return device == kObjDevice ? kSpeaker : device == kObjActuator ? kActuator : -1;
  #endif
  }
-@@ -928,6 +1025,12 @@ static OSStatus StartIO(AudioServerPlugInDriverRef driver, AudioObjectID device,
+@@ -928,6 +1055,14 @@ static OSStatus StartIO(AudioServerPlugInDriverRef driver, AudioObjectID device,
    }
    UInt32 n = gIOClients[i];
    pthread_mutex_unlock(&gLock);
 +#if !IDROID_AUDIO_MAC
 +  if (i == kSpeaker || i == kReceiver) {
 +    atomic_store(i == kSpeaker ? &gSpeakerRunning : &gReceiverRunning, true);
++    atomic_store(&gRouteVolume, -1);
 +    receiver_report();  // before the first samples
++    media_report();
 +  }
 +#endif
    os_log(gLog, "device %u: IO started (client %u, %u running)", device, client, n);
    return kAudioHardwareNoError;
  }
-@@ -939,6 +1042,12 @@ static OSStatus StopIO(AudioServerPlugInDriverRef driver, AudioObjectID device,
+@@ -939,6 +1074,14 @@ static OSStatus StopIO(AudioServerPlugInDriverRef driver, AudioObjectID device,
    if (gIOClients[i]) --gIOClients[i];
    UInt32 n = gIOClients[i];
    pthread_mutex_unlock(&gLock);
 +#if !IDROID_AUDIO_MAC
 +  if ((i == kSpeaker || i == kReceiver) && n == 0) {
 +    atomic_store(i == kSpeaker ? &gSpeakerRunning : &gReceiverRunning, false);
++    atomic_store(&gRouteVolume, -1);
 +    receiver_report();
++    media_report();
 +  }
 +#endif
    os_log(gLog, "device %u: IO stopped (client %u, %u running)", device, client, n);
    return kAudioHardwareNoError;
  }
-@@ -1013,6 +1122,12 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
+@@ -1013,6 +1156,12 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
        atomic_store(&gHapticGone, true);
      return kAudioHardwareNoError;
    }

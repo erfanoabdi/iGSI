@@ -85,7 +85,7 @@ class AudioserverPolicy : public Policy {
         check(pairs.c_str(), AudioSystem::setParameters(String8(pairs.c_str())));
     }
 
-    void preferSco(const std::string& address) override {
+    void prefer(Output output, const std::string& address) override {
         audio_attributes_t voice = AUDIO_ATTRIBUTES_INITIALIZER;
         voice.usage = AUDIO_USAGE_VOICE_COMMUNICATION;
         voice.content_type = AUDIO_CONTENT_TYPE_SPEECH;
@@ -95,14 +95,17 @@ class AudioserverPolicy : public Policy {
             check("the strategy for calls", status);
             return;
         }
-        if (address.empty()) {
+        if (output == Output::kDefault) {
             // An error where there was none to clear.
             AudioSystem::clearDevicesRoleForStrategy(strategy, DEVICE_ROLE_PREFERRED);
         } else {
-            check("preferring the headset",
-                  AudioSystem::setDevicesRoleForStrategy(
-                          strategy, DEVICE_ROLE_PREFERRED,
-                          {AudioDeviceTypeAddr(AUDIO_DEVICE_OUT_BLUETOOTH_SCO_HEADSET, address)}));
+            const audio_devices_t type = output == Output::kSco
+                                                 ? AUDIO_DEVICE_OUT_BLUETOOTH_SCO_HEADSET
+                                                 : AUDIO_DEVICE_OUT_SPEAKER;
+            // No address matches the vendor's speaker, whatever it calls it.
+            check(output == Output::kSco ? "preferring the headset" : "preferring the speaker",
+                  AudioSystem::setDevicesRoleForStrategy(strategy, DEVICE_ROLE_PREFERRED,
+                                                         {AudioDeviceTypeAddr(type, address)}));
         }
     }
 

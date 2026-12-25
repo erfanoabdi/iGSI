@@ -259,6 +259,7 @@ int main() {
             state.muted = base::GetProperty(calls::kMuteProperty, "") == "1";
             state.callVolume =
                     calls::parseCallVolume(base::GetProperty(calls::kCallVolumeProperty, ""));
+            state.speaker = base::GetProperty(calls::kSpeakerProperty, "") == "1";
             state.wired = calls::parseWired(base::GetProperty(calls::kWiredProperty, ""));
             call.apply(state, calls::audioserverPolicy());
         }
