@@ -7,7 +7,7 @@
 // then the SIM card's, and iOS uses it as any other. iOS itself has no modem: no calls, no SMS.
 //
 //   persist.igsi.cellular=1          status (the build's default; powers the radio on for a card)
-//   persist.igsi.cellular.data=1     mobile data too (HAL in AIDL)
+//   persist.igsi.cellular.data=1     mobile data too
 //   persist.igsi.cellular.roaming=1  ... while roaming too
 //   persist.igsi.cellular.slot=2     ... over the second SIM card (needed where there are two)
 //   persist.igsi.cellular.apn=NAME   ... through this APN, not the one of /product/etc
@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
     const char* kind = "AIDL";
     if (!radio) {
         radio = hidlRadio();
-        kind = "HIDL, status only";
+        kind = "HIDL";
     }
     if (!radio) {
         ALOGE("no radio HAL");
