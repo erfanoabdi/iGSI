@@ -2,6 +2,7 @@
 // QMI in QMUX frames, as iOS's CommCenter speaks to a Qualcomm modem, and the answers of the
 // control service. Pure: modem/qmux_test.cpp.
 #pragma once
+#include <bitset>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -13,7 +14,7 @@ using Bytes = std::vector<uint8_t>;
 
 constexpr uint8_t kCtl = 0, kWds = 1, kDms = 2, kNas = 3, kWms = 5, kVoice = 9, kUim = 11;
 // Error numbers of QMI's result TLV.
-constexpr uint16_t kQmiInvalidArgument = 48, kQmiInvalidCommand = 71, kQmiInformationUnavailable = 74;
+constexpr uint16_t kQmiClientIdsExhausted = 5, kQmiInvalidArgument = 48, kQmiInvalidCommand = 71, kQmiInformationUnavailable = 74;
 
 struct Message {
     uint8_t service = 0, client = 0;
@@ -118,18 +119,30 @@ class Control {
                     result(r.tlvs, kQmiInvalidArgument);
                     break;
                 }
+                // The lowest id the service has free; 0 and 255 are not clients'.
+                uint8_t id = 1;
+                while (id < 255 && clients_[service[0]][id]) id++;
+                if (id == 255) {
+                    result(r.tlvs, kQmiClientIdsExhausted);
+                    break;
+                }
+                clients_[service[0]].set(id);
                 result(r.tlvs);
-                tlv(r.tlvs, 0x01, {service[0], ++clients_[service[0]]});
+                tlv(r.tlvs, 0x01, {service[0], id});
                 break;
             }
             case 0x0023: {  // release client id
                 result(r.tlvs);
                 const Bytes id = find(request.tlvs, 0x01);
+                if (id.size() == 2) clients_[id[0]].reset(id[1]);
                 if (!id.empty()) tlv(r.tlvs, 0x01, id);
                 break;
             }
+            case 0x0027:  // sync: the host starts over, with no clients
+                for (auto& service : clients_) service.reset();
+                result(r.tlvs);
+                break;
             case 0x0026:  // set data format
-            case 0x0027:  // sync
             case 0x0028:  // set event report
             case 0x0029:  // set power save configuration
             case 0x002a:  // set power save mode
@@ -142,7 +155,7 @@ class Control {
     }
 
   private:
-    uint8_t clients_[256] = {};
+    std::bitset<256> clients_[256];
 };
 
 }  // namespace igsi::modem
