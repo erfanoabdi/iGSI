@@ -226,6 +226,10 @@ std::unique_ptr<Source> find_source(ACameraManager* manager, int lens) {
     return found ? std::move(found) : std::move(logical);
 }
 
+// Telephoto cameras that broke (a vendor's HAL can die of one): left alone while this process
+// lives. g_camera's.
+std::set<std::string> g_broken;
+
 // The back camera's telephoto lenses beyond `main`, ascending: cameras of their own; without
 // one, a logical camera with a telephoto sensor that is no camera of its own behind it. Each has
 // to stream the preview's size, turned as the main camera's is, for the guest keeps its sizes.
@@ -252,7 +256,7 @@ std::vector<Tele> find_teles(ACameraManager* manager, const Source& main, Size p
     // What a camera can stand in with; nullptr if it cannot.
     auto usable = [&](const char* id) -> std::unique_ptr<Source> {
         auto info = characteristics(manager, id);
-        if (!info || id == main.id) return nullptr;
+        if (!info || id == main.id || g_broken.count(id)) return nullptr;
         const auto facing = info->get(ACAMERA_LENS_FACING);
         if (facing.count == 0 || facing.data.u8[0] != ACAMERA_LENS_FACING_BACK ||
             !info->has_u8(ACAMERA_REQUEST_AVAILABLE_CAPABILITIES,
@@ -280,8 +284,10 @@ std::vector<Tele> find_teles(ACameraManager* manager, const Source& main, Size p
             size_t count = 0;
             const char* const* physical = nullptr;
             if (!s || ACameraMetadata_isLogicalMultiCamera(s->info->data, &count, &physical) ||
-                s->still.width < 1920 || reach(*s->info) < kTeleRatio * own) {
-                continue;  // still below 1920: a macro or depth camera
+                std::none_of(s->sizes.begin(), s->sizes.end(),
+                             [](Size size) { return size.width >= 1920; }) ||
+                reach(*s->info) < kTeleRatio * own) {
+                continue;  // nothing 1920 wide: a macro or depth camera
             }
             const float from = reach(*s->info) / own;
             add(*s, from, 1.0f / from);
@@ -428,6 +434,7 @@ struct Stream {
     std::atomic<float> guest_zoom{0};  // asked for on a zoom connection, 0 for none
     std::atomic<float> max_zoom{-1};
     std::atomic<int> stills{0};  // still captures whose picture is to come
+    std::atomic<bool> framed{false};  // a picture has come since the camera was opened
 
     // Told the guest once, at its first open, and kept for every open after.
     std::string camera_id;
@@ -615,6 +622,7 @@ void on_image(void* context, AImageReader* reader) {
             if (!write_full(s.fd, r.frame.data(), r.frame.size())) s.cut();
         }
         if (r.still) s.stills--;
+        s.framed = true;
         s.retries = 0;
         s.errors = 0;
         s.wakes = 0;
@@ -821,14 +829,17 @@ void torch_command(Stream& s) {
     if (!s.lost && !write_full(s.torch_fd, &on, 1)) s.detach_torch();
 }
 
-bool open_camera(ACameraManager* manager, Stream& s);
-
-// A telephoto camera that does not work is left out for the rest of the stream.
-bool without_tele(ACameraManager* manager, Stream& s) {
-    ALOGW("telephoto camera %s failed", s.teles[s.tele].id.c_str());
+// A telephoto camera that does not work is left out: for good where it is broken, else for the
+// rest of the stream. The main camera comes back by the retries of a lost one, which wait out a
+// HAL that died of it. Returns false, for open_camera.
+bool without_tele(Stream& s, bool broken) {
+    const std::string& id = s.teles[s.tele].id;
+    ALOGW("telephoto camera %s failed", id.c_str());
+    if (broken) g_broken.insert(id);
     s.teles[s.tele].failed = true;
     s.tele = -1;
-    return open_camera(manager, s);
+    s.errors = 0;
+    return false;
 }
 
 // Opens the camera and starts the preview. False with s.dead set is for good.
@@ -836,12 +847,14 @@ bool open_camera(ACameraManager* manager, Stream& s) {
     s.release(true);
     s.lost = false;
     s.available = false;
+    s.framed = false;
     allow_user();
     // The guest has its sizes from the first open: the same camera from then on.
     s.source = find_source(manager, s.lens);
     if (!s.source || (!s.camera_id.empty() && s.camera_id != s.source->id)) {
         ALOGW("no camera for lens %d", s.lens);
-        s.dead = true;
+        // None at all once the guest has had it: the HAL may be restarting.
+        s.dead = s.source || s.camera_id.empty();
         return false;
     }
     if (s.torch_fd < 0 && s.source->info->has_u8(ACAMERA_FLASH_INFO_AVAILABLE,
@@ -853,7 +866,7 @@ bool open_camera(ACameraManager* manager, Stream& s) {
         const Tele& t = s.teles[s.tele];
         auto info = characteristics(manager, t.id.c_str());
         auto source = info ? make_source(t.id.c_str(), std::move(info), t.zoom) : nullptr;
-        if (!source) return without_tele(manager, s);
+        if (!source) return without_tele(s, false);
         s.source = std::move(source);
     }
     const Metadata& info = *s.source->info;
@@ -879,7 +892,9 @@ bool open_camera(ACameraManager* manager, Stream& s) {
     if (status != ACAMERA_OK) {
         ALOGW("cannot open camera %s: %d", s.source->id.c_str(), status);
         s.device = nullptr;
-        return s.tele >= 0 ? without_tele(manager, s) : false;
+        const bool busy = status == ACAMERA_ERROR_CAMERA_IN_USE ||
+                          status == ACAMERA_ERROR_MAX_CAMERA_IN_USE;
+        return s.tele >= 0 ? without_tele(s, !busy) : false;
     }
 
     const bool first = s.sent_preview.empty();
@@ -901,16 +916,18 @@ bool open_camera(ACameraManager* manager, Stream& s) {
             ok = configure(s, preview, still, with_still);
         }
     }
-    // Preview alone, unless the guest has been told of a larger still stream.
-    if (!ok && with_still && first) {
+    // Preview alone, unless the guest has been told of a larger still stream that this camera
+    // should have. A telephoto one's stills are scaled anyway (on_image).
+    if (!ok && with_still && (first || s.tele >= 0)) {
         with_still = false;
         still = preview;
         ok = configure(s, preview, still, false);
     }
-    if (!ok && s.tele >= 0) return without_tele(manager, s);
+    if (!ok && s.tele >= 0) return without_tele(s, true);
     if (!ok) {
         ALOGW("cannot configure camera %s", s.source->id.c_str());
-        s.dead = true;  // as it would fail again
+        // As it would fail again; with a telephoto lens about, the HAL may only be restarting.
+        s.dead = first || s.teles.empty();
         return false;
     }
 
@@ -1045,11 +1062,9 @@ void serve_stream(int fd, int lens) {
             }
             if (paused) continue;
             if (s.lost) {
-                // An error of a telephoto camera's: the main one from here on.
-                if (s.tele >= 0 && s.errors > 0) {
-                    s.teles[s.tele].failed = true;
-                    s.errors = 0;
-                }
+                // A telephoto camera with an error, or without a single picture: the main one
+                // from here on.
+                if (s.tele >= 0 && (s.errors > 0 || !s.framed)) without_tele(s, s.errors > 0);
                 // The guest stays: iOS does not reconnect a cut stream.
                 s.release();
                 if (retry_at == 0) {

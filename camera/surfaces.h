@@ -35,7 +35,7 @@ struct Picture {
 };
 
 // The picture at another size, as I420 in `out`: for a still from a sensor with fewer pixels than
-// the guest was told. `p` again if that fails.
+// the guest was told. Black if that fails: the size is what the guest's stream is read by.
 inline Picture scale_picture(const Picture& p, int width, int height, std::vector<uint8_t>& out,
                              std::vector<uint8_t>& scratch) {
     const int w = p.width, h = p.height;
@@ -52,7 +52,8 @@ inline Picture scale_picture(const Picture& p, int width, int height, std::vecto
                                  w / 2, v, w / 2, w, h) != 0 ||
         libyuv::I420Scale(y, w, u, w / 2, v, w / 2, w, h, to_y, width, to_u, width / 2, to_v,
                           width / 2, width, height, libyuv::kFilterBilinear) != 0) {
-        return p;
+        memset(to_y, 0, static_cast<size_t>(width) * height);
+        memset(to_u, 128, out.size() - static_cast<size_t>(width) * height);
     }
     return {to_y, to_u, to_v, width, 1, width / 2, 1, width / 2, 1, width, height, p.rotation};
 }
