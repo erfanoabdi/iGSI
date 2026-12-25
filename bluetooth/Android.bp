@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// igsi-bluetooth: the Bluetooth HCI HAL for iOS's own Bluetooth stack.
+cc_binary {
+    name: "igsi-bluetooth",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["bluetoothd.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    static_libs: ["android.hardware.bluetooth-V1-ndk"],
+    shared_libs: [
+        "android.hardware.bluetooth@1.0",
+        "android.hidl.manager@1.0",
+        "libbase",
+        "libbinder_ndk",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+    init_rc: ["igsi-bluetooth.rc"],
+}
+
+cc_test_host {
+    name: "igsi-bluetooth-test",
+    srcs: ["connections_test.cpp"],
+    gtest: false,
+    cflags: ["-Wall", "-Werror", "-UNDEBUG"],
+}

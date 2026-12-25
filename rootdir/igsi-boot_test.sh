@@ -90,7 +90,7 @@ for unknown in "" nonsense; do
     has '--phone-display 1170x2598@3 ' iOS
     has 'CA_VIBRANT_CLAMP_LIMIT=1' iOS
     has '^fwprep job -root /data/igsi/root -island-fill no -lockscreen yes -packages' iOS
-    hasnt '--panel [0-9]\|--keyboard\|--gpu-not' iOS
+    hasnt '--panel [0-9]\|--keyboard\|--gpu-not\|--bluetooth-hci' iOS
 done
 [ "$(sums "$t/data")" = "$before" ] || fail "iOS: its data changed"
 [ "$(ls -A "$t/data")" = "$listed" ] || fail "iOS: new names in /data/igsi: $(ls -A "$t/data")"
@@ -132,7 +132,18 @@ homeview 1088 1088
 EOF
 [ ! -e "$t/data/pad/root/System/Library/VideoEncoders" ] || fail "pad: the iPhone's video encoder"
 [ -e "$t/data/root/System/Library/VideoEncoders" ] || fail "iOS: no video encoder"
+# Bluetooth: with a patched ikernel and a HAL, or the flag is not there.
+echo '# --bluetooth-hci' >>"$t/system_ext/bin/igsi/ikernel"
 run "" >/dev/null
+hasnt '--bluetooth-hci' 'iOS with no Bluetooth HAL'
+stub "$t/system_ext/bin/igsi-bluetooth" <<EOF
+#!/bin/sh
+[ "\$1" = --check ]
+EOF
+run pad >/dev/null
+hasnt '--bluetooth-hci' pad
+run "" >/dev/null
+has '--bluetooth-hci /data/igsi/tmp/bluetooth.sock' iOS
 [ ! -L "$t/data/volume.sock" ] || fail "iOS: another system's volume.sock is left"
 [ $failed = 0 ] && echo PASS
 exit $failed

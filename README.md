@@ -13,8 +13,8 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet: camera,
-Bluetooth.
+it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet:
+camera.
 
 ## Required patch
 
@@ -89,6 +89,13 @@ root:
 
 There is no network location: the first position can take minutes, outdoors.
 
+## Bluetooth
+
+iOS's own Bluetooth on the phone's controller, untested on hardware. Only for the iPhone's iOS. To
+turn it off, as root, from the next start of iOS:
+
+    setprop persist.igsi.bluetooth 0
+
 ## ADB
 
 **Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
@@ -105,6 +112,7 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
 | `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
 | `location/` | the phone's GNSS receiver as iOS's location |
+| `bluetooth/` | the phone's Bluetooth controller, through its HCI HAL, for iOS's own stack |
 | `haptics/` | iOS's haptics on the vibrator HAL |
 | `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
 | `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
