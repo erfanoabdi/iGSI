@@ -241,6 +241,9 @@ kernel)
     esac
     # The flashlight (torch/), for the iPhone and the iPad.
     case $S in "" | pad) args="$args --torch-socket $LOG/torch.sock" ;; esac
+    # iOS's video decoding on the phone's codecs (igsi-codecs): the iPhone's VideoToolbox only.
+    [ -n "$S" ] || [ "$(getprop persist.igsi.hwvideo)" = 0 ] ||
+        args="$args --avc-decoder --hevc-decoder"
     # As the app does where no camera is set up; the iPhone's is left as it was.
     [ -z "$S" ] || [ -f $H/root/System/Library/MediaCapture/ISP.mediacapture ] ||
         args="$args --gpu-not cameracaptured"
