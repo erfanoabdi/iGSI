@@ -22,6 +22,12 @@ PRODUCT_BUILD_PROP_OVERRIDES += \
     DeviceProduct=igsi_arm64 \
     LineageDesc="iGSI $(PLATFORM_VERSION) $(BUILD_ID)"
 
+# ro.product.{brand,device,manufacturer,model,name} are the phone's own, from its vendor partition:
+# init's default order takes this image's first. init reads the product partition last, so this
+# also replaces an order set by the vendor.
+PRODUCT_PRODUCT_PROPERTIES += \
+    ro.product.property_source_order=vendor,odm,product,system_ext,system
+
 # Nothing here runs Android apps or framework: SELinux is permissive on every build variant.
 # Needs patches/system_core applied to the source tree (patches/README).
 $(call soong_config_set,libinit,force_permissive,true)
