@@ -3,11 +3,14 @@
 # installs nothing; it only overrides them.
 LOCAL_PATH := $(call my-dir)
 
+# init.vndk-nodef.rc: the stock GSI rule that reboots to the bootloader when the vendor declares no
+# VNDK version, which no Android 15+ vendor does.
 include $(CLEAR_VARS)
 LOCAL_MODULE := IdroidRemovePackages
 LOCAL_MODULE_CLASS := APPS
 LOCAL_MODULE_TAGS := optional
 LOCAL_OVERRIDES_PACKAGES := \
+    init.vndk-nodef.rc \
     AccessibilityMenu \
     Aperture \
     AppSearchAiSealConfig \
