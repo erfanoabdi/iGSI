@@ -9,6 +9,7 @@ cc_binary {
     defaults: ["android.hardware.power-ndk_shared"],
     static_libs: ["android.system.suspend.control.internal-cpp"],
     shared_libs: [
+        "libaudiobase",
         "libaudioclient",
         "libbase",
         "libbinder",
