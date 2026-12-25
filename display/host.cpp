@@ -123,8 +123,8 @@ void setPanelPower(bool on) {
     std::lock_guard<std::mutex> hold(lock);
     if (on == powered) return;
     powered = on;
-    __system_property_set("igsi.screen", on ? "1" : "0");  // igsi-sleep (sleep/)
     igsi_link_set_powered(on);
+    __system_property_set("igsi.screen", on ? "1" : "0");  // igsi-location
     SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
     ALOGI("panel %s", on ? "on" : "off");
 }

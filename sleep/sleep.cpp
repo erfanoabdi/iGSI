@@ -8,8 +8,10 @@
 //
 // iOS stays awake while its screen is on, and after it is off: for a moment; while a charger
 // is connected (so adb over USB stays); while adb over Wi-Fi is on; while sound plays or the
-// microphone records; while the network is busy (downloads); and around iOS's alarms and
-// timers (schedule.h), for which the RTC wakes the phone.
+// microphone records; while the network is busy (downloads, over Wi-Fi or mobile data); while
+// an external screen is connected or the GNSS receiver runs; and around iOS's alarms and
+// timers (schedule.h), for which the RTC wakes the phone. A daemon whose work cannot be seen
+// from here takes a kernel wake lock of its own, best with a timeout.
 //
 //   persist.igsi.sleep=0           never suspend
 //   persist.igsi.sleep.charging=1  suspend on a charger too
@@ -28,6 +30,7 @@
 #include <binder/ProcessState.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <gui/SurfaceComposerClient.h>
 #include <linux/input.h>
 #include <log/log.h>
 #include <media/AudioSystem.h>
@@ -119,6 +122,16 @@ bool sound() {
     bool recording = false;
     android::AudioSystem::isSourceActive(AUDIO_SOURCE_VOICE_RECOGNITION, &recording);
     return recording;
+}
+
+// A second screen, unless the user has turned its use off (extdisplay/).
+bool externalScreen() {
+    if (GetProperty("persist.igsi.extdisplay", "") == "0") return false;
+    // Without the service, the client would wait for it.
+    if (android::defaultServiceManager()->checkService(String16("SurfaceFlingerAIDL")) == nullptr) {
+        return false;
+    }
+    return android::SurfaceComposerClient::getPhysicalDisplayIds().size() > 1;
 }
 
 uint64_t networkBytes() {
@@ -323,6 +336,11 @@ int main() {
             why = "charging";
         } else if (sound()) {
             why = "sound";
+        } else if (GetProperty("igsi.location.running", "") == "1") {
+            // igsi-location stops it with the screen, unless persist.igsi.location=always.
+            why = "location";
+        } else if (externalScreen()) {
+            why = "external screen";
         } else if (networkBusy()) {
             why = "network busy";
         } else {
