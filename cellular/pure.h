@@ -77,6 +77,19 @@ inline uint8_t bars(int rat, const Signal& s) {
     return 0;
 }
 
+// The card for mobile data, -1 for none: the one chosen (persist.igsi.cellular.slot, 1 or 2),
+// else the only one there is. With two, which one is to pay is the user's to say.
+inline int dataSlot(const bool (&present)[kSims], int chosen) {
+    if (chosen >= 1 && chosen <= kSims) return present[chosen - 1] ? chosen - 1 : -1;
+    int only = -1;
+    for (int i = 0; i < kSims; i++) {
+        if (!present[i]) continue;
+        if (only >= 0) return -1;
+        only = i;
+    }
+    return only;
+}
+
 // The name in UTF-8 with a NUL after it, cut between characters where it is too long.
 inline void putCarrier(const std::string& name, char (&out)[61]) {
     size_t end = name.size() < 60 ? name.size() : 60;
@@ -114,7 +127,11 @@ inline std::string unescape(const std::string& s) {
 }
 
 // The attributes of every <apn .../> of the file.
-inline std::vector<Attributes> parseApns(const std::string& xml) {
+inline std::vector<Attributes> parseApns(std::string xml) {
+    for (size_t from; (from = xml.find("<!--")) != std::string::npos;) {
+        const size_t to = xml.find("-->", from + 4);
+        xml.erase(from, to == std::string::npos ? to : to + 3 - from);
+    }
     std::vector<Attributes> out;
     size_t at = 0;
     while ((at = xml.find("<apn", at)) != std::string::npos) {

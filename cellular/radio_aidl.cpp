@@ -19,6 +19,7 @@ namespace {
 
 namespace radio = ::aidl::android::hardware::radio;
 using radio::AccessNetwork;
+using radio::RadioError;
 using radio::RadioIndicationType;
 using radio::RadioResponseInfo;
 using radio::RadioResponseType;
@@ -50,9 +51,9 @@ struct Response : Stub {
     std::shared_ptr<Service> service;
 
     void onInfo(const RadioResponseInfo& info) override { done(info, {}); }
-    void done(const RadioResponseInfo& info, std::any value) {
+    bool done(const RadioResponseInfo& info, std::any value) {
         if (info.type == RadioResponseType::SOLICITED_ACK_EXP) service->responseAcknowledgement();
-        replies->put(info.serial, static_cast<int>(info.error), std::move(value));
+        return replies->put(info.serial, static_cast<int>(info.error), std::move(value));
     }
     ScopedAStatus ok(const RadioResponseInfo& info, std::any value) {
         done(info, std::move(value));
@@ -101,7 +102,10 @@ using ModemResponse = Response<stubs::ModemResponse, IRadioModem>;
 struct DataResponse : Response<stubs::DataResponse, IRadioData> {
     ScopedAStatus setupDataCallResponse(const RadioResponseInfo& i,
                                         const SetupDataCallResult& v) override {
-        return ok(i, v);
+        // Connected after we gave up waiting: not to be left connected with nobody knowing.
+        if (!done(i, v) && i.error == RadioError::NONE)
+            service->deactivateDataCall(0, v.cid, DataRequestReason::NORMAL);
+        return ScopedAStatus::ok();
     }
     ScopedAStatus getDataCallListResponse(const RadioResponseInfo& i,
                                           const std::vector<SetupDataCallResult>& v) override {
@@ -113,7 +117,9 @@ template <class T>
 std::shared_ptr<T> service(int slot) {
     const std::string name = std::string(T::descriptor) + "/slot" + std::to_string(slot + 1);
     if (!AServiceManager_isDeclared(name.c_str())) return nullptr;
-    return T::fromBinder(::ndk::SpAIBinder(AServiceManager_waitForService(name.c_str())));
+    // The first is waited for; a second may be declared by a phone that has one card.
+    return T::fromBinder(::ndk::SpAIBinder(slot ? AServiceManager_checkService(name.c_str())
+                                                : AServiceManager_waitForService(name.c_str())));
 }
 
 struct Slot {
@@ -137,8 +143,12 @@ bool listen(const std::shared_ptr<Service>& s, Replies* replies) {
 // The value of an answer without error.
 template <class T>
 bool get(Slot& s, int32_t serial, const ScopedAStatus& sent, T* out) {
+    if (!sent.isOk()) {
+        s.replies.drop(serial);
+        return false;
+    }
     auto r = s.replies.take(serial);
-    if (!sent.isOk() || !r || r->error != 0 || !std::any_cast<T>(&r->value)) return false;
+    if (!r || r->error != 0 || !std::any_cast<T>(&r->value)) return false;
     *out = std::move(*std::any_cast<T>(&r->value));
     return true;
 }
@@ -156,9 +166,11 @@ class AidlRadio : public Radio {
             if (!listen<SimResponse, Indication<stubs::SimIndication, IRadioSim>>(s->sim, &s->replies) ||
                 !listen<NetworkResponse, Indication<stubs::NetworkIndication, IRadioNetwork>>(
                         s->network, &s->replies) ||
-                !listen<ModemResponse, Indication<stubs::ModemIndication, IRadioModem>>(s->modem,
-                                                                                    &s->replies))
+                !listen<ModemResponse, Indication<stubs::ModemIndication, IRadioModem>>(
+                        s->modem, &s->replies)) {
+                s.release();  // the HAL may hold the callbacks, and they this
                 break;
+            }
             if (s->data && !listen<DataResponse, Indication<stubs::DataIndication, IRadioData>>(
                                    s->data, &s->replies))
                 s->data = nullptr;
@@ -186,24 +198,20 @@ class AidlRadio : public Radio {
         if (card.cardState != CardStatus::STATE_PRESENT) return true;
         out->present = true;
 
-        const int app = card.gsmUmtsSubscriptionAppIndex;
-        if (app >= 0 && app < static_cast<int>(card.applications.size()) &&
-            card.applications[app].appState == AppStatus::APP_STATE_READY) {
-            n = s.replies.next();
-            get(s, n, s.sim->getImsiForApp(n, card.applications[app].aidPtr), &out->plmn);
-        }
-
         RegStateResult voice, data;
         n = s.replies.next();
         const bool haveVoice = get(s, n, s.network->getVoiceRegistrationState(n), &voice);
         n = s.replies.next();
         const bool haveData = get(s, n, s.network->getDataRegistrationState(n), &data);
+        if (!haveVoice && !haveData) return false;
         auto in = [](const RegStateResult& r) {
             return r.regState == RegState::REG_HOME || r.regState == RegState::REG_ROAMING;
         };
         const bool dataIn = haveData && in(data), voiceIn = haveVoice && in(voice);
         out->registered = dataIn || voiceIn;
-        out->roaming = dataIn && data.regState == RegState::REG_ROAMING;
+        out->dataRegistered = dataIn;
+        out->roaming = (haveData && data.regState == RegState::REG_ROAMING) ||
+                       (haveVoice && voice.regState == RegState::REG_ROAMING);
         out->rat = static_cast<int>(dataIn ? data.rat : voiceIn ? voice.rat : RadioTechnology::UNKNOWN);
         if (!out->registered) return true;
 
@@ -224,13 +232,28 @@ class AidlRadio : public Radio {
         return true;
     }
 
-    bool canData() const override { return !slots_.empty() && slots_[0]->data; }
+    bool canData(int slot) const override { return slots_[slot]->data != nullptr; }
+
+    std::string plmn(int slot) override {
+        Slot& s = *slots_[slot];
+        int32_t n = s.replies.next();
+        CardStatus card;
+        std::string digits;
+        if (!get(s, n, s.sim->getIccCardStatus(n), &card)) return "";
+        const int app = card.gsmUmtsSubscriptionAppIndex;
+        // Not ready: locked by its PIN, which is not ours to enter.
+        if (app < 0 || app >= static_cast<int>(card.applications.size()) ||
+            card.applications[app].appState != AppStatus::APP_STATE_READY)
+            return "";
+        n = s.replies.next();
+        get(s, n, s.sim->getImsiForApp(n, card.applications[app].aidPtr), &digits);
+        return digits;
+    }
 
     bool startData(int slot, const SimState& state, const Apn& apn, bool roaming,
                    DataCall* out) override {
         Slot& s = *slots_[slot];
         if (!s.data) return false;
-        dropAll(s);  // what an earlier run left in the modem
 
         DataProfileInfo profile;
         profile.apn = apn.apn;
@@ -243,7 +266,8 @@ class AidlRadio : public Radio {
         profile.enabled = true;
         profile.supportedApnTypesBitmap = static_cast<int>(radio::data::ApnTypes::DEFAULT);
         profile.preferred = true;
-        profile.persistent = true;
+        profile.persistent = false;  // the modem is not to connect by itself later
+        profile.infrastructureBitmap = DataProfileInfo::INFRASTRUCTURE_CELLULAR;  // no satellites
 
         int32_t n = s.replies.next();
         s.data->setDataAllowed(n, true);
@@ -308,6 +332,7 @@ class AidlRadio : public Radio {
 
     void stopData(int slot, int cid) override {
         Slot& s = *slots_[slot];
+        if (!s.data) return;
         const int32_t n = s.replies.next();
         s.data->deactivateDataCall(n, cid, DataRequestReason::NORMAL);
         s.replies.take(n);
@@ -317,15 +342,6 @@ class AidlRadio : public Radio {
     bool list(Slot& s, std::vector<SetupDataCallResult>* out) {
         const int32_t n = s.replies.next();
         return get(s, n, s.data->getDataCallList(n), out);
-    }
-    void dropAll(Slot& s) {
-        std::vector<SetupDataCallResult> calls;
-        if (!list(s, &calls)) return;
-        for (const auto& c : calls) {
-            const int32_t n = s.replies.next();
-            s.data->deactivateDataCall(n, c.cid, DataRequestReason::NORMAL);
-            s.replies.take(n);
-        }
     }
 
     std::vector<std::unique_ptr<Slot>> slots_;

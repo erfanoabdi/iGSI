@@ -14,6 +14,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <vector>
+
 #include "net.h"
 
 namespace igsi::cellular {
@@ -21,7 +23,7 @@ namespace {
 
 using android::net::INetd;
 
-constexpr int kNetId = 101;  // Wi-Fi's is 100
+constexpr int kNetId = 101, kWifiNetId = 100;  // wifid.cpp's
 // ikernel's two files (recovery/wifi/wifid.cpp says what they are): one 16-byte record per
 // address, and one DNS server a line.
 constexpr char kV4[] = "/data/igsi/network-v4";
@@ -52,9 +54,14 @@ void publishFile(const char* path, const std::string& content) {
 }
 
 // ikernel trusts the files while someone holds this lock. igsi-wifi does; this is for where it
-// does not run.
-void lockPublication() {
+// does not run. Held only while the network is ours: igsi-wifi waits for it (wifid.cpp).
+void lockPublication(bool hold) {
     static int fd = -1;
+    if (!hold) {
+        if (fd >= 0) close(fd);
+        fd = -1;
+        return;
+    }
     if (fd < 0) fd = open(kLock, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (fd < 0) return;
     fchown(fd, kIdroidUid, kIdroidUid);
@@ -68,24 +75,34 @@ android::sp<INetd> netd() {
     return android::waitForService<INetd>(android::String16("netd"));
 }
 
-// The rule by which netd's default network takes unmarked sockets (wifid.cpp, defaultRule).
+// The rule by which netd's default network takes unmarked sockets (wifid.cpp, defaultRule),
+// after Wi-Fi's 31500: where both are there, Wi-Fi's is used. Known by its priority, so that
+// one which a killed run left goes too.
+constexpr char kRulePriority[] = "31600";
+
+bool ip(std::vector<const char*> args) {
+    args.insert(args.begin(), "ip");
+    args.push_back(nullptr);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const int null = open("/dev/null", O_RDWR | O_CLOEXEC);
+        dup2(null, STDERR_FILENO);  // deleting until there is none ends in an error
+        execv("/system/bin/ip", const_cast<char* const*>(args.data()));
+        _exit(127);
+    }
+    int status = 0;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && status == 0;
+}
+
 void defaultRule(const std::string& ifname) {
-    static std::string current;
-    auto run = [](const char* op, const std::string& table) {
-        const pid_t pid = fork();
-        if (pid == 0) {
-            execl("/system/bin/ip", "ip", "rule", op, "from", "all", "fwmark", "0x0/0x10000", "iif",
-                  "lo", "lookup", table.c_str(), "priority", "31500", nullptr);
-            _exit(127);
-        }
-        int status = 0;
-        if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0)
-            ALOGW("ip rule %s %s: failed", op, table.c_str());
-    };
-    if (!current.empty()) run("del", current);
+    for (int i = 0; i < 8 && ip({"rule", "del", "priority", kRulePriority}); i++) {}
+    const unsigned index = ifname.empty() ? 0 : if_nametoindex(ifname.c_str());
+    if (!index) return;
     // netd numbers an interface's table from its index.
-    current = ifname.empty() ? "" : std::to_string(1000 + if_nametoindex(ifname.c_str()));
-    if (!current.empty()) run("add", current);
+    const std::string table = std::to_string(1000 + index);
+    if (!ip({"rule", "add", "from", "all", "fwmark", "0x0/0x10000", "iif", "lo", "lookup",
+             table.c_str(), "priority", kRulePriority}))
+        ALOGW("ip rule: failed");
 }
 
 void publish(const DataCall& c) {
@@ -99,7 +116,8 @@ void publish(const DataCall& c) {
     for (uint32_t word : {address.s_addr, mask, gateway.s_addr, flags})
         v4.append(reinterpret_cast<const char*>(&word), sizeof(word));
     for (const auto& server : c.dns) dns += server + "\n";
-    lockPublication();
+    if (otherNetworkUp()) return;  // Wi-Fi has come back meanwhile
+    lockPublication(true);
     publishFile(kDns, dns);
     publishFile(kV4, v4);
 }
@@ -121,13 +139,16 @@ void netDown(const std::string& ifname) {
     uint32_t flags = 0;
     // Only what was ours: Wi-Fi may have written its own by now.
     if (published(&flags) && (flags & kCellular)) {
-        publishFile(kDns, "");
         publishFile(kV4, "");
+        publishFile(kDns, "");
     }
+    lockPublication(false);
     auto n = netd();
     if (!n) return;
     n->networkDestroy(kNetId);
     if (!ifname.empty()) n->interfaceClearAddrs(ifname);
+    // Where Wi-Fi came up while we did, ours may have been the default: netd has none now.
+    if (otherNetworkUp()) n->networkSetDefault(kWifiNetId);
 }
 
 bool netUp(const DataCall& c) {
@@ -135,6 +156,8 @@ bool netUp(const DataCall& c) {
     if (!n) return false;
     n->networkDestroy(kNetId);  // what an earlier run left
 
+    // IPv4 only, as on Wi-Fi: no network is made for IPv6.
+    android::base::WriteStringToFile("1", "/proc/sys/net/ipv6/conf/" + c.ifname + "/disable_ipv6");
     android::net::InterfaceConfigurationParcel iface;
     iface.ifName = c.ifname;
     iface.ipv4Addr = c.address;
@@ -159,6 +182,7 @@ bool netUp(const DataCall& c) {
     // A gateway is reached by a route of its own.
     if (s.isOk() && !c.gateway.empty()) s = route(c.gateway + "/32", "");
     if (s.isOk()) s = route("0.0.0.0/0", c.gateway);
+    if (s.isOk() && otherNetworkUp()) return false;  // connecting takes a while: Wi-Fi is back
     if (s.isOk()) s = n->networkSetDefault(kNetId);
     if (!s.isOk()) {
         ALOGE("netd: %s", s.toString8().c_str());
@@ -186,7 +210,7 @@ bool netUp(const DataCall& c) {
         return false;
     }
     publish(c);
-    return true;
+    return !otherNetworkUp();
 }
 
 }  // namespace igsi::cellular
