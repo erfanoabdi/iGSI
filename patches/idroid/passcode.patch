@@ -1,0 +1,1793 @@
+A passcode on the phone's secure hardware: ikernel --passcode-socket PATH
+
+AppleKeyStore and the credential manager then set, change, verify and remove a passcode, lock
+and unlock. The daemon at PATH (igsi-keys, security/) checks it and gives the secret that wraps
+aks.key's master key. kernel/passcode.h has the rules, security/README.md the reasons. Without
+the option nothing changes, except that ikernel refuses to run an installation that has a
+passcode, and still opens keys made while there was one. Host test: passcodetest.
+Against b0020f9.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2bc2c297..744a97e4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -60,6 +60,7 @@ add_executable(ikernel
+   kernel/memobj.cpp
+   kernel/iokit.cpp
+   kernel/battery.cpp
++  kernel/passcode.cpp
+   kernel/cellular.cpp
+   kernel/bluetooth.cpp
+   kernel/bluetooth_audio.cpp
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index b0377a57..7235ebb5 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -35,6 +35,7 @@
+ 
+ #include "aks.h"
+ #include "acm.h"
++#include "passcode_link.h"
+ #include "battery.h"
+ #include "bluetooth.h"
+ #include "carplay_touch.h"
+@@ -5821,6 +5822,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           return true;
+         }
+       }
++      if (node >= 0 && passcode::enabled() && g_nodes[node].cls == "AppleKeyStore" && type == "IOGeneralInterest") {
++        out.reply_notifier = passcode::add_interest(rq.ports[0], refs, static_cast<uint64_t>(node));
++        if (!out.reply_notifier) { out.ret = kIOReturnBadArgument; return true; }
++        out.ports.push_back(0);
++        return true;
++      }
+       out.ports.push_back(iterator_port({}));
+       return true;
+     }
+@@ -6423,7 +6430,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       // A request to the credential manager can carry a credential: its own branch below logs
+       // the command's id, and the body stays out of the log.
+       const bool redact_body = (cls == "AppleKeyStore" &&
+-                                (selector == 10 || selector == 11 || selector == 43)) ||
++                                (passcode::enabled() || selector == 10 || selector == 11 || selector == 43)) ||
+                                cls == "AppleCredentialManager";
+       if (log_on(Log::kMissing) && !gpu_call && !frame_call) {
+         if (!redact_body) {
+@@ -6901,6 +6908,23 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           const uint8_t command = static_cast<uint8_t>(inband[kCommand]);
+           obytes[kResult] = command == kGetKeyFromIndex ? kKeyIndexRangeError : kKeyNotFound;
+         }
++      } else if (passcode::Result pr; cls == "AppleKeyStore" && passcode::enabled() &&
++                 passcode::method({selector, scalars, inband, scalar_out}, pr)) {
++        if (pr.ret) { out.ret = pr.ret; return true; }
++        if (pr.has_scalar && scalar_out >= 1) oscal[0] = pr.scalar;
++        if (ool_out && ool_addr) {
++          if (pr.out.size() > ool_out) { out.ret = kIOReturnNoSpace; return true; }
++          if (!pr.out.empty() && !trap::copy_out(ool_addr, pr.out.data(), pr.out.size())) {
++            out.ret = kIOReturnBadArgument;
++            return true;
++          }
++          ool_written = pr.out.size();
++          inband_out = 0;
++        } else {
++          if (pr.out.size() > inband_out) { out.ret = kIOReturnNoSpace; return true; }
++          obytes.assign(pr.out.begin(), pr.out.end());
++          inband_out = static_cast<uint32_t>(pr.out.size());
++        }
+       } else if (cls == "AppleKeyStore" && selector == 7 && scalar_out >= 1) {
+         // aks_get_lock_state(handle) -> keybag state bits: locked 1, no passcode set 2,
+         // has been unlocked since boot 4. A phone without a passcode: its keybag is open
+@@ -6911,9 +6935,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+         const int32_t handle = !scalars.empty() ? static_cast<int32_t>(scalars[0]) : 0;
+         const uint32_t cls_id = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
+         std::vector<uint8_t> wrapped;
+-        const int32_t r = aks::wrap_key(handle, cls_id,
+-                                        reinterpret_cast<const uint8_t*>(inband.data()),
+-                                        inband.size(), wrapped);
++        const auto* key = reinterpret_cast<const uint8_t*>(inband.data());
++        const int32_t r = passcode::wrap(handle, cls_id, key, inband.size(), wrapped);
+         if (r) { out.ret = r; return true; }
+         if (inband_out < wrapped.size()) { out.ret = kIOReturnNoSpace; return true; }
+         inband_out = static_cast<uint32_t>(wrapped.size());
+@@ -6924,9 +6947,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+         const int32_t handle = !scalars.empty() ? static_cast<int32_t>(scalars[0]) : 0;
+         const uint32_t cls_wanted = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
+         std::vector<uint8_t> plain;
+-        const int32_t r = aks::unwrap_key(handle, cls_wanted,
+-                                          reinterpret_cast<const uint8_t*>(inband.data()),
+-                                          inband.size(), plain);
++        const auto* key = reinterpret_cast<const uint8_t*>(inband.data());
++        const int32_t r = passcode::unwrap(handle, cls_wanted, key, inband.size(), plain);
+         if (r) { out.ret = r; return true; }
+         if (inband_out < plain.size()) { out.ret = kIOReturnNoSpace; return true; }
+         inband_out = static_cast<uint32_t>(plain.size());
+@@ -6960,8 +6982,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           return true;
+         }
+         std::vector<uint8_t> resp;
+-        int32_t r = aks::ref_key_method(static_cast<int32_t>(scalars[0]),
+-                                        reinterpret_cast<const uint8_t*>(inband.data()), inband.size(), resp);
++        const auto* request = reinterpret_cast<const uint8_t*>(inband.data());
++        const int32_t handle = static_cast<int32_t>(scalars[0]);
++        int32_t r = passcode::ref(handle, request, inband.size(), resp);
+         if (r) {
+           ILOG(kMissing, "AppleKeyStore ref_key -> %#x (in %zu)", r, inband.size());
+           out.ret = r;
+@@ -7112,6 +7135,13 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           inband_out = 21;
+           obytes.assign(21, 0);
+           if (getrandom(obytes.data(), 16, 0) != 16) { out.ret = kIOReturnNoResources; return true; }
++          if (passcode::enabled()) passcode::context_created(reinterpret_cast<const uint8_t*>(obytes.data()));
++        } else if (int32_t ret = 0; selector == 0 && passcode::enabled() && inband.size() >= 8 &&
++                   !memcmp(inband.data(), "DRCS", 4) && passcode::acm(inband, inband_out, &ret, pr.out)) {
++          if (ret) { out.ret = ret; return true; }
++          obytes.assign(pr.out.begin(), pr.out.end());
++          inband_out = static_cast<uint32_t>(pr.out.size());
++          if (!pr.out.empty()) aks::crypto::secure_zero(pr.out.data(), pr.out.size());
+         } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4)) {
+           // The commands of the client library (ACMLib's LibCall_*, by the id at +4; the
+           // library's own code says which reply it reads). No passcode is set, so no
+diff --git a/kernel/main.cpp b/kernel/main.cpp
+index a4210e6a..436f765f 100644
+--- a/kernel/main.cpp
++++ b/kernel/main.cpp
+@@ -18,6 +18,7 @@
+ #include "aks.h"
+ #include "avc.h"
+ #include "battery.h"
++#include "passcode_link.h"
+ #include "bluetooth.h"
+ #include "bluetooth_audio.h"
+ #include "cellular.h"
+@@ -66,7 +67,7 @@ void usage() {
+           "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
+           "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
+           "[--bluetooth-socket PATH] [--bluetooth-hci PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
+-          "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
++          "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] [--passcode-socket PATH] "
+           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
+           "[--p-cores PROGRAMS] [--e-cores PROGRAMS] "
+           "[--avc-decoder] [--hevc-decoder] [--vp9-decoder] [--av1-decoder] "
+@@ -118,6 +119,7 @@ int main(int argc, char** argv) {
+   const char* scratch = nullptr;
+   const char* fold_volume = nullptr;
+   const char* battery_socket = nullptr;
++  const char* passcode_socket = nullptr;
+   const char* wanted_socket = nullptr;
+   const char* torch_socket = nullptr;
+   const char* wifi_socket = nullptr;
+@@ -196,6 +198,7 @@ int main(int argc, char** argv) {
+     else if (!strcmp(argv[i], "--carplay")) g_carplay = true;
+     else if (!strcmp(argv[i], "--carplay-bluetooth")) bluetooth::wireless_iap = true;
+     else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
++    else if (!strcmp(argv[i], "--passcode-socket") && i + 1 < argc) passcode_socket = argv[++i];
+     else if (!strcmp(argv[i], "--location-wanted-socket") && i + 1 < argc) wanted_socket = argv[++i];
+     else if (!strcmp(argv[i], "--touch-rotate") && i + 1 < argc) {
+       const int deg = atoi(argv[++i]);
+@@ -315,7 +318,13 @@ int main(int argc, char** argv) {
+   // rootfs once before the first fork so every guest process shares the same key material.
+   // Keep aks.key alongside the Data volume when migrating an installation; legacy plaintext
+   // envelopes remain readable without authentication for pre-existing Data volumes.
+-  if (!aks::init_master_key(path::root(), scratch)) {
++  if (scratch) passcode_socket = nullptr;
++  if (!passcode_socket && !scratch && passcode::installed(path::root())) {
++    // iOS would find none of its keys open, and could delete what they protect.
++    logf("ikernel: %s has a passcode: it runs only with --passcode-socket", path::root());
++    return 2;
++  }
++  if (!passcode_socket && !aks::init_master_key(path::root(), scratch)) {
+     logf("ikernel: cannot initialize AppleKeyStore master key beside %s (errno %d)", path::root(), errno);
+   }
+   // Load or generate the installation's persistent device identity once before the first fork
+@@ -372,6 +381,7 @@ int main(int argc, char** argv) {
+   if (identity::mac() && !scratch && !strcmp(program, "/sbin/launchd")) diskimage::boot();
+   trap::init_boot_session();
+   iokit::init_panel_power();
++  if (passcode_socket) passcode::init(path::root(), passcode_socket);
+   battery::init();  // before the first fork: every guest process reads the same report
+   cellular::init();  // the same for the phone's SIM cards
+   sensors::init();  // the same for location fixes
+diff --git a/kernel/passcode.cpp b/kernel/passcode.cpp
+new file mode 100644
+index 00000000..80c55e8f
+--- /dev/null
++++ b/kernel/passcode.cpp
+@@ -0,0 +1,314 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "passcode.h"
++
++#include <pthread.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <time.h>
++
++#include <atomic>
++#include <mutex>
++#include <new>
++
++#include "acm.h"
++#include "fileport.h"
++#include "ipc.h"
++#include "log.h"
++#include "passcode_link.h"
++#include "shm.h"
++#include "signals.h"
++#include "trap.h"
++
++namespace idroid::passcode {
++namespace {
++
++struct Shared {
++  Bag<shm::Lock> bag{};
++  Contexts<shm::Lock> contexts{};
++  std::atomic<uint32_t> changes{0};     // lock, unlock, set, remove, a new back-off
++  std::atomic<uint32_t> first_unlock{0};  // the change that was the first unlock
++  std::atomic<int32_t> bags{0};
++};
++Shared* g = nullptr;
++std::string g_dir, g_socket;
++
++int64_t now() {
++  timespec t;
++  clock_gettime(CLOCK_BOOTTIME, &t);  // a back-off goes on while the phone sleeps
++  return int64_t{t.tv_sec} * 1'000'000'000 + t.tv_nsec;
++}
++
++int connect_daemon() {
++  sockaddr_un un{};
++  un.sun_family = AF_UNIX;
++  if (g_socket.size() >= sizeof un.sun_path) return -1;
++  memcpy(un.sun_path, g_socket.c_str(), g_socket.size());
++  int fd = -1;
++  // init may only just be starting it.
++  for (int tries = 0; tries < 20; ++tries) {
++    fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++    if (fd < 0 || ::connect(fd, reinterpret_cast<sockaddr*>(&un), sizeof un) == 0) break;
++    ::close(fd);
++    fd = -1;
++    usleep(100'000);
++  }
++  if (fd < 0) return -1;
++  const int high = fcntl(fd, F_DUPFD_CLOEXEC, fileport::kPrivate);
++  ::close(fd);
++  return high;
++}
++
++bool ask_daemon(const Request& q, Reply& a) {
++  const int fd = connect_daemon();
++  if (fd < 0) {
++    logf("ikernel: passcode: nothing answers at %s", g_socket.c_str());
++    return false;
++  }
++  // Secure hardware can take seconds, and an enrolment asks it several times.
++  const timeval limit{30, 0};
++  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
++  ssize_t n;
++  bool ok = ::send(fd, &q, sizeof q, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof q);
++  if (ok) {
++    do { n = ::recv(fd, &a, sizeof a, 0); } while (n < 0 && errno == EINTR);
++    ok = n == static_cast<ssize_t>(sizeof a);
++  }
++  ::close(fd);
++  if (!ok || a.status > kWait) logf("ikernel: passcode: request %u failed (%d)", q.op, ok ? int(a.status) : -1);
++  return ok;
++}
++
++const Host& host() {
++  static const Host h{ask_daemon, now};
++  return h;
++}
++
++void changed(bool first_unlock) {
++  const uint32_t n = g->changes.load(std::memory_order_relaxed) + 1;
++  if (first_unlock) g->first_unlock.store(n, std::memory_order_relaxed);
++  g->changes.fetch_add(1, std::memory_order_release);
++  shm::futex_wake_all(&g->changes);
++}
++
++// A secret in the caller's memory: a passcode, or a context's identifier.
++bool secret_at(uint64_t address, uint64_t size, bool context, Text& out) {
++  Text raw;
++  if (size > kMaxPasscode) return false;
++  if (size && (!address || !trap::copy_in(raw.b, address, size))) return false;
++  return g->contexts.resolve(raw.b, size, context, out, now());
++}
++
++// The same notification as the battery's (battery.cpp).
++struct __attribute__((packed)) InterestBody {
++  uint32_t content_size, notification_type;
++  uint64_t refs[8];
++  uint32_t message;
++  uint64_t argument;
++};
++constexpr uint32_t kFirstUnlockMessage = 0xe3ffd00f, kStateMessage = 0xe3ffd00d;
++
++struct Client {
++  uint64_t notifier;
++  uint32_t seen;
++  uint64_t refs[8];
++};
++std::mutex g_clients_lock;
++std::vector<Client> g_clients;
++bool g_watching = false;
++
++void* watch_main(void* arg) {
++  uint32_t seen = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
++  while (true) {
++    shm::wait(&g->changes, seen, -1);
++    std::lock_guard<std::mutex> hold(g_clients_lock);
++    const uint32_t now = g->changes.load(std::memory_order_acquire);
++    if (now == seen) continue;
++    seen = now;
++    const uint32_t first = g->first_unlock.load(std::memory_order_relaxed);
++    std::erase_if(g_clients, [&](Client& c) {
++      auto tell = [&](uint32_t message) {
++        InterestBody body{};  // its argument is the keybag's handle: 0, the device's
++        body.content_size = sizeof body.message + sizeof body.argument;
++        body.notification_type = 160;  // kIOServiceMessageNotificationType
++        memcpy(body.refs, c.refs, sizeof body.refs);
++        body.message = message;
++        return ipc::io_interest_notify(c.notifier, 53, &body, sizeof body);
++      };
++      const bool unlocked = first > c.seen;
++      if (c.seen == now) return false;
++      c.seen = now;
++      return (unlocked && !tell(kFirstUnlockMessage)) || !tell(kStateMessage);
++    });
++  }
++}
++
++}  // namespace
++
++void init(const char* root, const char* socket) {
++  g = new (shm::alloc(sizeof(Shared))) Shared();
++  g_dir = aks::key_store::parent_dir_of(root);
++  g_socket = socket;
++  if (!load(g->bag, g_dir, host()))
++    logf("ikernel: cannot read AppleKeyStore's key beside %s (errno %d)", root, errno);
++  else
++    logf("ikernel: passcode: %s", g->bag.set ? "set, locked" : "none set");
++}
++
++bool enabled() { return g != nullptr; }
++
++bool installed(const char* root) { return has_locked_key(aks::key_store::parent_dir_of(root)); }
++
++bool method(const Call& c, Result& r) {
++  const auto& s = c.scalars;
++  const int32_t handle = s.empty() ? 0 : static_cast<int32_t>(s[0]);
++  Text text;
++  if ((c.selector == 9 || c.selector == 42) && !g->bag.set) return false;
++  switch (c.selector) {
++    case 2: case 6:  // create_bag, load_bag -> handle
++      r.has_scalar = true;
++      // keybagd loads the device's by a name of four bytes, the one selector 3 saves it under.
++      if (c.selector == 6 && (c.in.empty() || c.in == "0dhn")) return true;
++      r.scalar = static_cast<uint32_t>(kLoadedBag | (g->bags.fetch_add(1) & 0xffffff));
++      return true;
++    case 3:  // save_bag(handle) -> blob
++      if (!device_bag(handle)) return false;
++      r.out.assign({'0', 'd', 'h', 'n'});
++      return true;
++    case 7:  // get_lock_state(handle) -> bits
++      if (!device_bag(handle)) return false;
++      r.has_scalar = true;
++      r.scalar = state_bits(g->bag);
++      return true;
++    case 8: case 32:  // lock_device(handle)
++      if (!device_bag(handle)) return false;
++      if (lock(g->bag, host())) {
++        g->contexts.device_locked();
++        changed(false);
++      }
++      return true;
++    case 9: {  // unlock_device(handle, secret, its size, whether that is a context)
++      if (!device_bag(handle)) return false;
++      if (s.size() < 3) { r.ret = aks::kReturnBadArgument; return true; }
++      if (!secret_at(s[1], s[2], s.size() > 3 && s[3], text)) { r.ret = kReturnWrong; return true; }
++      bool first = false;
++      r.ret = unlock(g->bag, host(), text, &first);
++      // A failure is a change too: iOS reads how long the next attempt has to wait.
++      changed(first);
++      return true;
++    }
++    case 15: {  // change_secret(handle, _, generation, old, size, new, size, ...) -> handle
++      if (!device_bag(handle)) return false;
++      Text next;
++      if (s.size() < 7 || !secret_at(s[3], s[4], false, text) || !secret_at(s[5], s[6], false, next)) {
++        r.ret = aks::kReturnBadArgument;
++        return true;
++      }
++      r.has_scalar = true;
++      r.scalar = static_cast<uint32_t>(handle);
++      r.ret = change(g->bag, g_dir, host(), text, next);
++      logf("ikernel: passcode: change -> %#x, %s", r.ret, g->bag.set ? "set" : "none set");
++      changed(false);
++      return true;
++    }
++    case 17: case 35:  // get_device_state, get_extended_device_state -> DER
++      if (!device_bag(handle)) return false;
++      if (s.size() != 1 || !c.in.empty() || c.scalar_out) r.ret = aks::kReturnBadArgument;
++      else r.out = device_state(g->bag, host());
++      return true;
++    case 42: {  // verify_password(handle, _, secret and context packed, size, whether a context)
++      if (!device_bag(handle)) return false;
++      uint8_t packed[512];
++      std::vector<aks::DerView> items;
++      r.ret = aks::kReturnBadArgument;
++      if (s.size() < 4 || s[3] > sizeof packed || !trap::copy_in(packed, s[2], s[3])) return true;
++      if (unpack(packed, s[3], items) && !items.empty()) {
++        const bool known = g->contexts.resolve(items[0].data, items[0].len, s.size() > 4 && s[4], text, now());
++        r.ret = known ? verify(g->bag, host(), text) : kReturnWrong;
++        if (!r.ret && items.size() > 1 && items[1].len == kIdSize)
++          g->contexts.proved(items[1].data, now());
++        if (r.ret) changed(false);
++      }
++      aks::crypto::secure_zero(packed, sizeof packed);
++      return true;
++    }
++    default: return false;
++  }
++}
++
++int32_t wrap(int32_t handle, uint32_t cls, const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
++  if (!g) return aks::wrap_key(handle, cls, p, n, out);
++  return wrap_key(g->bag, host(), handle, cls, p, n, out);
++}
++int32_t unwrap(int32_t handle, uint32_t cls, const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
++  if (!g) {
++    return aks::master_key_ready() ? unwrap_plain(aks::g_master_key, handle, cls, p, n, out)
++                                   : aks::unwrap_key(handle, cls, p, n, out);
++  }
++  return unwrap_key(g->bag, host(), handle, cls, p, n, out);
++}
++int32_t ref(int32_t handle, const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
++  if (!g) {
++    return aks::master_key_ready() ? ref_key_plain(aks::g_master_key, handle, p, n, out)
++                                   : aks::ref_key_method(handle, p, n, out);
++  }
++  return ref_key(g->bag, host(), handle, p, n, out);
++}
++
++void context_created(const uint8_t id[16]) { g->contexts.created(id, now()); }
++
++bool acm(const std::string& in, uint32_t most, int32_t* ret, std::vector<uint8_t>& out) {
++  *ret = 0;
++  out.clear();
++  switch (acm_command(g->contexts, reinterpret_cast<const uint8_t*>(in.data()), in.size(), now(), out)) {
++    case Acm::kOther: return false;
++    case Acm::kDone: return true;
++    case Acm::kBad: *ret = aks::kReturnBadArgument; return true;
++    case Acm::kSatisfied: {
++      const auto* p = reinterpret_cast<const uint8_t*>(acm::kSatisfiedEmpty);
++      out.assign(p, p + sizeof acm::kSatisfiedEmpty);
++      break;
++    }
++    case Acm::kData: break;
++  }
++  if (out.size() > most) {
++    aks::crypto::secure_zero(out.data(), out.size());
++    out.clear();
++    *ret = static_cast<int32_t>(0xe00002db);  // kIOReturnNoSpace
++  }
++  return true;
++}
++
++uint64_t add_interest(uint32_t port, const uint64_t refs[8], uint64_t service_node) {
++  std::lock_guard<std::mutex> hold(g_clients_lock);
++  Client c{};
++  c.seen = g->changes.load(std::memory_order_acquire);
++  c.notifier = ipc::io_interest_create(port, service_node);
++  if (!c.notifier) return 0;
++  if (!g_watching) {
++    pthread_t thread;
++    if (int err = create_host_thread(&thread, nullptr, watch_main,
++                                     reinterpret_cast<void*>(static_cast<uintptr_t>(c.seen)))) {
++      logf("ikernel: no thread for the key store (errno %d)", err);
++      ipc::io_interest_cancel(c.notifier);
++      return 0;
++    }
++    pthread_detach(thread);
++    g_watching = true;
++  }
++  memcpy(c.refs, refs, sizeof c.refs);
++  g_clients.push_back(c);
++  return c.notifier;
++}
++
++void before_fork() { g_clients_lock.lock(); }
++
++void after_fork(bool child) {
++  if (child) {
++    g_clients.clear();
++    g_watching = false;
++  }
++  g_clients_lock.unlock();
++}
++
++}  // namespace idroid::passcode
+diff --git a/kernel/passcode.h b/kernel/passcode.h
+new file mode 100644
+index 00000000..8b570819
+--- /dev/null
++++ b/kernel/passcode.h
+@@ -0,0 +1,739 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// AppleKeyStore and AppleCredentialManager with a passcode (ikernel --passcode-socket PATH): the
++// rules and the key file, apart from the shared memory, the socket and IOKit (passcode.cpp), so
++// that they can be tested alone (tests/host/passcodetest.cpp).
++//
++// The passcode itself is checked by the daemon at PATH, which has secure hardware do it and
++// answers with the secret S that wraps aks.h's master key M. The selectors, state bits and
++// dictionary keys are those 24B156's libaks, MobileKeyBag and keybagd use.
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#include "aks.h"
++
++namespace idroid::passcode {
++
++using Bytes = std::vector<uint8_t>;
++
++// ---- the daemon's protocol: one SOCK_SEQPACKET request and answer a connection ---------------
++
++constexpr uint32_t kProtocol = 0x314b4749;  // "IGK1"
++constexpr size_t kIdSize = 16, kSecretSize = 32, kMaxPasscode = 128;
++enum Op : uint32_t { kProbe = 1, kEnrol, kChange, kVerify, kForget };
++enum Status : uint32_t { kOk, kWrong, kWait, kNoRecord, kNoHardware, kFailed };
++struct Request {
++  uint32_t protocol, op;
++  uint8_t id[kIdSize];
++  uint32_t passcode_size, next_size;
++  uint8_t passcode[kMaxPasscode], next[kMaxPasscode];
++};
++static_assert(sizeof(Request) == 288);
++struct Reply {
++  uint32_t status, retry_ms;
++  uint8_t secret[kSecretSize];
++};
++static_assert(sizeof(Reply) == 40);
++
++// ---- answers ---------------------------------------------------------------------------------
++
++constexpr int32_t kReturnWrong = static_cast<int32_t>(0xe00002ce);    // MobileKeyBag: invalid secret
++constexpr int32_t kReturnLocked = static_cast<int32_t>(0xe00002e2);   // not permitted: come back unlocked
++// Back-off. MobileKeyBag reads 0xe00002d8 as that too, but not from an unlock.
++constexpr int32_t kReturnBackOff = static_cast<int32_t>(0xe007c00e);
++
++// Selector 7's bits. With kFromXart keybagd changes a passcode in one call, on the same keybag.
++constexpr uint32_t kStateLocked = 1, kStateNoPasscode = 2, kStateBeenUnlocked = 4, kStateFromXart = 1u << 22;
++
++// iOS can erase itself after ten wrong passcodes. The count can hold faults of the hardware's
++// services, which look the same, and iOS's data is worth more: it is never told of the tenth.
++constexpr uint32_t kMostFailures = 9;
++// "When unlocked" keys go this long after locking, as on an iPhone: apps finish writing.
++constexpr int64_t kLockGrace = 10'000'000'000;
++
++// Keybags iOS makes or loads beside the device's (backups, users) get handles of their own, or
++// unlocking one would try its secret as the passcode. Keys are bound to the handle 0 these had
++// before, so that they still open.
++constexpr int32_t kLoadedBag = 0x40000000;
++inline bool device_bag(int32_t handle) { return handle < 0 || !(handle & kLoadedBag); }
++inline int32_t key_handle(int32_t handle) { return device_bag(handle) ? handle : 0; }
++
++template <size_t N>
++struct Secret {  // wiped when it goes
++  uint8_t b[N]{};
++  Secret() = default;
++  Secret(const Secret&) = delete;
++  Secret& operator=(const Secret&) = delete;
++  ~Secret() { aks::crypto::secure_zero(b, N); }
++};
++using Key = Secret<aks::kMasterKeySize>;
++
++struct Text {  // a passcode
++  uint32_t size = 0;
++  uint8_t b[kMaxPasscode]{};
++  Text() = default;
++  Text(const Text&) = delete;
++  Text& operator=(const Text&) = delete;
++  ~Text() { aks::crypto::secure_zero(b, sizeof b); }
++  bool set(const uint8_t* p, size_t n) {
++    aks::crypto::secure_zero(b, sizeof b);
++    size = 0;
++    if (n > sizeof b) return false;
++    if (n) memcpy(b, p, n);
++    size = static_cast<uint32_t>(n);
++    return true;
++  }
++};
++
++// Whether bytes are text someone typed. A context's identifier (16 random bytes) taken for a
++// new passcode would lock its owner out.
++inline bool typed(const Text& t) {
++  if (!t.size) return false;
++  for (size_t i = 0; i < t.size;) {
++    const uint8_t c = t.b[i];
++    const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
++    if (!n || n > t.size - i || c < 0x20 || c == 0x7f) return false;
++    for (size_t k = 1; k < n; ++k)
++      if ((t.b[i + k] & 0xc0) != 0x80) return false;
++    i += n;
++  }
++  return true;
++}
++
++// ---- aks.key ---------------------------------------------------------------------------------
++
++// Without a passcode: M's 32 bytes, as aks.h writes them. With one, in the same file:
++//   0 "IDAKSLK1", 8 the daemon's record, 24 D, 56 M wrapped under S (RFC 3394), 96 HMAC(M) as a
++//   check, 128 SHA-256 of what is before.
++// aks.h refuses a file of that size and leaves it alone.
++constexpr size_t kLockedSize = 160;
++constexpr char kLockedMagic[] = "IDAKSLK1";
++
++inline void derive(const uint8_t* key, const char* label, const uint8_t* id, uint8_t out[32]) {
++  uint8_t msg[64];
++  const size_t n = strlen(label);
++  memcpy(msg, label, n);
++  if (id) memcpy(msg + n, id, kIdSize);
++  aks::crypto::hmac_sha256(key, 32, msg, n + (id ? kIdSize : 0), out);
++}
++// The key of "always" items made while a passcode is set.
++inline void derive_always(const uint8_t m[32], uint8_t out[32]) { derive(m, "idroid-aks-always-v1", nullptr, out); }
++
++inline Bytes locked_form(const uint8_t m[32], const uint8_t id[kIdSize], const uint8_t s[kSecretSize]) {
++  Bytes out(kLockedSize), wrapped;
++  Key kek;
++  derive(s, "idroid-aks-passcode-v1", id, kek.b);
++  if (!aks::crypto::aes256_kw_wrap(kek.b, m, 32, wrapped) || wrapped.size() != 40) return {};
++  memcpy(out.data(), kLockedMagic, 8);
++  memcpy(out.data() + 8, id, kIdSize);
++  derive_always(m, out.data() + 24);
++  memcpy(out.data() + 56, wrapped.data(), 40);
++  derive(m, "idroid-aks-check-v1", id, out.data() + 96);
++  aks::crypto::sha256(out.data(), 128, out.data() + 128);
++  return out;
++}
++
++inline bool is_locked_form(const Bytes& f) {
++  uint8_t sum[32];
++  if (f.size() != kLockedSize || memcmp(f.data(), kLockedMagic, 8)) return false;
++  aks::crypto::sha256(f.data(), 128, sum);
++  return !memcmp(sum, f.data() + 128, 32);
++}
++
++inline bool open_locked(const Bytes& f, const uint8_t s[kSecretSize], uint8_t m[32]) {
++  if (!is_locked_form(f)) return false;
++  Key kek;
++  Bytes plain;
++  uint8_t check[32], always[32];
++  derive(s, "idroid-aks-passcode-v1", f.data() + 8, kek.b);
++  bool ok = aks::crypto::aes256_kw_unwrap(kek.b, f.data() + 56, 40, plain) && plain.size() == 32;
++  if (ok) {
++    derive(plain.data(), "idroid-aks-check-v1", f.data() + 8, check);
++    derive_always(plain.data(), always);
++    ok = !memcmp(check, f.data() + 96, 32) && !memcmp(always, f.data() + 24, 32);
++  }
++  if (ok) memcpy(m, plain.data(), 32);
++  if (!plain.empty()) aks::crypto::secure_zero(plain.data(), plain.size());
++  return ok;
++}
++
++inline bool read_file(const std::string& path, Bytes& out) {
++  out.clear();
++  int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return false;
++  uint8_t b[kLockedSize + 1];
++  size_t n = 0;
++  ssize_t r;
++  while (n < sizeof b && ((r = read(fd, b + n, sizeof b - n)) > 0 || (r < 0 && errno == EINTR)))
++    if (r > 0) n += static_cast<size_t>(r);
++  close(fd);
++  out.assign(b, b + n);
++  aks::crypto::secure_zero(b, sizeof b);
++  return true;
++}
++
++inline bool write_file(const std::string& path, const uint8_t* p, size_t size) {
++  unlink(path.c_str());
++  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
++  if (fd < 0) return false;
++  size_t n = 0;
++  ssize_t r;
++  while (n < size && ((r = write(fd, p + n, size - n)) > 0 || (r < 0 && errno == EINTR)))
++    if (r > 0) n += static_cast<size_t>(r);
++  bool ok = n == size && fsync(fd) == 0;
++  ok = close(fd) == 0 && ok;
++  if (!ok) unlink(path.c_str());
++  return ok;
++}
++
++inline std::string key_path(const std::string& dir) { return dir + "/aks.key"; }
++
++// Whether the installation at `dir` has a passcode: nothing may run it without the daemon.
++inline bool has_locked_key(const std::string& dir) {
++  Bytes f;
++  return read_file(key_path(dir), f) && f.size() >= 8 && !memcmp(f.data(), kLockedMagic, 8);
++}
++
++// ---- the device's keybag ---------------------------------------------------------------------
++
++struct Host {
++  bool (*ask)(const Request&, Reply&);  // the daemon; false: no answer
++  int64_t (*now)();                     // nanoseconds
++  aks::RandomFn random = aks::default_random;
++  aks::key_store::DirSyncFn sync_dir = aks::key_store::fsync_dir;
++  bool (*alive)(int step) = nullptr;    // the tests' power cuts: false ends the call there
++};
++
++template <class Lock>
++struct Guard {
++  explicit Guard(Lock& l) : l_(l) { l_.lock(); }
++  ~Guard() { l_.unlock(); }
++  Guard(const Guard&) = delete;
++  Guard& operator=(const Guard&) = delete;
++  Lock& l_;
++};
++
++// Shared by every guest process, so plain data.
++template <class Lock>
++struct Bag {
++  Lock slow;   // one question to the daemon, and one change of the file, at a time
++  Lock state;  // everything below; never held while the daemon works
++  bool ready;  // the key file was read
++  bool set, locked, been_unlocked, have_master;
++  uint8_t master[32], always[32], file[kLockedSize];
++  uint32_t failures;
++  int64_t locked_at, retry_at;
++};
++
++template <class L>
++bool load(Bag<L>& b, const std::string& dir, const Host& h) {
++  Guard<L> hold(b.state);
++  Bytes f;
++  // What a crash left: it can be M in the clear, of a passcode that was being removed.
++  unlink((key_path(dir) + ".new").c_str());
++  if (read_file(key_path(dir), f) && is_locked_form(f)) {
++    memcpy(b.file, f.data(), kLockedSize);
++    memcpy(b.always, f.data() + 24, 32);
++    b.ready = b.set = b.locked = true;
++    b.been_unlocked = b.have_master = false;
++    return true;
++  }
++  // Makes a key only where there is no file at all.
++  if (!aks::key_store::ensure_key_in_dir(dir, b.master, h.random, nullptr, h.sync_dir)) return false;
++  derive_always(b.master, b.always);
++  b.ready = b.have_master = b.been_unlocked = true;
++  b.set = b.locked = false;
++  return true;
++}
++
++inline Status ask(const Host& h, Op op, const uint8_t* id, const Text* passcode, const Text* next, Reply& a) {
++  Request q{};
++  q.protocol = kProtocol;
++  q.op = op;
++  memcpy(q.id, id, kIdSize);
++  if (passcode) {
++    q.passcode_size = passcode->size;
++    memcpy(q.passcode, passcode->b, sizeof q.passcode);
++  }
++  if (next) {
++    q.next_size = next->size;
++    memcpy(q.next, next->b, sizeof q.next);
++  }
++  const bool ok = h.ask(q, a);
++  aks::crypto::secure_zero(&q, sizeof q);
++  return ok ? static_cast<Status>(a.status) : kFailed;
++}
++
++struct Answer : Reply {
++  Answer() : Reply{} {}
++  ~Answer() { aks::crypto::secure_zero(secret, sizeof secret); }
++};
++
++// Has the daemon check the passcode; a.secret is S on success. Holds b.slow in the caller.
++template <class L>
++int32_t check(Bag<L>& b, const Host& h, Op op, const Text& passcode, const Text* next, Answer& a) {
++  uint8_t id[kIdSize];
++  {
++    Guard<L> hold(b.state);
++    // An empty one is what iOS tries where none is set: no attempt.
++    if (!passcode.size) return kReturnWrong;
++    if (b.retry_at > h.now()) return kReturnBackOff;
++    memcpy(id, b.file + 8, kIdSize);
++  }
++  const Status s = ask(h, op, id, &passcode, next, a);
++  Guard<L> hold(b.state);
++  switch (s) {
++    case kOk:
++      b.failures = 0;
++      b.retry_at = 0;
++      return aks::kReturnSuccess;
++    case kWrong:
++      if (b.failures < kMostFailures) ++b.failures;
++      return kReturnWrong;
++    case kWait:
++      b.retry_at = h.now() + int64_t{a.retry_ms} * 1'000'000;
++      return kReturnBackOff;
++    default: return aks::kReturnError;
++  }
++}
++
++template <class L>
++Bytes file_of(Bag<L>& b) {
++  Guard<L> hold(b.state);
++  return Bytes(b.file, b.file + kLockedSize);
++}
++
++template <class L>
++int32_t verify(Bag<L>& b, const Host& h, const Text& passcode) {
++  Guard<L> one(b.slow);
++  if (!b.set) return aks::kReturnSuccess;
++  Answer a;
++  return check(b, h, kVerify, passcode, nullptr, a);
++}
++
++// `first`: this was the first unlock since the start.
++template <class L>
++int32_t unlock(Bag<L>& b, const Host& h, const Text& passcode, bool* first) {
++  *first = false;
++  Guard<L> one(b.slow);
++  if (!b.set) return aks::kReturnSuccess;
++  Answer a;
++  if (int32_t r = check(b, h, kVerify, passcode, nullptr, a)) return r;
++  Key m;
++  if (!open_locked(file_of(b), a.secret, m.b)) return aks::kReturnError;
++  Guard<L> hold(b.state);
++  memcpy(b.master, m.b, 32);
++  *first = !b.been_unlocked;
++  b.have_master = b.been_unlocked = true;
++  b.locked = false;
++  return aks::kReturnSuccess;
++}
++
++template <class L>
++bool lock(Bag<L>& b, const Host& h) {
++  Guard<L> hold(b.state);
++  if (!b.set || b.locked) return false;
++  b.locked = true;
++  b.locked_at = h.now();
++  return true;
++}
++
++inline bool alive(const Host& h, int step) { return !h.alive || h.alive(step); }
++
++// Puts `form` in the place of aks.key, once `good` has accepted what the disk gives back.
++template <class Good>
++bool replace_key(const std::string& dir, const Host& h, const uint8_t* form, size_t size, Good&& good) {
++  const std::string next = key_path(dir) + ".new";
++  Bytes back;
++  bool ok = write_file(next, form, size);
++  if (!alive(h, 1)) return false;
++  ok = ok && read_file(next, back) && good(back);
++  if (!back.empty()) aks::crypto::secure_zero(back.data(), back.size());
++  if (!alive(h, 2)) return false;
++  if (!ok || rename(next.c_str(), key_path(dir).c_str()) != 0) {
++    unlink(next.c_str());
++    return false;
++  }
++  if (!alive(h, 3)) return false;
++  // The file under the name is good either way: without this only a power cut can bring back
++  // the one before, which is as good.
++  (void)h.sync_dir(dir);
++  return true;
++}
++
++template <class L>
++int32_t set_first(Bag<L>& b, const std::string& dir, const Host& h, const Text& next) {
++  Key m;
++  uint8_t id[kIdSize];
++  {
++    Guard<L> hold(b.state);
++    if (!b.ready || !b.have_master) return aks::kReturnError;
++    memcpy(m.b, b.master, 32);
++  }
++  if (!h.random(id, sizeof id)) return aks::kReturnError;
++  Answer a;
++  if (ask(h, kEnrol, id, nullptr, &next, a) != kOk) return aks::kReturnError;
++  if (!alive(h, 0)) return aks::kReturnError;
++  Bytes form = locked_form(m.b, id, a.secret);
++  // The record opens again, and what it gives opens the file.
++  const bool ok = !form.empty() && replace_key(dir, h, form.data(), form.size(), [&](const Bytes& back) {
++    Answer again;
++    Key opened;
++    return ask(h, kVerify, id, &next, nullptr, again) == kOk && open_locked(back, again.secret, opened.b) &&
++           !memcmp(opened.b, m.b, 32);
++  });
++  if (!ok) {
++    if (!alive(h, 4)) return aks::kReturnError;
++    // Only where aks.key is still M: a record in use must stay.
++    if (!has_locked_key(dir)) ask(h, kForget, id, &next, nullptr, a);
++    return aks::kReturnError;
++  }
++  Guard<L> hold(b.state);
++  memcpy(b.file, form.data(), kLockedSize);
++  b.set = b.been_unlocked = true;
++  b.locked = false;
++  b.failures = 0;
++  b.retry_at = 0;
++  return aks::kReturnSuccess;
++}
++
++template <class L>
++int32_t remove(Bag<L>& b, const std::string& dir, const Host& h, const Text& passcode) {
++  Answer a;
++  if (int32_t r = check(b, h, kVerify, passcode, nullptr, a)) return r;
++  Key m;
++  Bytes file;
++  if (!read_file(key_path(dir), file) || !open_locked(file, a.secret, m.b)) return aks::kReturnError;
++  if (!replace_key(dir, h, m.b, 32, [&](const Bytes& back) { return back.size() == 32 && !memcmp(back.data(), m.b, 32); }))
++    return aks::kReturnError;
++  {
++    Guard<L> hold(b.state);
++    memcpy(b.master, m.b, 32);
++    b.have_master = b.been_unlocked = true;
++    b.set = b.locked = false;
++  }
++  // aks.key no longer needs the record. If this fails, it only takes up room.
++  ask(h, kForget, file.data() + 8, &passcode, nullptr, a);
++  return aks::kReturnSuccess;
++}
++
++// Selector 15: an empty old one sets the passcode, an empty new one removes it.
++template <class L>
++int32_t change(Bag<L>& b, const std::string& dir, const Host& h, const Text& old, const Text& next) {
++  if (next.size && !typed(next)) return aks::kReturnBadArgument;
++  Guard<L> one(b.slow);
++  if (!b.set) return next.size ? set_first(b, dir, h, next) : aks::kReturnSuccess;
++  if (!next.size) return remove(b, dir, h, old);
++  // The daemon's record changes, with the same S in it: not the file.
++  Answer a;
++  return check(b, h, kChange, old, &next, a);
++}
++
++// ---- keys ------------------------------------------------------------------------------------
++
++// Security's SecKeybagSupport.h: 6 ak, 7 ck, 8 dk, 9 aku, 10 cku, 11 dku. Files': 1 A ... 4 D.
++enum class When { kAlways, kFirstUnlock, kUnlocked };
++inline When when_of(int64_t key_class) {
++  switch (key_class) {
++    case 4: case 8: case 11: return When::kAlways;
++    case 1: case 6: case 9: return When::kUnlocked;
++    default: return When::kFirstUnlock;
++  }
++}
++
++struct Keys {
++  Key use, older;
++  bool have_older = false;
++  bool blind = false;  // what does not open may be under M, which is not here yet
++};
++
++template <class L>
++int32_t keys_for(Bag<L>& b, const Host& h, int64_t key_class, Keys& k) {
++  Guard<L> hold(b.state);
++  if (!b.ready) return aks::kReturnError;
++  const When when = when_of(key_class);
++  if (when != When::kAlways) {
++    if (!b.have_master) return kReturnLocked;
++    if (when == When::kUnlocked && b.locked && (!b.locked_at || h.now() - b.locked_at > kLockGrace))
++      return kReturnLocked;
++    memcpy(k.use.b, b.master, 32);
++    return aks::kReturnSuccess;
++  }
++  // "Always" items are under D or M, from the times with and without a passcode.
++  memcpy(k.use.b, b.set ? b.always : b.master, 32);
++  memcpy(k.older.b, b.set ? b.master : b.always, 32);
++  k.have_older = !b.set || b.have_master;
++  k.blind = !k.have_older;
++  return aks::kReturnSuccess;
++}
++
++template <class L>
++int32_t wrap_key(Bag<L>& b, const Host& h, int32_t handle, uint32_t cls, const uint8_t* key, size_t n, Bytes& out) {
++  Keys k;
++  if (int32_t r = keys_for(b, h, cls, k)) return r;
++  return aks::wrap_key(key_handle(handle), cls, key, n, out, k.use.b);
++}
++
++template <class L>
++int32_t unwrap_key(Bag<L>& b, const Host& h, int32_t handle, uint32_t cls, const uint8_t* p, size_t n, Bytes& out) {
++  Keys k;
++  if (int32_t r = keys_for(b, h, cls, k)) return r;
++  int32_t r = aks::unwrap_key(key_handle(handle), cls, p, n, out, k.use.b);
++  if (r == aks::kReturnBadArgument && k.have_older)
++    r = aks::unwrap_key(key_handle(handle), cls, p, n, out, k.older.b);
++  return r == aks::kReturnBadArgument && k.blind && n >= 16 && n <= 72 ? kReturnLocked : r;
++}
++
++// Selector 43. The class is in the request, or in the key it names.
++template <class L>
++int32_t ref_key(Bag<L>& b, const Host& h, int32_t handle, const uint8_t* in, size_t n, Bytes& out) {
++  const aks::DerView req{in, n};
++  aks::DerView v, op;
++  int64_t cls = 0;
++  aks::ParsedRefKey rk;
++  if (!aks::dict_validate(req) || !aks::dict_find(req, "o", v) || !aks::read_exact_tlv(v, aks::kTagUtf8, op))
++    return aks::kReturnBadArgument;
++  const bool opens = aks::str_eq(op, "od") || aks::str_eq(op, "ouw");
++  const bool seals = aks::str_eq(op, "oe") || aks::str_eq(op, "ow") || aks::str_eq(op, "ocwe") || aks::str_eq(op, "ocww");
++  if (!opens && !seals) return aks::ref_key_method(key_handle(handle), in, n, out, h.random);
++  if (aks::dict_find(req, "rk", v)) {
++    if (int32_t r = aks::parse_ref_key_blob(v, rk)) return r;
++    cls = rk.key_class;
++  } else if (!aks::dict_find(req, "bc", v) || !aks::read_int(v, cls)) {
++    return aks::kReturnBadArgument;
++  }
++  Keys k;
++  if (int32_t r = keys_for(b, h, cls, k)) return r;
++  int32_t r = aks::ref_key_method(key_handle(handle), in, n, out, h.random, k.use.b);
++  if (!opens || r != aks::kReturnDecodeError) return r;
++  if (k.have_older) return aks::ref_key_method(key_handle(handle), in, n, out, h.random, k.older.b);
++  return k.blind ? kReturnLocked : r;
++}
++
++// The same without --passcode-socket, under M in the clear: "always" items made while there was
++// a passcode are under D, and have to open after it was removed and the option taken away.
++inline int32_t unwrap_plain(const uint8_t m[32], int32_t handle, uint32_t cls, const uint8_t* p, size_t n, Bytes& out) {
++  const int32_t r = aks::unwrap_key(handle, cls, p, n, out, m);
++  if (r != aks::kReturnBadArgument || when_of(cls) != When::kAlways) return r;
++  Key d;
++  derive_always(m, d.b);
++  return aks::unwrap_key(handle, cls, p, n, out, d.b);
++}
++inline int32_t ref_key_plain(const uint8_t m[32], int32_t handle, const uint8_t* in, size_t n, Bytes& out) {
++  const int32_t r = aks::ref_key_method(handle, in, n, out, aks::default_random, m);
++  if (r != aks::kReturnDecodeError) return r;
++  Key d;  // a class of its own is in the key's derivation: this opens nothing but D's
++  derive_always(m, d.b);
++  return aks::ref_key_method(handle, in, n, out, aks::default_random, d.b);
++}
++
++// ---- state -----------------------------------------------------------------------------------
++
++template <class L>
++uint32_t state_bits(Bag<L>& b) {
++  Guard<L> hold(b.state);
++  return kStateFromXart | (b.set ? 0 : kStateNoPasscode) | (b.locked ? kStateLocked : 0) |
++         (b.been_unlocked ? kStateBeenUnlocked : 0);
++}
++
++// Selectors 17 and 35: ss the bits, sls 0 unlocked, 1 locked, 3 no passcode, sfa the failed
++// attempts, sb the seconds until the next may be made.
++template <class L>
++Bytes device_state(Bag<L>& b, const Host& h) {
++  const uint32_t bits = state_bits(b);
++  int64_t wait, failures;
++  bool set, locked;
++  {
++    Guard<L> hold(b.state);
++    wait = b.set && b.retry_at > h.now() ? (b.retry_at - h.now() + 999'999'999) / 1'000'000'000 : 0;
++    failures = b.set ? b.failures : 0;
++    set = b.set;
++    locked = b.locked;
++  }
++  std::vector<Bytes> entries;
++  auto add = [&](const char* key, int64_t v) {
++    Bytes der;
++    aks::write_int(der, v);
++    entries.push_back(aks::make_dict_entry(key, der.data(), der.size()));
++  };
++  add("ss", bits);
++  add("sls", !set ? 3 : locked ? 1 : 0);
++  add("sb", wait);
++  add("sfa", failures);
++  Bytes out;
++  aks::write_dict(out, std::move(entries));
++  return out;
++}
++
++// Selector 42's input: a count, then that many lengths and bytes padded to four: the secret,
++// and the credential context that learns of the result.
++inline bool unpack(const uint8_t* p, size_t n, std::vector<aks::DerView>& out) {
++  auto word = [&](size_t at) {
++    uint32_t v;
++    memcpy(&v, p + at, 4);
++    return v;
++  };
++  out.clear();
++  if (n < 4) return false;
++  const uint32_t count = word(0);
++  if (count > 8) return false;
++  size_t at = 4;
++  for (uint32_t i = 0; i < count; ++i) {
++    if (n - at < 4) return false;
++    const uint32_t len = word(at);
++    at += 4;
++    if (len > n - at) return false;
++    out.push_back({p + at, len});
++    at += std::min<size_t>((size_t{len} + 3) & ~size_t{3}, n - at);
++  }
++  return true;
++}
++
++// ---- credential contexts ---------------------------------------------------------------------
++
++// Settings and the lock screen hand a passcode over in a context: they store it there and pass
++// the context's identifier to keybagd and AppleKeyStore.
++constexpr size_t kContexts = 64;
++constexpr size_t kRequestBody = 8 + 16;       // after the header and the context's identifier
++constexpr uint32_t kDataPasscode = 5;         // ContextSetData's types: a passcode, and one that
++constexpr uint32_t kDataReadablePasscode = 7; // ContextGetData gives back (length checks)
++constexpr uint32_t kCredentialPassphrase = 2;
++constexpr int64_t kContextLife = 300'000'000'000;
++
++struct Context {
++  uint8_t id[kIdSize];
++  bool used, verified;
++  uint32_t type, size;
++  int64_t since;
++  uint8_t secret[kMaxPasscode];
++};
++
++template <class Lock>
++struct Contexts {
++  Lock lock;
++  Context c[kContexts];
++
++  Context* find(const uint8_t* id, int64_t now) {
++    for (auto& x : c) {
++      if (!x.used) continue;
++      if (x.size && now - x.since > kContextLife) drop_secret(x);
++      if (!memcmp(x.id, id, kIdSize)) return &x;
++    }
++    return nullptr;
++  }
++  static void drop_secret(Context& x) {
++    aks::crypto::secure_zero(x.secret, sizeof x.secret);
++    x.size = x.type = 0;
++  }
++
++  void created(const uint8_t* id, int64_t now) {
++    Guard<Lock> hold(lock);
++    Context* at = &c[0];
++    for (auto& x : c) {
++      if (!x.used) { at = &x; break; }
++      if (x.since < at->since) at = &x;
++    }
++    aks::crypto::secure_zero(at, sizeof *at);
++    memcpy(at->id, id, kIdSize);
++    at->used = true;
++    at->since = now;
++  }
++  void deleted(const uint8_t* id) {
++    Guard<Lock> hold(lock);
++    for (auto& x : c)
++      if (x.used && !memcmp(x.id, id, kIdSize)) aks::crypto::secure_zero(&x, sizeof x);
++  }
++  // What was typed or proved before the lock is worth nothing after it.
++  void device_locked() {
++    Guard<Lock> hold(lock);
++    for (auto& x : c) {
++      drop_secret(x);
++      x.verified = false;
++    }
++  }
++  bool put(const uint8_t* id, uint32_t type, const uint8_t* p, size_t n, int64_t now) {
++    Guard<Lock> hold(lock);
++    Context* x = find(id, now);
++    if (!x || n > kMaxPasscode) return false;
++    drop_secret(*x);
++    if (n) memcpy(x->secret, p, n);
++    x->size = static_cast<uint32_t>(n);
++    x->type = type;
++    x->since = now;
++    return true;
++  }
++  void proved(const uint8_t* id, int64_t now) {
++    Guard<Lock> hold(lock);
++    if (Context* x = find(id, now)) x->verified = true;
++  }
++  bool verified(const uint8_t* id, int64_t now) {
++    Guard<Lock> hold(lock);
++    const Context* x = find(id, now);
++    return x && x->verified;
++  }
++  // The passcode `p` stands for: a context's, or itself. False: a context that has none.
++  bool resolve(const uint8_t* p, size_t n, bool context, Text& out, int64_t now) {
++    Guard<Lock> hold(lock);
++    if (n == kIdSize)
++      if (const Context* x = find(p, now)) return out.set(x->secret, x->size);
++    if (context || !out.set(p, n)) return false;
++    return n != kIdSize || typed(out);  // or it is a context that is gone
++  }
++};
++
++enum class Acm { kOther, kDone, kData, kSatisfied, kBad };
++
++// The credential manager's commands that a passcode changes; kOther: answered as without one.
++//   0x02 ContextDelete, 0x28 ContextSetData(type, length, data, parameters), 0x29
++//   ContextGetData(type, flag, parameters), 0x05 ContextAddCredential (type at 0, a
++//   passphrase's length at 0x24 and bytes at 0x28), 0x06 and 0x09 RemoveCredentials (type),
++//   0x03 ContextVerifyPolicy(name).
++template <class L>
++Acm acm_command(Contexts<L>& c, const uint8_t* p, size_t n, int64_t now, Bytes& out) {
++  if (n < kRequestBody) return Acm::kOther;
++  const uint8_t* id = p + 8;
++  const uint8_t* body = p + kRequestBody;
++  const size_t size = n - kRequestBody;
++  auto word = [&](size_t at) {
++    uint32_t v;
++    memcpy(&v, body + at, 4);
++    return v;
++  };
++  switch (p[4]) {
++    case 0x02: c.deleted(id); return Acm::kDone;
++    case 0x28: {
++      if (size < 8 || word(4) > size - 8) return Acm::kBad;
++      const uint32_t type = word(0);
++      if (type != kDataPasscode && type != kDataReadablePasscode) return Acm::kOther;
++      return c.put(id, type, body + 8, word(4), now) ? Acm::kDone : Acm::kBad;
++    }
++    case 0x29: {
++      if (size < 4 || word(0) != kDataReadablePasscode) return Acm::kOther;
++      Guard<L> hold(c.lock);
++      const Context* x = c.find(id, now);
++      if (!x || x->type != kDataReadablePasscode) return Acm::kOther;
++      out.assign(x->secret, x->secret + x->size);
++      return Acm::kData;
++    }
++    case 0x05:
++      if (size < 0x28 || word(0) != kCredentialPassphrase) return Acm::kOther;
++      if (word(0x24) > kMaxPasscode || word(0x24) > size - 0x28) return Acm::kBad;
++      return c.put(id, kDataPasscode, body + 0x28, word(0x24), now) ? Acm::kDone : Acm::kBad;
++    case 0x06: case 0x09:
++      if (size >= 4 && word(0) == kCredentialPassphrase) c.put(id, 0, nullptr, 0, now);
++      return Acm::kOther;
++    case 0x03: {
++      // Only the policy a passcode satisfies: not ...WithBiometrics or ...WithWatch.
++      constexpr char kPolicy[] = "DeviceOwnerAuthentication";
++      if (size < sizeof kPolicy || memcmp(body, kPolicy, sizeof kPolicy)) return Acm::kOther;
++      return c.verified(id, now) ? Acm::kSatisfied : Acm::kOther;
++    }
++    default: return Acm::kOther;
++  }
++}
++
++}  // namespace idroid::passcode
+diff --git a/kernel/passcode_link.h b/kernel/passcode_link.h
+new file mode 100644
+index 00000000..087bfe9b
+--- /dev/null
++++ b/kernel/passcode_link.h
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// iOS's passcode for the guest (passcode.h), shared by its processes.
++#pragma once
++#include <cstdint>
++#include <span>
++#include <string>
++#include <vector>
++
++namespace idroid::passcode {
++
++// Reads aks.key beside the root and takes its key into shared memory. After shm::init and
++// before the first fork, in the place of aks::init_master_key. `socket`: the daemon's.
++void init(const char* root, const char* socket);
++bool enabled();
++// Whether the installation at this root has a passcode, so must not run without the daemon.
++bool installed(const char* root);
++
++// AppleKeyStore's selectors that differ with a passcode. False: answered as without one.
++struct Call {
++  uint32_t selector;
++  std::span<const uint64_t> scalars;
++  const std::string& in;
++  uint32_t scalar_out;
++};
++struct Result {
++  int32_t ret = 0;
++  bool has_scalar = false;
++  uint64_t scalar = 0;
++  std::vector<uint8_t> out;
++};
++bool method(const Call& c, Result& r);
++
++// Selectors 10, 11 and 43, as aks.h's of the same name. Also where not enabled().
++int32_t wrap(int32_t handle, uint32_t cls, const uint8_t* p, size_t n, std::vector<uint8_t>& out);
++int32_t unwrap(int32_t handle, uint32_t cls, const uint8_t* p, size_t n, std::vector<uint8_t>& out);
++int32_t ref(int32_t handle, const uint8_t* p, size_t n, std::vector<uint8_t>& out);
++
++// The credential manager: a context just made, and a command. False: answered as without a
++// passcode.
++void context_created(const uint8_t id[16]);
++bool acm(const std::string& in, uint32_t most, int32_t* ret, std::vector<uint8_t>& out);
++
++// A client's IOGeneralInterest in the key store: told of locking and unlocking.
++uint64_t add_interest(uint32_t port, const uint64_t refs[8], uint64_t service_node);
++void before_fork();
++void after_fork(bool child);
++
++}  // namespace idroid::passcode
+diff --git a/kernel/proc.cpp b/kernel/proc.cpp
+index 87f20c7e..b37b129e 100644
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -3,6 +3,7 @@
+ #include "proc.h"
+ 
+ #include "battery.h"
++#include "passcode_link.h"
+ #include "bluetooth.h"
+ #include "bluetooth_audio.h"
+ #include "bsd_aio.h"
+@@ -87,6 +88,7 @@ std::atomic<uint32_t> g_reaper{kIdle};
+ pid_t fork_guest() {
+   mig::before_fork();
+   battery::before_fork();
++  passcode::before_fork();
+   hostlink::battery_before_fork();
+   hostlink::location_wanted_before_fork();
+   hostlink::volume_before_fork();
+@@ -140,6 +142,7 @@ pid_t fork_guest() {
+   hostlink::volume_after_fork(child == 0);
+   hostlink::location_wanted_after_fork(child == 0);
+   hostlink::battery_after_fork(child == 0);
++  passcode::after_fork(child == 0);
+   battery::after_fork(child == 0);
+   mig::after_fork(child == 0);
+   errno = saved_errno;
+diff --git a/scripts/test-host.sh b/scripts/test-host.sh
+index e806aefd..d5276db2 100755
+--- a/scripts/test-host.sh
++++ b/scripts/test-host.sh
+@@ -112,6 +112,7 @@ HOST_TESTS="
+   displaysockettest
+   regiontest
+   akstest
++  passcodetest
+   acmtest
+   commpagetest
+   aiotest
+@@ -294,6 +295,7 @@ if [ -x "$CXX" ]; then
+   link_test displaysockettest tests/host/displaysockettest.cpp
+   link_test regiontest     tests/host/regiontest.cpp
+   link_test akstest        tests/host/akstest.cpp
++  link_test passcodetest   tests/host/passcodetest.cpp
+   link_test acmtest        tests/host/acmtest.cpp
+   link_test commpagetest   tests/host/commpagetest.cpp "$OBJ/commpage.o" "$OBJ/counter.o"
+   link_test aiotest        tests/host/aiotest.cpp "$OBJ/bsd_aio.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
+@@ -558,6 +560,10 @@ if [ "$TARGET" = local ] && [ ! -x build/host/akstest ]; then
+   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+     tests/host/akstest.cpp -o build/host/akstest
+ fi
++if [ "$TARGET" = local ] && [ ! -x build/host/passcodetest ]; then
++  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
++    tests/host/passcodetest.cpp -o build/host/passcodetest
++fi
+ if [ "$TARGET" = local ] && [ ! -x build/host/acmtest ]; then
+   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+     tests/host/acmtest.cpp -o build/host/acmtest
+diff --git a/scripts/test_host_wrapper.py b/scripts/test_host_wrapper.py
+index 94f6a378..2d860990 100644
+--- a/scripts/test_host_wrapper.py
++++ b/scripts/test_host_wrapper.py
+@@ -85,6 +85,7 @@ EXPECTED_HOST_ORDER = [
+     "displaysockettest",
+     "regiontest",
+     "akstest",
++    "passcodetest",
+     "acmtest",
+     "commpagetest",
+     "aiotest",
+diff --git a/tests/host/passcodetest.cpp b/tests/host/passcodetest.cpp
+new file mode 100644
+index 00000000..88cb931d
+--- /dev/null
++++ b/tests/host/passcodetest.cpp
+@@ -0,0 +1,407 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Host test of AppleKeyStore with a passcode (kernel/passcode.h): the key file's two forms and
++// every crash between them, classes of keys while locked, back-off, and credential contexts.
++// The daemon is a stand-in, so no Android service or HAL is tested.
++//   scripts/test-host.sh
++#include <cstdio>
++#include <map>
++#include <memory>
++
++#include "../../kernel/passcode.h"
++
++static int failures;
++static void check_at(bool ok, const char* what, int line) {
++  if (!ok) printf("FAIL %d: %s\n", line, what), ++failures;
++}
++#define CHECK(x) check_at((x), #x, __LINE__)
++
++using namespace idroid;
++using namespace idroid::passcode;
++
++namespace {
++
++struct Nolock {
++  void lock() {}
++  void unlock() {}
++};
++using Keybag = Bag<Nolock>;
++
++// The daemon.
++struct Kept {
++  std::string passcode;
++  Bytes secret;
++};
++std::map<Bytes, Kept> g_records;
++uint32_t g_wait_ms;
++int g_asked, g_dead_at = -1, g_fail_op = -1;
++bool g_wrong_secret, g_down;
++int64_t g_now = 1'000'000'000'000;
++
++bool daemon_ask(const Request& q, Reply& a) {
++  a = {};
++  if (g_down) return false;
++  ++g_asked;
++  const Bytes id(q.id, q.id + kIdSize);
++  const std::string passcode(reinterpret_cast<const char*>(q.passcode), q.passcode_size);
++  const std::string next(reinterpret_cast<const char*>(q.next), q.next_size);
++  a.status = kFailed;
++  if (static_cast<int>(q.op) == g_fail_op) return true;
++  if (q.op == kEnrol) {
++    Kept k{next, Bytes(kSecretSize)};
++    aks::default_random(k.secret.data(), kSecretSize);
++    g_records[id] = k;
++  } else {
++    if (!g_records.count(id)) return a.status = kNoRecord, true;
++    if (g_wait_ms) return a.status = kWait, a.retry_ms = g_wait_ms, true;
++    if (g_records[id].passcode != passcode) return a.status = kWrong, true;
++    if (q.op == kChange) g_records[id].passcode = next;
++  }
++  a.status = kOk;
++  if (q.op == kForget) g_records.erase(id);
++  else memcpy(a.secret, g_records[id].secret.data(), kSecretSize);
++  if (g_wrong_secret && q.op == kVerify) a.secret[0] ^= 1;
++  return true;
++}
++int64_t clock_now() { return g_now; }
++// A power cut at a step: nothing after it happens.
++bool alive_at(int step) { return g_dead_at < 0 || step < g_dead_at; }
++
++const Host H{daemon_ask, clock_now, aks::default_random, aks::key_store::fsync_dir, alive_at};
++
++struct T : Text {
++  T(const char* s) { set(reinterpret_cast<const uint8_t*>(s), strlen(s)); }
++};
++
++struct Home {
++  std::string dir;
++  Home() {
++    char t[] = "/tmp/passcodetest.XXXXXX";
++    dir = mkdtemp(t);
++  }
++  ~Home() {
++    for (const char* f : {"/aks.key", "/aks.key.new", "/.aks.key.lock"}) unlink((dir + f).c_str());
++    CHECK(rmdir(dir.c_str()) == 0);
++  }
++  Bytes file() {
++    Bytes b;
++    read_file(key_path(dir), b);
++    return b;
++  }
++};
++
++// A key of each class, wrapped as selectors 10 and 43 do.
++const uint8_t kPlain[32] = {1, 2, 3, 4, 5, 6, 7, 8};
++struct Items {
++  Bytes wrapped[13], sealed[13], blob[13];
++};
++Bytes dict(std::vector<std::pair<const char*, Bytes>> kv) {
++  std::vector<Bytes> e;
++  for (auto& [k, v] : kv) e.push_back(aks::make_dict_entry(k, v.data(), v.size()));
++  Bytes out;
++  aks::write_dict(out, std::move(e));
++  return out;
++}
++Bytes num(int64_t v) { Bytes b; aks::write_int(b, v); return b; }
++Bytes str(const char* s) { Bytes b; aks::write_utf8(b, s); return b; }
++Bytes oct(const Bytes& v) { Bytes b; aks::write_octet(b, v.data(), v.size()); return b; }
++
++int32_t make(Keybag& b, uint32_t cls, Items& i, int32_t handle = 0) {
++  if (int32_t r = wrap_key(b, H, handle, cls, kPlain, sizeof kPlain, i.wrapped[cls])) return r;
++  Bytes out, request = dict({{"o", str("ocwe")}, {"bc", num(cls)}, {"kt", num(0)}, {"d", oct(Bytes(kPlain, kPlain + 32))}});
++  if (int32_t r = ref_key(b, H, handle, request.data(), request.size(), out)) return r;
++  aks::DerView body, first, second;
++  uint8_t tag;
++  size_t n;
++  CHECK(aks::read_exact_tlv({out.data(), out.size()}, aks::kTagSeq, body));
++  CHECK(aks::read_tlv(body, tag, first, n) && aks::read_exact_tlv({body.data + n, body.len - n}, aks::kTagOctet, second));
++  i.sealed[cls].assign(first.data, first.data + first.len);
++  i.blob[cls].assign(second.data, second.data + second.len);
++  return 0;
++}
++// 0: both open to what went in. Otherwise what both answered.
++int32_t opens(Keybag& b, uint32_t cls, const Items& i, int32_t handle = 0) {
++  Bytes plain, out;
++  const int32_t r = unwrap_key(b, H, handle, cls, i.wrapped[cls].data(), i.wrapped[cls].size(), plain);
++  Bytes request = dict({{"o", str("od")}, {"rk", i.blob[cls]}, {"d", i.sealed[cls]}});
++  const int32_t q = ref_key(b, H, handle, request.data(), request.size(), out);
++  if (r != q) return -1;
++  if (r) return r;
++  return plain == Bytes(kPlain, kPlain + 32) && out == oct(plain) ? 0 : -2;
++}
++constexpr uint32_t kA = 6, kC = 7, kD = 8;
++
++int64_t field(const Bytes& der, const char* key) {
++  aks::DerView v;
++  int64_t n = -1;
++  CHECK(aks::dict_find({der.data(), der.size()}, key, v) && aks::read_int(v, n));
++  return n;
++}
++
++void whole_life() {
++  Home home;
++  bool first;
++  auto b = std::make_unique<Keybag>();
++  CHECK(load(*b, home.dir, H));
++  const Bytes plain = home.file();
++  CHECK(plain.size() == 32 && !b->set);
++  CHECK(state_bits(*b) == (kStateFromXart | kStateNoPasscode | kStateBeenUnlocked));
++  CHECK(field(device_state(*b, H), "sls") == 3);
++  // The keys are those of an ikernel without this.
++  Items old, fresh;
++  for (uint32_t c : {kA, kC, kD}) CHECK(make(*b, c, old) == 0 && opens(*b, c, old) == 0);
++  Bytes out;
++  CHECK(aks::unwrap_key(0, kD, old.wrapped[kD].data(), old.wrapped[kD].size(), out, plain.data()) == 0);
++  // Without a passcode nothing locks, nothing is asked.
++  CHECK(!lock(*b, H) && verify(*b, H, T("x")) == 0 && unlock(*b, H, T(""), &first) == 0 && !g_asked);
++  CHECK(change(*b, home.dir, H, T(""), T("")) == 0);
++
++  CHECK(change(*b, home.dir, H, T(""), T("1234")) == 0);
++  CHECK(b->set && !b->locked && home.file().size() == kLockedSize && g_records.size() == 1);
++  CHECK(has_locked_key(home.dir));
++  // Neither M nor the passcode is in the file.
++  const Bytes sealed = home.file();
++  CHECK(std::search(sealed.begin(), sealed.end(), plain.begin(), plain.end()) == sealed.end());
++  // aks.h's own loader refuses it and leaves it.
++  uint8_t key[32];
++  CHECK(!aks::key_store::ensure_key_in_dir(home.dir, key, aks::default_random, nullptr) && home.file() == sealed);
++  for (uint32_t c : {kA, kC, kD}) CHECK(opens(*b, c, old) == 0 && make(*b, c, fresh) == 0 && opens(*b, c, fresh) == 0);
++
++  // Locked: "when unlocked" goes, after the grace.
++  CHECK(lock(*b, H) && state_bits(*b) == (kStateFromXart | kStateLocked | kStateBeenUnlocked));
++  CHECK(field(device_state(*b, H), "sls") == 1);
++  CHECK(opens(*b, kA, old) == 0);
++  g_now += kLockGrace + 1;
++  CHECK(opens(*b, kA, old) == kReturnLocked && make(*b, kA, fresh) == kReturnLocked);
++  CHECK(opens(*b, kC, old) == 0 && opens(*b, kD, old) == 0 && opens(*b, kD, fresh) == 0);
++  CHECK(unlock(*b, H, T("1234"), &first) == 0 && !first && opens(*b, kA, fresh) == 0);
++
++  // A restart: before the first unlock.
++  b = std::make_unique<Keybag>();
++  CHECK(load(*b, home.dir, H) && b->locked && !b->have_master);
++  CHECK(state_bits(*b) == (kStateFromXart | kStateLocked));
++  CHECK(opens(*b, kD, fresh) == 0);              // made with a passcode
++  CHECK(opens(*b, kD, old) == kReturnLocked);    // made before: "locked", never "damaged"
++  for (uint32_t c : {kA, kC}) CHECK(opens(*b, c, old) == kReturnLocked && opens(*b, c, fresh) == kReturnLocked);
++  Items early;
++  CHECK(make(*b, kD, early) == 0 && make(*b, kC, early) == kReturnLocked);
++
++  // Wrong ones count, to nine at most; an empty one is no attempt.
++  const int asked = g_asked;
++  CHECK(unlock(*b, H, T(""), &first) == kReturnWrong && g_asked == asked && b->failures == 0);
++  for (int i = 0; i < 12; ++i) CHECK(unlock(*b, H, T("0000"), &first) == kReturnWrong && !first);
++  CHECK(b->failures == kMostFailures && field(device_state(*b, H), "sfa") == 9 && !b->have_master);
++  // The hardware's delay is kept here too, and told in seconds.
++  g_wait_ms = 30000;
++  CHECK(unlock(*b, H, T("1234"), &first) == kReturnBackOff && field(device_state(*b, H), "sb") == 30);
++  g_wait_ms = 0;
++  const int before = g_asked;
++  CHECK(unlock(*b, H, T("1234"), &first) == kReturnBackOff && g_asked == before);
++  g_now += 30'000'000'000;
++  // A daemon that is gone, or gives a wrong secret, is no wrong passcode.
++  g_down = true;
++  CHECK(unlock(*b, H, T("1234"), &first) == aks::kReturnError);
++  g_down = false;
++  g_wrong_secret = true;
++  CHECK(unlock(*b, H, T("1234"), &first) == aks::kReturnError && b->locked && !b->have_master);
++  g_wrong_secret = false;
++  CHECK(unlock(*b, H, T("1234"), &first) == 0 && first && b->failures == 0);
++  for (uint32_t c : {kA, kC, kD}) CHECK(opens(*b, c, old) == 0);
++  CHECK(opens(*b, kC, fresh) == 0 && opens(*b, kD, early) == 0);
++
++  // Verifying neither unlocks nor locks.
++  lock(*b, H);
++  CHECK(verify(*b, H, T("1234")) == 0 && b->locked && verify(*b, H, T("1")) == kReturnWrong);
++  unlock(*b, H, T("1234"), &first);
++
++  // A change keeps the file.
++  CHECK(change(*b, home.dir, H, T("9"), T("5678")) == kReturnWrong);
++  CHECK(change(*b, home.dir, H, T("1234"), T("5678")) == 0 && home.file() == sealed);
++  CHECK(verify(*b, H, T("1234")) == kReturnWrong && verify(*b, H, T("5678")) == 0);
++  // What nobody typed is no passcode.
++  Text bytes;
++  const uint8_t id[16] = {0x80, 1, 2, 3};
++  bytes.set(id, sizeof id);
++  CHECK(change(*b, home.dir, H, T("5678"), bytes) == aks::kReturnBadArgument && verify(*b, H, T("5678")) == 0);
++
++  // Removing brings back the file there was, and every item stays readable.
++  CHECK(change(*b, home.dir, H, T("1"), T("")) == kReturnWrong && b->set);
++  CHECK(change(*b, home.dir, H, T("5678"), T("")) == 0);
++  CHECK(!b->set && home.file() == plain && g_records.empty());
++  b = std::make_unique<Keybag>();
++  CHECK(load(*b, home.dir, H));
++  for (uint32_t c : {kA, kC, kD}) CHECK(opens(*b, c, old) == 0 && opens(*b, c, fresh) == 0);
++  CHECK(opens(*b, kD, early) == 0);
++  // And without the option at all.
++  for (uint32_t c : {kA, kC, kD}) {
++    for (const Items* i : {&old, &fresh, &early}) {
++      if (i->wrapped[c].empty()) continue;
++      Bytes request = dict({{"o", str("od")}, {"rk", i->blob[c]}, {"d", i->sealed[c]}});
++      CHECK(unwrap_plain(plain.data(), 0, c, i->wrapped[c].data(), i->wrapped[c].size(), out) == 0);
++      CHECK(out == Bytes(kPlain, kPlain + 32));
++      CHECK(ref_key_plain(plain.data(), 0, request.data(), request.size(), out) == 0 && out == oct(Bytes(kPlain, kPlain + 32)));
++    }
++  }
++  // Damage is still damage once everything is there.
++  Items bad = fresh;
++  bad.sealed[kD].back() ^= 1;
++  bad.wrapped[kD].back() ^= 1;
++  CHECK(opens(*b, kD, bad) != 0 && opens(*b, kD, bad) != kReturnLocked);
++}
++
++// The power goes at every step of setting and removing. After each restart the data opens, with
++// the passcode or without, and what was not finished can be done again.
++void power_cuts() {
++  for (int step = 0; step <= 4; ++step) {
++    for (bool removing : {false, true}) {
++      Home home;
++      g_records.clear();
++      bool first;
++      auto b = std::make_unique<Keybag>();
++      CHECK(load(*b, home.dir, H));
++      const Bytes plain = home.file();
++      Items items;
++      CHECK(make(*b, kC, items) == 0);
++      if (removing) CHECK(change(*b, home.dir, H, T(""), T("1234")) == 0);
++      g_dead_at = step;
++      change(*b, home.dir, H, removing ? T("1234") : T(""), removing ? T("") : T("1234"));
++      g_dead_at = -1;
++
++      b = std::make_unique<Keybag>();
++      CHECK(load(*b, home.dir, H));
++      CHECK(access((key_path(home.dir) + ".new").c_str(), F_OK) != 0);  // may hold M in the clear
++      const bool set = home.file().size() == kLockedSize;
++      CHECK(set == b->set && (set || home.file() == plain));
++      CHECK(step > 2 || set == removing);  // not before the rename
++      if (set) CHECK(unlock(*b, H, T("1234"), &first) == 0);
++      CHECK(opens(*b, kC, items) == 0);
++      CHECK(change(*b, home.dir, H, set ? T("1234") : T(""), set ? T("") : T("1234")) == 0);
++      CHECK(opens(*b, kC, items) == 0 && b->set == !set);
++    }
++  }
++}
++
++// Whatever part fails, aks.key stays as it was.
++void faults() {
++  Home home;
++  g_records.clear();
++  auto b = std::make_unique<Keybag>();
++  CHECK(load(*b, home.dir, H));
++  const Bytes plain = home.file();
++  for (int op : {kEnrol, kVerify}) {
++    g_fail_op = op;
++    CHECK(change(*b, home.dir, H, T(""), T("1234")) == aks::kReturnError);
++    CHECK(!b->set && home.file() == plain && g_records.empty());
++  }
++  g_fail_op = -1;
++  g_wrong_secret = true;  // the record does not open to what it was made with
++  CHECK(change(*b, home.dir, H, T(""), T("1234")) == aks::kReturnError && home.file() == plain && !b->set);
++  g_wrong_secret = false;
++  CHECK(change(*b, home.dir, H, T(""), T("1234")) == 0);
++  const Bytes sealed = home.file();
++  g_wrong_secret = true;
++  CHECK(change(*b, home.dir, H, T("1234"), T("")) == aks::kReturnError && home.file() == sealed && b->set);
++  g_wrong_secret = false;
++  // A record that cannot be deleted does not keep the passcode.
++  g_fail_op = kForget;
++  CHECK(change(*b, home.dir, H, T("1234"), T("")) == 0 && home.file() == plain && !b->set);
++  g_fail_op = -1;
++
++  // A damaged file is neither used nor replaced.
++  for (size_t i = 0; i < kLockedSize; i += 7) {
++    Bytes bad = sealed;
++    bad[i] ^= 1;
++    CHECK(write_file(key_path(home.dir), bad.data(), bad.size()));
++    auto c = std::make_unique<Keybag>();
++    CHECK(!load(*c, home.dir, H) && home.file() == bad);
++    Items none;
++    CHECK(make(*c, kD, none) == aks::kReturnError);
++  }
++}
++
++void handles() {
++  CHECK(device_bag(0) && device_bag(-1) && !device_bag(kLoadedBag | 5));
++  Home home;
++  auto b = std::make_unique<Keybag>();
++  CHECK(load(*b, home.dir, H));
++  Items i;
++  // What a loaded keybag wrapped as handle 0 opens under the handle it gets now.
++  CHECK(make(*b, kC, i) == 0 && opens(*b, kC, i, kLoadedBag | 5) == 0 && opens(*b, kC, i, -1) != 0);
++}
++
++void contexts() {
++  auto c = std::make_unique<Contexts<Nolock>>();
++  uint8_t id[16] = {9, 8, 7, 0xff}, other[16] = {1};
++  int64_t now = 1;
++  Bytes out;
++  Text t;
++  auto command = [&](uint8_t cmd, const uint8_t* ctx, Bytes body) {
++    Bytes q = {'D', 'R', 'C', 'S', cmd, 0, 0, 2};
++    q.insert(q.end(), ctx, ctx + 16);
++    q.insert(q.end(), body.begin(), body.end());
++    out.clear();
++    return acm_command(*c, q.data(), q.size(), now, out);
++  };
++  const Bytes four = {'1', '2', '3', '4'};
++  auto data = [&](uint8_t type) { return Bytes{type, 0, 0, 0, 4, 0, 0, 0, '1', '2', '3', '4', 0, 0, 0, 0}; };
++  const auto* name = reinterpret_cast<const uint8_t*>("DeviceOwnerAuthentication");
++  const Bytes policy(name, name + 26);
++  Bytes biometric = policy;
++  biometric.back() = 'W';
++  biometric.push_back(0);
++
++  CHECK(command(0x28, id, data(5)) == Acm::kBad);  // no such context
++  c->created(id, now);
++  CHECK(command(0x28, id, data(5)) == Acm::kDone);
++  CHECK(c->resolve(id, 16, true, t, now) && t.size == 4 && !memcmp(t.b, "1234", 4));
++  CHECK(command(0x29, id, {5, 0, 0, 0, 0}) == Acm::kOther);  // not given back
++  CHECK(command(0x29, id, {7, 0, 0, 0, 0}) == Acm::kOther);
++  CHECK(command(0x28, id, data(7)) == Acm::kDone && command(0x29, id, {7, 0, 0, 0, 0}) == Acm::kData && out == four);
++  Bytes bad = data(5);
++  bad[4] = 200;
++  CHECK(command(0x28, id, bad) == Acm::kBad);
++  CHECK(command(0x28, id, {5}) == Acm::kBad);
++
++  CHECK(command(0x03, id, policy) == Acm::kOther);
++  c->proved(other, now);
++  CHECK(command(0x03, id, policy) == Acm::kOther);
++  c->proved(id, now);
++  CHECK(command(0x03, id, policy) == Acm::kSatisfied && command(0x03, id, biometric) == Acm::kOther);
++  c->device_locked();
++  CHECK(command(0x03, id, policy) == Acm::kOther && c->resolve(id, 16, true, t, now) && t.size == 0);
++
++  Bytes add(0x28 + 128 + 4);  // ContextAddCredential
++  add[0] = 2;
++  add[0x24] = 4;
++  memcpy(add.data() + 0x28, "1234", 4);
++  CHECK(command(0x05, id, add) == Acm::kDone && c->resolve(id, 16, true, t, now) && t.size == 4);
++  add[0x24] = 129;
++  CHECK(command(0x05, id, add) == Acm::kBad);
++  now += kContextLife + 1;
++  CHECK(c->resolve(id, 16, true, t, now) && t.size == 0);  // too old
++  CHECK(command(0x02, id, {}) == Acm::kDone && !c->resolve(id, 16, true, t, now));
++  CHECK(!c->resolve(id, 16, false, t, now));  // nor taken for text
++  CHECK(c->resolve(reinterpret_cast<const uint8_t*>("0123456789abcdef"), 16, false, t, now) && t.size == 16);
++  for (int i = 0; i < 200; ++i) {
++    id[0] = static_cast<uint8_t>(i);
++    c->created(id, ++now);
++  }
++  CHECK(c->find(id, now));
++
++  std::vector<aks::DerView> items;
++  const uint8_t packed[] = {2, 0, 0, 0, 5, 0, 0, 0, 'a', 'b', 'c', 'd', 'e', 0, 0, 0, 1, 0, 0, 0, 'x'};
++  CHECK(unpack(packed, sizeof packed, items) && items.size() == 2 && items[0].len == 5 && items[1].data[0] == 'x');
++  for (size_t n = 0; n < sizeof packed; ++n) CHECK(!unpack(packed, n, items));
++}
++
++}  // namespace
++
++int main() {
++  whole_life();
++  power_cuts();
++  faults();
++  handles();
++  contexts();
++  printf("%s\n", failures ? "FAILED" : "ok: passcode");
++  return failures ? 1 : 0;
++}

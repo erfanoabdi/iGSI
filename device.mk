@@ -85,6 +85,10 @@ PRODUCT_PACKAGES += igsi-power
 # CPU suspend while iOS's screen is off (sleep/).
 PRODUCT_PACKAGES += igsi-sleep
 
+# iOS's passcode on the phone's gatekeeper and KeyMint (security/). Off: a mistake can lock a
+# person out of their keychain. persist.igsi.passcode=1 turns it on from the next boot.
+PRODUCT_PACKAGES += igsi-keys
+
 # The Android apps nothing can run without zygote (remove_packages/Android.mk).
 PRODUCT_PACKAGES += IdroidRemovePackages
 

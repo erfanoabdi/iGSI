@@ -266,6 +266,24 @@ kernel)
     "" | pad) grep -q -e --location-wanted-socket $B/ikernel &&
         args="$args --location-wanted-socket $LOG/location.sock" ;;
     esac
+    # A passcode on the phone's secure hardware (security/), for the iPhone. Off unless
+    # persist.igsi.passcode=1, but never where one is set (an aks.key of 160 bytes): without
+    # igsi-keys iOS's keychain stays shut, and iOS could delete what it cannot open.
+    if [ -z "$S" ]; then
+        locked=
+        [ "$(stat -c %s $H/aks.key 2>/dev/null)" != 160 ] || locked=yes
+        if ! grep -qF -e --passcode-socket $B/ikernel; then
+            if [ -n "$locked" ]; then
+                echo "this ikernel cannot open the passcode's aks.key" >$LOG/ikernel.log
+                ended kernel 1
+                exit 1
+            fi
+        elif [ -n "$locked" ] || { [ "$(getprop persist.igsi.passcode)" = 1 ] &&
+            timeout 10 /system_ext/bin/igsi-keys --check; }; then
+            setprop igsi.keys 1
+            args="$args --passcode-socket /dev/socket/igsi-keys"
+        fi
+    fi
     # More ikernel options, an argument a line, as the app's ikernel.args: for measurements.
     set --
     if [ -f $H/ikernel.args ]; then

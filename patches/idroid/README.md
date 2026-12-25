@@ -3,7 +3,7 @@
 iDroid is GPL-3.0; these are changes to it, under the same license. They apply to
 [b0020f9](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3)
 with `git apply`, one patch per feature, in the order of [`series`](series). The binaries in
-`prebuilt/` have them (2026-12-25).
+`prebuilt/` have them (2026-12-25), except passcode.patch.
 
 ## Building
 
@@ -70,3 +70,9 @@ and to the built-in pointer where there is none. Untested on a device.
 `--location-wanted-socket` passes it on, so that the receiver is off otherwise (`location/`).
 `idroid-location` is built on a Mac, in the patched source: `scripts/build-location.sh` (built here
 with Xcode 26.6; upstream's was built with the iOS 27.2 SDK).
+
+## passcode.patch: a real passcode
+
+`ikernel --passcode-socket PATH` gives iOS a passcode that igsi-keys (security/) checks on the
+phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Builds; its host test passes
+(`passcodetest` in scripts/test-host.sh); not run on a device.
