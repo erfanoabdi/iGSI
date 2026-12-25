@@ -67,7 +67,12 @@ inline int64_t nowMs() {
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-// A session, on a connected socket that the caller closes.
-void serveDecoder(int fd);
+// Asks Android for its decoders, which can take longer than a guest waits.
+void findDecoders();
+
+// A session, on a connected socket that the caller closes. True where the guest still waits for
+// the last reply, a 0: the codec is released by then, and the guest can open its next session as
+// soon as it reads it.
+bool serveDecoder(int fd);
 
 }  // namespace igsi::codecs

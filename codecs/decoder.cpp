@@ -57,7 +57,7 @@ class Session {
     ~Session() {
         if (codec_) AMediaCodec_stop(codec_.get());
     }
-    void run();
+    bool run();  // whether the stream was drained, which the guest waits to be told
 
   private:
     bool header();
@@ -123,8 +123,8 @@ bool Session::start() {
             bool ok = forHardware(format.get(), [&](const AMediaCodecInfo* info) {
                 Codec codec(AMediaCodec_createCodecByName(AMediaCodecInfo_getCanonicalName(info)));
                 if (!codec) return false;
-                if (AMediaCodecInfo_isFeatureSupported(info, "low-latency") > 0)
-                    AMediaFormat_setInt32(format.get(), "low-latency", 1);
+                AMediaFormat_setInt32(format.get(), "low-latency",
+                                      AMediaCodecInfo_isFeatureSupported(info, "low-latency") > 0);
                 if (AMediaCodec_configure(codec.get(), format.get(), nullptr, nullptr, 0) != AMEDIA_OK ||
                     AMediaCodec_start(codec.get()) != AMEDIA_OK)
                     return false;
@@ -267,9 +267,10 @@ bool Session::send(int32_t tag, const uint8_t* data, size_t size, const AMediaFo
     return true;
 }
 
-void Session::run() {
-    if (!header() || !start() || !writeInt(fd_, tenBit_ ? 10 : 0)) return;
-    for (;;) {
+bool Session::run() {
+    if (!header() || !start() || !writeInt(fd_, tenBit_ ? 10 : 0)) return false;
+    bool drained = false;
+    while (!drained) {
         // A paused player waits between requests; half a request still times out.
         pollfd input{fd_, POLLIN, 0};
         if (poll(&input, 1, kPauseMs) <= 0) break;
@@ -279,26 +280,28 @@ void Session::run() {
             LOGW("decoder stopped after %lld pictures", static_cast<long long>(delivered_));
             break;
         }
-        if (size == 0) {
-            writeInt(fd_, 0);
-            break;
-        }
-        if (!writeInt(fd_, 0)) break;  // no more pictures in this reply
+        drained = size == 0;
+        if (!drained && !writeInt(fd_, 0)) break;  // no more pictures in this reply
     }
     LOGI("decoder: %lld pictures of %lld", static_cast<long long>(delivered_),
          static_cast<long long>(submitted_));
+    return drained;
 }
 
 }  // namespace
 
-void serveDecoder(int fd) {
+void findDecoders() {
+    capabilities();
+}
+
+bool serveDecoder(int fd) {
     timeouts(fd, 5, 5);
     int size = 4 * 1024 * 1024;
     setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
     uint8_t mask = capabilities();
     // The answer takes the guest's decoder factory over; with no codec it keeps its own.
-    if (!writeAll(fd, &mask, 1) || mask == kAdmitted) return;
-    Session(fd).run();
+    if (!writeAll(fd, &mask, 1) || mask == kAdmitted) return false;
+    return Session(fd).run();
 }
 
 }  // namespace igsi::codecs

@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
     std::string dir = argv[1];
     int decode = listenOn(dir + "/avc.sock");
     if (decode < 0) return 1;
+    findDecoders();
 
     // One decoder session at a time, as upstream: a second is turned away, and iOS keeps its
     // own decoder for it.
@@ -73,9 +74,10 @@ int main(int argc, char** argv) {
             continue;
         }
         std::thread([fd] {
-            serveDecoder(fd);
+            const bool drained = serveDecoder(fd);
             // Free before the guest sees the end and opens its next session.
             busy = false;
+            if (drained) writeInt(fd, 0);
             close(fd);
         }).detach();
     }
