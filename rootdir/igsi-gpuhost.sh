@@ -39,6 +39,11 @@ turnip)
     # No UBWC: it must match what the system's driver does with it, which cannot be asked
     # (iDroid's docs/gpu/adreno-740-turnip.md).
     export TU_DEBUG=noubwc
+    # On the Adreno 6xx, tiles of what iOS draws come out wrong (broken corners of icons)
+    # unless Turnip flushes its caches.
+    case $(cat /sys/class/kgsl/kgsl-3d0/gpu_model 2>/dev/null) in
+    Adreno6*) export TU_DEBUG=noubwc,flushall ;;
+    esac
     ;;
 panvk | panvk-small)
     export IDROID_VULKAN_DRIVER_NAME=libvulkan_panfrost.so
