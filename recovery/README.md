@@ -41,7 +41,7 @@ Computer** does system_server's part on adbd's socket and keeps the key in
 A download goes on from where it stopped, and stays until the new root is in its place; the old
 one is there until then. A file with a wrong checksum is downloaded again.
 
-`igsi-wifi` takes the vendor's Wi-Fi HAL as AIDL, else HIDL 1.0 to 1.6 (`wifi/hidl.cpp`; compiled,
+`igsi-wifi` takes the vendor's Wi-Fi HAL as AIDL, else HIDL 1.3 to 1.6 (`wifi/hidl.cpp`; compiled,
 never run on a device), else hopes that the interface is there already.
 
 ## Testing on a computer

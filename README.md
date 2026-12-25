@@ -71,8 +71,14 @@ A SIM card locked by a PIN stays locked: nothing here asks for it. Turned off ag
 stays on until the phone restarts, and a text message sent to the phone meanwhile may be lost.
 
 iOS has no modem here: there are **no calls, not even emergency calls, and no SMS**, and Settings
-and apps find no SIM card. Mobile data needs an AIDL radio HAL (with HIDL only the status bar
-works) and an APN that gives an IPv4 address.
+and apps find no SIM card. Mobile data needs an APN that gives an IPv4 address.
+
+## Older vendors
+
+The oldest vendor the image's framework compatibility matrices take is FCM level 7 (Android 13).
+HIDL is used only where such a vendor may still have it: Wi-Fi 1.3-1.6, radio 1.5 and 1.6, GNSS
+2.0 and 2.1, Bluetooth and gatekeeper 1.0. Vibrator, lights, power and health are AIDL there.
+The HIDL paths have never run on a phone.
 
 ## Location
 
@@ -112,12 +118,11 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `location/` | the phone's GNSS receiver as iOS's location |
 | `ambient/` | iOS's Always-On display, StandBy and Action button: changes to the installed iOS, undone when turned off |
 | `bluetooth/` | the phone's Bluetooth controller, through its HCI HAL, for iOS's own stack |
-| `haptics/` | iOS's haptics on the vibrator HAL (AIDL or HIDL) |
+| `haptics/` | iOS's haptics on the vibrator HAL |
 | `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
 | `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
 | `sleep/` | suspends the phone while iOS's screen is off |
-| `perf/` | power HAL hints (AIDL or HIDL) |
-| `hidl/` | HIDL interfaces AOSP has removed, for older vendors; Apache-2.0 ([README](hidl/README.md)) |
+| `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
 | `slim/` | optional removal of unused parts, off by default |
