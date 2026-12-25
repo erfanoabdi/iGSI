@@ -63,6 +63,11 @@ inline void add(Calls* out, const V1_0::Call& c) {
                     c.number});
 }
 
+inline std::vector<std::string> strings(const hidl_vec<hidl_string>& v) {
+    return std::vector<std::string>(v.begin(), v.end());
+}
+
+// 1.5's and 1.6's.
 template <class Result>
 DataCallResult dataCall(const Result& v) {
     DataCallResult c;
@@ -270,6 +275,26 @@ struct Response : stubs::HidlResponse {
     Return<void> setupDataCallResponse_1_6(const Info16& i,
                                            const V1_6::SetupDataCallResult& v) override {
         return setUp(i, dataCall(v));
+    }
+    // The list is asked for with 1.0's request: the older forms can answer it too.
+    Return<void> getDataCallListResponse(
+            const Info& i, const hidl_vec<V1_0::SetupDataCallResult>& v) override {
+        std::vector<DataCallResult> out;
+        for (const auto& c : v) {
+            out.push_back({static_cast<int>(c.status), c.cid, c.active, c.mtu, c.ifname,
+                           words(c.addresses), words(c.gateways), words(c.dnses)});
+        }
+        return ok(i, std::move(out));
+    }
+    Return<void> getDataCallListResponse_1_4(
+            const Info& i, const hidl_vec<V1_4::SetupDataCallResult>& v) override {
+        std::vector<DataCallResult> out;
+        for (const auto& c : v) {
+            out.push_back({static_cast<int>(c.cause), c.cid, static_cast<int>(c.active), c.mtu,
+                           c.ifname, strings(c.addresses), strings(c.gateways),
+                           strings(c.dnses)});
+        }
+        return ok(i, std::move(out));
     }
     Return<void> getDataCallListResponse_1_5(
             const Info& i, const hidl_vec<V1_5::SetupDataCallResult>& v) override {

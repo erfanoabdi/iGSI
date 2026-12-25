@@ -135,6 +135,17 @@ struct DataCall {
     std::vector<std::string> dns;
 };
 
+// The lists of HIDL radio 1.0: one string, with spaces between.
+inline std::vector<std::string> words(const std::string& s) {
+    std::vector<std::string> out;
+    for (size_t from = 0; (from = s.find_first_not_of(' ', from)) != std::string::npos;) {
+        const size_t to = s.find(' ', from);
+        out.push_back(s.substr(from, to - from));
+        from = to;
+    }
+    return out;
+}
+
 // The IPv4 address ("A.B.C.D/N"), gateway and DNS servers of the HAL's lists. False: no address.
 inline bool setAddresses(const std::vector<std::string>& addresses,
                          const std::vector<std::string>& gateways,

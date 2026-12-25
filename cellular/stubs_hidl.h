@@ -2,7 +2,7 @@
 // Made by gen_stubs.py; do not edit.
 #pragma once
 #include <android/hardware/radio/1.6/IRadioResponse.h>
-#include <android/hardware/radio/1.0/IRadioIndication.h>
+#include <android/hardware/radio/1.6/IRadioIndication.h>
 
 namespace igsi::stubs {
 
@@ -217,7 +217,7 @@ class HidlResponse : public ::android::hardware::radio::V1_6::IRadioResponse {
     ::android::hardware::Return<void> updateSimPhonebookRecordsResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, int32_t) override { onInfo(info); return ::android::hardware::Void(); }
 };
 
-class HidlIndication : public ::android::hardware::radio::V1_0::IRadioIndication {
+class HidlIndication : public ::android::hardware::radio::V1_6::IRadioIndication {
   public:
     virtual void onType(::android::hardware::radio::V1_0::RadioIndicationType) {}
     ::android::hardware::Return<void> radioStateChanged(::android::hardware::radio::V1_0::RadioIndicationType type, ::android::hardware::radio::V1_0::RadioState) override { onType(type); return ::android::hardware::Void(); }
@@ -265,6 +265,35 @@ class HidlIndication : public ::android::hardware::radio::V1_0::IRadioIndication
     ::android::hardware::Return<void> lceData(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_0::LceDataInfo&) override { onType(type); return ::android::hardware::Void(); }
     ::android::hardware::Return<void> pcoData(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_0::PcoDataInfo&) override { onType(type); return ::android::hardware::Void(); }
     ::android::hardware::Return<void> modemReset(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_string&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> carrierInfoForImsiEncryption(::android::hardware::radio::V1_0::RadioIndicationType info) override { onType(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> networkScanResult(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_1::NetworkScanResult&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> keepaliveStatus(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_1::KeepaliveStatus&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> networkScanResult_1_2(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_2::NetworkScanResult&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> cellInfoList_1_2(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_2::CellInfo>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentLinkCapacityEstimate(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_2::LinkCapacityEstimate&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentPhysicalChannelConfigs(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_2::PhysicalChannelConfig>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentSignalStrength_1_2(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_2::SignalStrength&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentEmergencyNumberList(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_4::EmergencyNumber>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> cellInfoList_1_4(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_4::CellInfo>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> networkScanResult_1_4(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_4::NetworkScanResult&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentPhysicalChannelConfigs_1_4(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_4::PhysicalChannelConfig>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> dataCallListChanged_1_4(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_4::SetupDataCallResult>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentSignalStrength_1_4(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_4::SignalStrength&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> uiccApplicationsEnablementChanged(::android::hardware::radio::V1_0::RadioIndicationType type, bool) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> registrationFailed(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_5::CellIdentity&, const ::android::hardware::hidl_string&, ::android::hardware::hidl_bitfield<::android::hardware::radio::V1_5::Domain>, int32_t, int32_t) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> barringInfoChanged(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_5::CellIdentity&, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_5::BarringInfo>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> cellInfoList_1_5(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_5::CellInfo>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> networkScanResult_1_5(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_5::NetworkScanResult&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> dataCallListChanged_1_5(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_5::SetupDataCallResult>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> dataCallListChanged_1_6(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_6::SetupDataCallResult>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> unthrottleApn(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_string&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentLinkCapacityEstimate_1_6(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_6::LinkCapacityEstimate&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentSignalStrength_1_6(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_6::SignalStrength&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> cellInfoList_1_6(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_6::CellInfo>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> networkScanResult_1_6(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::radio::V1_6::NetworkScanResult&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> currentPhysicalChannelConfigs_1_6(::android::hardware::radio::V1_0::RadioIndicationType type, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_6::PhysicalChannelConfig>&) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> simPhonebookChanged(::android::hardware::radio::V1_0::RadioIndicationType type) override { onType(type); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> simPhonebookRecordsReceived(::android::hardware::radio::V1_0::RadioIndicationType type, ::android::hardware::radio::V1_6::PbReceivedStatus, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_6::PhonebookRecordInfo>&) override { onType(type); return ::android::hardware::Void(); }
 };
 
 }  // namespace igsi::stubs

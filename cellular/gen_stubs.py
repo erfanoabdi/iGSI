@@ -74,17 +74,17 @@ def aidl(root):
 
 
 def hidl(root):
-    # IRadio 1.5 and 1.6 (radio_hidl.cpp): answers in any version up to 1.6, whose header lists
-    # the older methods too; the indications it reads have not changed since 1.0.
+    # IRadio 1.5 and 1.6 (radio_hidl.cpp): 1.6's callbacks, whose headers list the older methods
+    # too, as Android's own telephony gives them.
     radio = "::android::hardware::radio"
     out = HEAD
     out += "#include <android/hardware/radio/1.6/IRadioResponse.h>\n"
-    out += "#include <android/hardware/radio/1.0/IRadioIndication.h>\n"
+    out += "#include <android/hardware/radio/1.6/IRadioIndication.h>\n"
     out += "\nnamespace igsi::stubs {\n"
     for kind, version, hook, args in (
             ("Response", "1.6", "onInfo",
              [f"const {radio}::V1_0::RadioResponseInfo&", f"const {radio}::V1_6::RadioResponseInfo&"]),
-            ("Indication", "1.0", "onType", [f"{radio}::V1_0::RadioIndicationType"])):
+            ("Indication", "1.6", "onType", [f"{radio}::V1_0::RadioIndicationType"])):
         header = next(root.glob(f"**/radio/{version}/IRadio{kind}.h"))
         ns = f"{radio}::V{version.replace('.', '_')}"
         out += f"\nclass Hidl{kind} : public {ns}::IRadio{kind} {{\n  public:\n"

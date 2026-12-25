@@ -54,6 +54,9 @@ int main() {
     assert(accessNetwork(20) == 6 && accessNetwork(19) == 3 && accessNetwork(16) == 1 &&
            accessNetwork(3) == 2);
 
+    assert(words("").empty() && words("  ").empty());
+    assert(words(" 192.0.2.1  192.0.2.2 ") == std::vector<std::string>({"192.0.2.1", "192.0.2.2"}));
+
     DataCall c;
     assert(setAddresses({"2001:db8::2/64", "192.0.2.2/30"}, {"fe80::1", "0.0.0.0", "192.0.2.1"},
                         {"2001:db8::53", "192.0.2.53", "0.0.0.0"}, &c));

@@ -95,6 +95,32 @@ int main() {
     DataCall out;
     assert(setAddresses(d.addresses, d.gateways, d.dnses, &out) && out.address == "192.0.2.2");
 
+    // The same list through the older answers a 1.5 HAL may give.
+    V1_0::SetupDataCallResult old = {};
+    old.cid = 4;
+    old.active = 2;
+    old.mtu = 1500;
+    old.ifname = "rmnet1";
+    old.addresses = "2001:db8::2/64 192.0.2.6/30";
+    old.gateways = "192.0.2.5";
+    old.dnses = "192.0.2.53 192.0.2.54";
+    n = replies.next();
+    r->getDataCallListResponse(info(n), {old});
+    auto lists = answer<std::vector<DataCallResult>>(replies, n);
+    assert(lists.size() == 1 && lists[0].cid == 4 && lists[0].active == 2);
+    assert(lists[0].addresses.size() == 2 && lists[0].dnses.size() == 2);
+
+    V1_4::SetupDataCallResult older = {};
+    older.cid = 5;
+    older.active = V1_4::DataConnActiveStatus::DORMANT;
+    older.mtu = 1280;
+    older.addresses = {"192.0.2.10/30"};
+    n = replies.next();
+    r->getDataCallListResponse_1_4(info(n), {older});
+    lists = answer<std::vector<DataCallResult>>(replies, n);
+    assert(lists.size() == 1 && lists[0].cid == 5 && lists[0].active != 0 &&
+           lists[0].mtu == 1280 && lists[0].addresses[0] == "192.0.2.10/30");
+
     // A plain answer carries its error; one nobody waits for is dropped.
     n = replies.next();
     Info16 failed = info<Info16>(n);
