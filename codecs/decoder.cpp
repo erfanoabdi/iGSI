@@ -140,6 +140,11 @@ bool Session::start() {
                 if (!codec) return false;
                 AMediaFormat_setInt32(format.get(), "low-latency",
                                       AMediaCodecInfo_isFeatureSupported(info, "low-latency") > 0);
+                // Each request waits for its picture: decode at full clocks, not at the pace of
+                // the frame rate.
+                AMediaFormat_setInt32(format.get(), "priority", 0);
+                AMediaFormat_setInt32(format.get(), "operating-rate", INT16_MAX);
+                LOGI("low latency %d", AMediaCodecInfo_isFeatureSupported(info, "low-latency"));
                 if (AMediaCodec_configure(codec.get(), format.get(), nullptr, nullptr, 0) != AMEDIA_OK ||
                     AMediaCodec_start(codec.get()) != AMEDIA_OK)
                     return false;
