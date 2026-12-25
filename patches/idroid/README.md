@@ -90,13 +90,17 @@ that policy with a biometry requirement (ACM type 3) whose data is the 221 bytes
 identities are enrolled". Before, the passcode requirement made it -1004 ("User interaction is
 required").
 
-Not working yet:
-- The number pad: the lock screen still shows the full keyboard. The keypad's kind now reaches
-  `usersession.kb` (`kernel/keypad.h`, `keypadtest`; seen in the file on the Pixel, under the
-  generation we count in `aks.generation`), but usermanagerd refuses SpringBoard's
-  `userKeybagOpaqueData` request before reading it: "USESSION_SET_UID was set but no
-  UserSessionID was given!", then error 2. Next: find what session id iOS's client
-  (UserManagement) puts in that request and why it is -1 here.
+## multiuser-config.patch: the passcode's number pad
+
+usermanagerd tells the kernel who is in the foreground (`host_set_multiuser_config_flags`), and
+libraries read that word back from the commpage (0x108). Unanswered, UserManagement's current uid
+is -1, usermanagerd refuses SpringBoard's request for the passcode's kind ("USESSION_SET_UID was
+set but no UserSessionID was given!") and iOS shows the full keyboard. Goes after
+`passcode.patch`.
+
+Seen on the Pixel (AIDL; HIDL untested): the 6-digit pad on the lock screen after a restart and
+after locking, and in Settings; unlocking with it; a code set while iOS runs gets the pad at once;
+Turn Passcode Off.
 
 ## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
 
