@@ -233,7 +233,9 @@ class Server {
             } else {
                 r = m;
                 r.tlvs.clear();
-                result(r.tlvs, kQmiInvalidCommand);
+                // The position service is taken at its word and never has a fix: positions are
+                // Android's (igsi-location). Refused, locationd resets the modem, again and again.
+                result(r.tlvs, m.service == kPds ? 0 : kQmiInvalidCommand);
             }
             ch.to_ios.push_back(frame(r));
         }
