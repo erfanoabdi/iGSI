@@ -75,9 +75,10 @@ constexpr int64_t kWakeHold = 5000;   // ms, after any other resume
 constexpr int64_t kStarting = 180000;  // ms that iOS gets to start
 constexpr int64_t kSoundLinger = 30000, kNetLinger = 30000, kNetSample = 5000;
 // Wakes for the battery guard and Wi-Fi's lease, which cannot set their own, and long enough
-// for the guard to be sure of an empty battery (battery/protect.h).
+// for the guard to be sure of an empty battery (battery/protect.h): its first reading comes up
+// to 5 s after the wake, and it then asks for 20 s more.
 constexpr time_t kChores = 30 * 60;
-constexpr int64_t kChoresHold = 25000;
+constexpr int64_t kChoresHold = 35000;
 constexpr char kCopy[] = "/dev/igsi-sleep";  // of iOS's alarms (clockstore.h); root's own
 
 int64_t clockNs(clockid_t id) {
@@ -245,6 +246,9 @@ time_t nextEvent(time_t now, const char** error) {
         db = igsi::clockstore::find(root);
         copied.clear();
     }
+    // A Mac's and an Apple TV's have no such store, and are not to stay awake for the want of it.
+    const bool none = db.empty() && (system == "mac" || system == "tv" || system == "homeview");
+    if (none) return best;
     if (db.empty()) *error = "iOS's alarms are not there";
     else if (!igsi::clockstore::refresh(db, copy, &copied)) *error = "iOS's alarms are changing";
     else *error = igsi::clockstore::next(copy, now, &best);
