@@ -92,6 +92,10 @@ try:
     other = client(b"AppleIPAppender:appender")
     send(other, METHOD, 6)
     assert answer(other)[0] == 0
+    # Starting a channel is asked without waiting too, and is done at once.
+    start = client(name)
+    send(start, 3, 7, scalars=(1,), wanted=16)
+    assert answer(start)[0] == 0
     print("ok")
 finally:
     daemon.kill()

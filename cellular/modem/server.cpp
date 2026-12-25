@@ -189,7 +189,8 @@ class Server {
                 return answer(fd, kSuccess, h.scalars_wanted ? std::vector<uint64_t>{0, 0}
                                                              : std::vector<uint64_t>{});
             default:
-                if (h.kind == kAsync) return;  // time events and the like: none come
+                // Starting and aborting a channel complete at once; time events and the like never do.
+                if (h.kind == kAsync && h.code > kStartChannel) return;
                 return answer(fd, kSuccess);
         }
     }
