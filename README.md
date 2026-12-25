@@ -5,7 +5,7 @@ It keeps only enough of Android to run the device's own vendor HALs.
 
 **iGSI is based on [iDroid](https://github.com/tiann/idroid).** It is a changed version and is
 not made or endorsed by the iDroid project. The programs `ikernel`, `gpuhost`, `libreims_vgpu`,
-`libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, unmodified.
+`libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, some with [our patches](patches/idroid/README.md).
 
 The image holds no Apple software. iGSI Recovery downloads the iOS firmware from Apple on the
 phone itself. Apple's license limits iOS to Apple devices: using it here is your own risk.
@@ -13,8 +13,8 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Known: iOS does not dim and lock by itself when idle,
-and the CPU does not suspend. Not supported yet: camera, sensors, GPS, Bluetooth, SIM.
+it has not been tried on real hardware. Known: the CPU does not suspend. Not supported yet:
+camera.
 
 ## Required patch
 
@@ -60,6 +60,42 @@ The first boot opens iGSI Recovery: join Wi-Fi and install iOS, or another of iD
 only iOS has been run on a device). Later boots go straight to the system in use.
 Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
+## SIM cards
+
+iOS's status bar shows the signal and carrier of a card that is in the phone, and mobile data is
+used while there is no Wi-Fi: **your carrier may charge for it**. Untested on hardware. To turn
+them off, as root:
+
+    setprop persist.igsi.cellular.data 0     # no mobile data
+    setprop persist.igsi.cellular 0          # neither, and the radio off (next start of the phone)
+
+With two SIM cards mobile data also needs `persist.igsi.cellular.slot` (1 or 2). It stays off while
+roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
+([`cellular/main.cpp`](cellular/main.cpp)). iOS and its apps may use a lot of data by themselves.
+A SIM card locked by a PIN stays locked: nothing here asks for it. Turned off again, the radio
+stays on until the phone restarts, and a text message sent to the phone meanwhile may be lost.
+
+iOS has no modem here: there are **no calls, not even emergency calls, and no SMS**, and Settings
+and apps find no SIM card. Mobile data needs an AIDL radio HAL (with HIDL only the status bar
+works) and an APN that gives an IPv4 address.
+
+## Location
+
+The phone's GPS as iOS's location, untested on hardware. The receiver runs while iOS's screen is on
+and iOS asks for the location, or whenever the screen is on until iOS has said. To turn it off, as
+root:
+
+    setprop persist.igsi.location 0
+
+There is no network location: the first position can take minutes, outdoors.
+
+## Bluetooth
+
+iOS's own Bluetooth on the phone's controller, untested on hardware. Only for the iPhone's iOS. To
+turn it off, as root, from the next start of iOS:
+
+    setprop persist.igsi.bluetooth 0
+
 ## ADB
 
 **Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
@@ -74,8 +110,12 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `recovery/` | setup and recovery screens, Wi-Fi, firmware download ([README](recovery/README.md)) |
 | `display/` | puts iOS's picture on the screen; touch, keys, brightness |
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
+| `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
+| `location/` | the phone's GNSS receiver as iOS's location |
+| `bluetooth/` | the phone's Bluetooth controller, through its HCI HAL, for iOS's own stack |
 | `haptics/` | iOS's haptics on the vibrator HAL |
-| `sensors/` | motion and light sensors for iOS, through AOSP's sensor service |
+| `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
+| `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
 | `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
@@ -83,7 +123,9 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 
 ## Source of iDroid's binaries
 
-The binaries in `prebuilt/` are unmodified and were built by the iDroid project from
+`ikernel`, `gpuhost` and `fwprep` in `prebuilt/`, and `idroid-location` in `guest.tar`, are built with the
+changes in [`patches/idroid/`](patches/idroid/README.md), which says how. The other iDroid binaries there and in
+`cellular/prebuilt/` are unmodified, built by the iDroid project. All are from
 [this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
 [`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact
 sources of the graphics libraries. If you update the binaries, update these links with them.
@@ -92,3 +134,10 @@ sources of the graphics libraries. If you update the binaries, update these link
 
 GPL-3.0-or-later, see [`LICENSE`](LICENSE). iDroid is GPL-3.0; its notices are in
 `prebuilt/NOTICES.iDroid.txt`.
+
+## Tuning iDroid
+
+`/data/igsi/ikernel.args` (`/data/igsi/<system>/` for the others) adds options to `ikernel`, one
+argument a line, at its next start: iDroid's `--adaptive-phase`, `--home-cores`,
+`--rcv-spin`, `--log frames` (its `docs/development.md`). Delete the file to return to the
+defaults. Our changes to iDroid's source are in [`patches/idroid`](patches/idroid/README.md).

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The phone's GNSS receiver for iOS: as ikernel's user, which igsi-battery's relay and ikernel's
+# socket demand. Never stopped: it turns the receiver off itself when iOS ends, which a killed
+# one could not.
+service igsi-location /system_ext/bin/igsi-location /data/igsi/tmp/location.sock
+    user 2900
+    group 2900 inet
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.igsi-kernel=running
+    start igsi-location

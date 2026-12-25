@@ -292,8 +292,13 @@ void lockPublication() {
     struct flock lock {};
     lock.l_type = F_WRLCK;
     lock.l_whence = SEEK_SET;
-    if (fd < 0 || fchown(fd, kIdroidUid, kIdroidUid) != 0 || fcntl(fd, F_SETLK, &lock) != 0) {
+    if (fd < 0 || fchown(fd, kIdroidUid, kIdroidUid) != 0) {
         ALOGW("%s: %s", path.c_str(), strerror(errno));
+    } else if (fcntl(fd, F_SETLK, &lock) != 0) {
+        // igsi-cellular has it, from while we did not run: ours once it lets go.
+        std::thread([lock]() mutable {
+            while (fcntl(fd, F_SETLKW, &lock) != 0 && errno == EINTR) {}
+        }).detach();
     }
 }
 

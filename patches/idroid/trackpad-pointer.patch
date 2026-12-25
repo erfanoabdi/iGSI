@@ -1,0 +1,17 @@
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index c3054c3f..75ed90c4 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -5055,7 +5055,11 @@ void input_from_host(const hostlink::Input& in) {
+         static const int touchscreen = hid_node_of(kUsagePageDigitizer, kUsageTouchScreen);
+         if (touchscreen >= 0) return;
+       }
+-      HidService* p = hid_service_for(kUsagePageGenericDesktop, kUsagePointer);
++      // A connected trackpad is a mouse to iOS, which draws a pointer for that; with none (a
++      // Mac, the app's touch-as-trackpad), the built-in pointer.
++      HidService* p = in.kind == hostlink::Input::kTrackpad
++                          ? pointer_service()
++                          : hid_service_for(kUsagePageGenericDesktop, kUsagePointer);
+       // Relative trackpad: tap-to-click, drag, two-finger right-click and scroll.
+       if (!p || in.a > 1) return;
+       const uint32_t fi = in.a;

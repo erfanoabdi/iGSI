@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A second screen (USB-C DisplayPort, HDMI) without system_server: igsi-display links this.
+cc_library_static {
+    name: "libigsi_extdisplay",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["extdisplay.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    shared_libs: [
+        "libbinder",
+        "libgui",
+        "liblog",
+        "libui",
+        "libutils",
+    ],
+    export_include_dirs: ["."],
+}
+
+cc_test_host {
+    name: "igsi_extdisplay_test",
+    gtest: false,
+    srcs: ["layout_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

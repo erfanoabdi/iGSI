@@ -16,6 +16,8 @@ on nonencrypted && property:persist.igsi.slim.camera=1
 on property:persist.igsi.slim.camera=0
     start cameraserver
 
+# iOS's video (codecs/) needs mediaserver, which stays. It is untried with media.swcodec stopped:
+# the codec list may wait for the software codecs' store.
 on property:persist.igsi.slim.codecs=1
     stop mediaextractor
     stop mediametrics

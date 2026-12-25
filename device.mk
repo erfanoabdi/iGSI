@@ -34,20 +34,42 @@ PRODUCT_PACKAGES += igsi-bluetooth
 # Wi-Fi's state and nearby networks for iOS (wifilink/).
 PRODUCT_PACKAGES += igsi-wifilink
 
+# The SIM cards in iOS's status bar and mobile data while there is no Wi-Fi (cellular/), and
+# location (location/). All on, by the owner's choice; roaming is not. Set to 0 to turn one off.
+PRODUCT_SYSTEM_EXT_PROPERTIES += \
+    persist.igsi.cellular=1 \
+    persist.igsi.cellular.data=1 \
+    persist.igsi.location=1
+PRODUCT_PACKAGES += igsi-cellular
+
 # Sound without the framework (audio/): what audioserver waits for, and iOS's speaker,
 # volume and microphone over AAudio.
 PRODUCT_PACKAGES += \
     igsi-audio-services \
     igsi-audio
 
+# Video decoding on the phone's hardware codecs (codecs/).
+PRODUCT_PACKAGES += igsi-codecs
+
 # iOS's haptics on the vibrator HAL (haptics/).
 PRODUCT_PACKAGES += igsi-haptics
+
+# iOS's flashlight on the camera LED (torch/).
+PRODUCT_PACKAGES += igsi-torch
+
+# The phone's GNSS receiver for iOS (location/).
+PRODUCT_PACKAGES += igsi-location
 
 # The sensors' service, in system_server's place; igsi-display takes iOS what it asks for
 # (sensors/).
 PRODUCT_PACKAGES += \
     sensorservice \
     igsi-sensorservice.rc
+
+# The phone's cameras for iOS, over AOSP's camera service (camera/).
+PRODUCT_PACKAGES += \
+    igsi-camera \
+    igsi-isp.mediacapture
 
 # The power HAL's hints while the screen is touched (perf/).
 PRODUCT_PACKAGES += igsi-power

@@ -40,4 +40,6 @@ pack guest-mac.tar
 # The watch's Metal client, which tvOS's and HomeView's is made of at boot.
 put gpu-watch/reims-graphics.bundle System/Library/Extensions/reims-graphics.bundle
 pack guest-watch.tar
+# The camera provider, which "fwprep camera" puts into the root itself (camera/).
+cp "$a/camera/ISP.mediacapture" "$here/../prebuilt/ISP.mediacapture"
 cp "$a/NOTICES.txt" "$here/../prebuilt/NOTICES.iDroid.txt"

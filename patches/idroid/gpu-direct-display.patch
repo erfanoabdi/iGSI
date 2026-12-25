@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Erfan Abdi <erfangplus@gmail.com>
+Date: Fri, 25 Dec 2026 00:42:34 +0100
+Subject: [PATCH] gpu: a direct link to a display that is not the app
+
+IDROID_DISPLAY_DIRECT=root connects gpu-host to the display's abstract socket
+itself, with no relay, where the socket's owner is root: a system service that
+shows the frames with no app around. Each frame and release fence then crosses
+one socket instead of two. The app's IDROID_DISPLAY_DIRECT=1 is unchanged.
+---
+ gpu/host/display_out.hpp         |  9 ++++++---
+ gpu/host/display_socket.hpp      | 23 +++++++++++++++++++++++
+ tests/host/displaysockettest.cpp | 16 ++++++++++++++++
+ 3 files changed, 45 insertions(+), 3 deletions(-)
+
+diff --git a/gpu/host/display_out.hpp b/gpu/host/display_out.hpp
+index 6380623c..ffec9e90 100644
+--- a/gpu/host/display_out.hpp
++++ b/gpu/host/display_out.hpp
+@@ -59,7 +59,9 @@ class DisplayOut {
+     panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
+     reader_ = make_reader(&window_);
+     if (!reader_) return false;
+-    const pid_t parent = display_socket::direct_parent(getenv("IDROID_DISPLAY_DIRECT"), relay.c_str());
++    const char* direct = getenv("IDROID_DISPLAY_DIRECT");
++    root_display_ = direct && strcmp(direct, "root") == 0;
++    const pid_t parent = display_socket::direct_parent(direct, relay.c_str());
+     std::thread([this, parent] { link_loop(parent); }).detach();
+     return true;
+   }
+@@ -508,7 +510,7 @@ class DisplayOut {
+     pthread_setname_np(pthread_self(), "display-link");
+     const char* name = getenv(IDROID_COMPANION_DISPLAY_ENV) ? IDROID_COMPANION_DISPLAY_NAME : IDROID_DISPLAY_LINK_NAME;
+     for (;;) {
+-      auto link = display_socket::connect_parent(parent, name);
++      auto link = root_display_ ? display_socket::connect_owner(0, name) : display_socket::connect_parent(parent, name);
+       if (link.retry) {
+         std::this_thread::sleep_for(std::chrono::milliseconds(500));
+         continue;
+@@ -519,7 +521,7 @@ class DisplayOut {
+         pid = start_relay(socket_fd);
+         if (pid < 0) return;
+       } else {
+-        say_("the display: direct app link");
++        say_(root_display_ ? "the display: direct link" : "the display: direct app link");
+       }
+       {
+         std::lock_guard<std::mutex> hold(lock_);
+@@ -651,6 +653,7 @@ class DisplayOut {
+   void (*say_)(const char* fmt, ...);
+   uint32_t width_ = 0, height_ = 0;
+   std::string relay_;
++  bool root_display_ = false;  // IDROID_DISPLAY_DIRECT=root
+   bool panvk_ = false;
+   ANativeWindow* window_ = nullptr;  // initial window, for graphics device creation only
+   DisplayGate gate_;
+diff --git a/gpu/host/display_socket.hpp b/gpu/host/display_socket.hpp
+index eaaec1c9..c327ee33 100644
+--- a/gpu/host/display_socket.hpp
++++ b/gpu/host/display_socket.hpp
+@@ -24,6 +24,29 @@ struct Link {
+   bool retry = false;  // Stay on the parent-only path and retry after the normal delay.
+ };
+ 
++// For a host whose display is a system service and not the app that launched it:
++// IDROID_DISPLAY_DIRECT=root connects to the display's socket with no relay, where the
++// socket's owner is `owner`. There is no relay fallback: retry until the display is up.
++inline Link connect_owner(uid_t owner, const char* name) {
++  constexpr Link retry{-1, true};
++  sockaddr_un sa = {};
++  sa.sun_family = AF_UNIX;
++  const size_t n = strlen(name);
++  if (n >= sizeof sa.sun_path) return retry;
++  memcpy(sa.sun_path + 1, name, n);
++  const socklen_t len = offsetof(sockaddr_un, sun_path) + 1 + n;
++  const int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++  if (fd < 0) return retry;
++  ucred peer = {};
++  socklen_t size = sizeof peer;
++  if (connect(fd, reinterpret_cast<sockaddr*>(&sa), len) == 0 &&
++      getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && size == sizeof peer &&
++      peer.uid == owner && fcntl(fd, F_SETFL, 0) == 0)
++    return {fd, false};
++  close(fd);
++  return retry;
++}
++
+ inline Link connect_parent(pid_t parent, const char* name) {
+   // After an app restart the running guest can reattach through the original relay.
+   if (parent <= 1 || parent != getppid()) return {};
+diff --git a/tests/host/displaysockettest.cpp b/tests/host/displaysockettest.cpp
+index 88d8d9b9..68c25ec2 100644
+--- a/tests/host/displaysockettest.cpp
++++ b/tests/host/displaysockettest.cpp
+@@ -10,6 +10,7 @@
+ #include <sys/wait.h>
+ 
+ using display_socket::connect_parent;
++using display_socket::connect_owner;
+ using display_socket::direct_parent;
+ 
+ static int listen_at(const char* name) {
+@@ -120,6 +121,21 @@ int main() {
+       assert(recv(link.fd, &b, 1, 0) == 0);
+       close(link.fd);
+     }
++    // connect_owner: the owner's UID decides, not whether it is the parent.
++    char owned[80];
++    snprintf(owned, sizeof owned, "display-owner-%d", getpid());
++    assert(connect_owner(geteuid(), owned).retry);  // No listener yet.
++    const int display = listen_at(owned);
++    const auto stranger = connect_owner(geteuid() + 1, owned);
++    assert(stranger.fd == -1 && stranger.retry);
++    int refused = accept(display, nullptr, nullptr);
++    assert(refused >= 0 && recv(refused, &b, 1, 0) == 0);
++    close(refused);
++    const auto direct = connect_owner(geteuid(), owned);
++    assert(direct.fd >= 0 && !direct.retry && !(fcntl(direct.fd, F_GETFL) & O_NONBLOCK));
++    close(direct.fd);
++    close(display);
++    assert(connect_owner(geteuid(), too_long).retry);
+     const auto rollback = connect_parent(direct_parent(nullptr, relay), name);
+     assert(rollback.fd == -1 && !rollback.retry);
+     _exit(0);

@@ -35,6 +35,8 @@ public:
     void poll();
 
     bool running() const { return mPid > 0; }
+    // The new root is being put in its place: over soon, and not to be stopped.
+    bool finishing() const { return running() && step == "finish"; }
     bool done = false;
     bool installing = false;
     std::string error, retry, step;
