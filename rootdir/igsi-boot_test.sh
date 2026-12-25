@@ -14,11 +14,17 @@ mkdir -p "$t/bin" "$t/system_ext/bin/igsi" "$t/system_ext/etc/igsi"
 cp "$here"/../prebuilt/guest*.tar "$t/system_ext/etc/igsi/"
 sed "s|/system_ext/|$t/system_ext/|g; s|^D=/data/igsi|D=$t/data|; s|/proc/|$t/proc/|g; s|/sys/fs|$t/sys/fs|g" \
     "$boot" >"$t/boot.sh"
+# The launcher, with stand-ins for the phone's GPU nodes and the bundled drivers.
+sed "1s|.*|#!/bin/sh|; s|/system_ext/|$t/system_ext/|g; s|/dev/|$t/dev/|g; s|$t/dev/null|/dev/null|g" \
+    "$here/igsi-gpuhost.sh" >"$t/system_ext/bin/igsi-gpuhost"
+chmod 755 "$t/system_ext/bin/igsi-gpuhost"
+mkdir -p "$t/dev"
 stub() { cat >"$1"; chmod 755 "$1"; }
 stub "$t/bin/getprop" <<EOF
 #!/bin/sh
 case \$1 in persist.igsi.system) echo "\$SYSTEM" ;; persist.sys.timezone) echo Europe/Berlin ;;
-persist.igsi.mode) echo "\$MODE" ;; esac
+persist.igsi.mode) echo "\$MODE" ;; persist.igsi.gpu_driver) echo "\$CHOICE" ;;
+ro.vendor.build.fingerprint) echo "\${FP:-vendor/1}" ;; esac
 EOF
 stub "$t/bin/setprop" </dev/null
 stub "$t/bin/toybox" <<EOF
@@ -31,7 +37,26 @@ stub "$t/system_ext/bin/igsi-display" <<EOF
 case \$1 in --print-mode) echo 1170x2600 ;; --print-refresh) echo 120 ;;
 --print-mac-panel) echo 2560x1152@480 ;; esac
 EOF
-for p in ikernel gpuhost fwprep; do
+# gpuhost: the drivers named in REFUSE lack something, those in CRASH end otherwise, any other
+# "listens" and then ends.
+stub "$t/system_ext/bin/igsi/gpuhost" <<EOF
+#!/bin/sh
+echo "gpuhost \$*" | sed "s|$t/system_ext|/system_ext|g; s|$t/data|/data/igsi|g" >>"$t/calls"
+d=system
+case \${IDROID_VULKAN_DRIVER_NAME:-} in *freedreno*) d=turnip ;; *panfrost*) d=panvk ;; esac
+[ -z "\${M2V_SMALL_FLOOR:-}" ] || d=panvk-small
+echo "env \$d TU=\${TU_DEBUG:-} PAN=\${PAN_I_WANT_A_BROKEN_VULKAN_DRIVER:-} LD=\${LD_LIBRARY_PATH:-}" |
+    sed "s|$t/system_ext|/system_ext|g" >>"$t/calls"
+case " \${REFUSE:-} " in *" \$d "*)
+    echo "GPU: the device is below the runtime's floor: it lacks VkPhysicalDeviceFeatures.shaderInt64"
+    exit 1 ;;
+esac
+case " \${CRASH:-} " in *" \$d "*) echo crashed; exit 139 ;; esac
+echo "gpu-host: listening on @igsi.gpu"
+sleep 1
+EOF
+stub "$t/bin/sleep" </dev/null
+for p in ikernel fwprep; do
     stub "$t/system_ext/bin/igsi/$p" <<EOF
 #!/bin/sh
 echo "$p \$*" | sed "s|$t/system_ext|/system_ext|g; s|$t/data|/data/igsi|g" >>"$t/calls"
@@ -109,7 +134,8 @@ for unknown in "" nonsense; do
     hasnt '--panel [0-9]\|--keyboard\|--gpu-not\|--bluetooth-hci' iOS
 done
 [ "$(sums "$t/data")" = "$before" ] || fail "iOS: its data changed"
-[ "$(ls -A "$t/data")" = "$listed" ] || fail "iOS: new names in /data/igsi: $(ls -A "$t/data")"
+# The graphics driver's record is the one new name.
+[ "$(ls -A "$t/data" | grep -v '^gpu-driver$')" = "$listed" ] || fail "iOS: new names in /data/igsi: $(ls -A "$t/data")"
 
 while read s w h; do
     data "$t/data/$s" $w $h
@@ -194,5 +220,76 @@ has "^igsi-usdz 4$" "the Action Button page's model"
 mkdir -p "$jb/usr"
 run "" >/dev/null
 [ -d "$jb/usr" ] || fail "iOS: someone else's /var/jb is gone"
+
+# ---- the graphics drivers ----
+# drivers NAME CHOICE: a boot's gpu half, leaving in $got the drivers started, in order.
+half() { SYSTEM= MODE= CHOICE=$2 PATH=$t/bin:$PATH sh "$t/boot.sh" $1 2>>"$t/errors"; }
+drivers() {
+    : >"$t/calls"
+    half gpu "$2"
+    got=$(sed -n 's/^env \([a-z-]*\) .*/\1/p' "$t/calls" | tr '\n' ' ')
+    echo "== drivers, $1: $got"
+}
+kernel() { : >"$t/calls"; half kernel "$1"; }
+expect() { [ "$got" = "$1 " ] || fail "$2: started '$got', not '$1'"; }
+recorded() { head -n 1 "$t/data/gpu-driver" 2>/dev/null; }
+fresh() { rm -rf "$t/data" "$t/dev"; mkdir -p "$t/data/tmp" "$t/dev"; data "$t/data"; }
+for f in libvulkan_freedreno.so libvulkan_panfrost.so; do : >"$t/system_ext/bin/igsi/$f"; done
+
+fresh; : >"$t/dev/kgsl-3d0"
+drivers "own passes" ""
+expect system "own passes"
+has '^gpuhost --no-frame-hint --mode 1170x2598 --display /system_ext/bin/igsi-display-relay @igsi.gpu$' "own passes"
+has '^env system TU= PAN= LD=/system_ext/lib64$' "own passes"
+[ "$(recorded)" = system ] || fail "own passes: record $(recorded)"
+
+fresh; : >"$t/dev/kgsl-3d0"
+export REFUSE=system
+drivers "Adreno below" ""
+expect "system turnip" "Adreno below"
+has '^gpuhost --driver /system_ext/bin/igsi --no-frame-hint ' "Adreno below"
+has '^env turnip TU=noubwc PAN= LD=/system_ext/lib64:/system_ext/bin/igsi$' "Adreno below"
+[ "$(recorded)" = turnip ] || fail "Adreno below: record $(recorded)"
+drivers "Adreno, next boot" ""
+expect turnip "Adreno, next boot"
+kernel ""
+has 'RB_DISABLE_GPU=1' "Adreno, kernel"
+export FP=vendor/2
+drivers "Adreno, new vendor" ""
+expect "system turnip" "Adreno, new vendor"
+unset FP
+drivers "phone's own chosen" system
+expect system "phone's own chosen"
+export REFUSE=
+
+fresh; : >"$t/dev/mali0"
+export REFUSE="system panvk"
+drivers "small Mali" ""
+expect "system panvk panvk-small" "small Mali"
+has '^env panvk-small TU= PAN=1 ' "small Mali"
+[ "$(recorded)" = panvk-small ] || fail "small Mali: record $(recorded)"
+kernel ""
+has '--refresh 60 ' "small Mali, kernel"
+
+fresh; : >"$t/dev/mali0"
+export REFUSE= CRASH=system
+drivers "a crash" ""
+expect system "a crash"
+[ ! -e "$t/data/gpu-driver" ] || fail "a crash: recorded"
+export CRASH=
+
+fresh; : >"$t/dev/mali0"
+drivers "PanVK chosen" panvk
+expect panvk "PanVK chosen"
+fresh; : >"$t/dev/mali0"
+drivers "Turnip chosen on a Mali" turnip
+expect system "Turnip chosen on a Mali"
+
+fresh; : >"$t/dev/kgsl-3d0"
+drivers "Turnip chosen" turnip
+expect turnip "Turnip chosen"
+kernel turnip
+has 'RB_DISABLE_GPU=1' "Turnip chosen, kernel"
+
 [ $failed = 0 ] && echo PASS
 exit $failed

@@ -110,9 +110,14 @@ void welcomeScreen();
 void licenseScreen();
 void installScreen();
 void developerScreen();
+void graphicsScreen();
+void powerSheet();
 void systemsScreen();
 bool iosInTheWay();
 std::string gigabytes(long long n);
+
+// Where Developer Options and Graphics Driver lead back to.
+std::function<void()> gUp;
 
 void home() {
     if (gFirstRun) welcomeScreen();
@@ -478,12 +483,27 @@ void installScreen() {
 
 // ---- the guide's start, and the menu ----
 
+// What has to be in reach before anything is set up, or passes the checks.
+void deviceRows(lv_obj_t* parent, std::function<void()> up) {
+    lv_obj_t* c = ui::card(parent);
+    ui::row(c, "Graphics Driver", LV_SYMBOL_RIGHT, [up] {
+        gUp = up;
+        graphicsScreen();
+    });
+    ui::row(c, "Developer Options", LV_SYMBOL_RIGHT, [up] {
+        gUp = up;
+        developerScreen();
+    });
+    ui::row(c, "Restart or Power Off", LV_SYMBOL_RIGHT, [] { powerSheet(); });
+}
+
 void welcomeScreen() {
     auto p = ui::page("Welcome to iGSI");
     ui::paragraph(p.body, "Apple's systems on this device, on Android's kernel.", ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
                   "Setting up takes three steps: joining a Wi-Fi network, downloading iOS or another "
                   "system from Apple, and preparing it.");
+    deviceRows(p.body, [] { welcomeScreen(); });
     ui::paragraph(p.body, "iGSI is based on iDroid.", ui::fonts().footnote);
     ui::button(p.footer, "Get Started", [] { checkScreen(); });
     show(nullptr);
@@ -502,14 +522,26 @@ bool blocked(const std::vector<igsi::Check>& checks) {
     return false;
 }
 
-// The GPU's answer, asked once a run, in a thread: it takes some seconds.
+// The GPU's answer, asked once a driver choice, in a thread: it takes some seconds.
 std::atomic<int> gGpu{0};  // 0 not asked, 1 asking, 2 answered
+std::atomic<bool> gGpuStale{false};  // the choice changed while asking
 igsi::Check gGpuCheck;
+
+void askGpu() {
+    int none = 0;
+    if (!gGpu.compare_exchange_strong(none, 1)) return;
+    std::thread([] {
+        gGpuCheck = igsi::gpuCheck(gDir, gBin);
+        gGpu = gGpuStale.exchange(false) ? 0 : 2;
+    }).detach();
+}
 
 void checkScreen() {
     auto p = ui::page("This Phone", gFirstRun ? "Back" : "Recovery", [] { home(); });
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* verdict = ui::paragraph(p.body, "", ui::fonts().footnote);
+    lv_obj_t* missing = ui::paragraph(p.body, "", ui::fonts().footnote);
+    deviceRows(p.body, [] { checkScreen(); });
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
         if (gGpu == 2 && !blocked(checks()) &&
@@ -517,15 +549,9 @@ void checkScreen() {
             wifiScreen();
         }
     });
-    int none = 0;
-    if (gGpu.compare_exchange_strong(none, 1)) {
-        std::thread([] {
-            gGpuCheck = igsi::gpuCheck(gDir, gBin);
-            gGpu = 2;
-        }).detach();
-    }
     auto shown = std::make_shared<int>(-1);
-    show([holder, verdict, next, shown] {
+    show([holder, verdict, missing, next, shown] {
+        askGpu();
         if (*shown == gGpu) return;
         *shown = gGpu;
         auto found = checks();
@@ -542,7 +568,8 @@ void checkScreen() {
                                                                           : LV_SYMBOL_OK,
                     nullptr, fail ? ui::kRed : ui::kText, c.result);
         }
-        const bool stop = blocked(found);
+        lv_label_set_text(missing, answered ? gGpuCheck.details.c_str() : "");
+        const bool stop = blocked(found) || (answered && gGpuCheck.level == igsi::Level::kFail);
         lv_label_set_text(verdict, stop       ? "This phone cannot run these systems."
                                    : !answered ? ""
                                    : warned    ? "It can run here, with the limits above."
@@ -735,21 +762,38 @@ void updateScreen() {
     show(nullptr);
 }
 
-void powerScreen() {
-    auto p = ui::page("Power", "Recovery", [] { menuScreen(); });
-    auto ask = [](lv_obj_t* card, const char* name, const char* what, const char* message) {
-        ui::row(card, name, "", [name, what, message] {
-            ui::confirm(std::string(name) + "?", message, name, [what] { power(what); });
-        }, ui::kBlue);
-    };
-    lv_obj_t* first = ui::card(p.body);
-    ask(first, "Restart", "reboot", "The device starts again.");
-    ask(first, "Power Off", "shutdown", "The device turns off.");
-    lv_obj_t* second = ui::card(p.body);
-    ask(second, "Restart to Bootloader", "reboot,bootloader",
-        "The device waits in its bootloader, for a computer.");
-    ask(second, "Restart to Android Recovery", "reboot,recovery",
-        "The device starts the recovery it came with.");
+void powerSheet() {
+    ui::sheet("Power", {{"Restart", [] { power("reboot"); }},
+                        {"Restart to Bootloader", [] { power("reboot,bootloader"); }},
+                        {"Restart to Fastbootd", [] { power("reboot,fastboot"); }},
+                        {"Restart to Android Recovery", [] { power("reboot,recovery"); }},
+                        {"Power Off", [] { power("shutdown"); }}});
+}
+
+// The graphics driver (igsi-gpuhost): the choice is kept, and the check made again with it.
+void graphicsScreen() {
+    auto p = ui::page("Graphics Driver", "Back", [] { gUp(); });
+    const std::string set = GetProperty("persist.igsi.gpu_driver", "");
+    const auto drivers = igsi::gpuDrivers(gBin);
+    lv_obj_t* c = ui::card(p.body);
+    for (const auto& d : drivers) {
+        const bool on = set == d || (d == "auto" && set.empty());
+        ui::row(c, igsi::gpuDriverName(d), on ? LV_SYMBOL_OK : "", [d] {
+            SetProperty("persist.igsi.gpu_driver", d == "auto" ? "" : d);
+            unlink((gDir + "/gpu-driver").c_str());
+            // Asked again with the new choice, after the one that is running where one is.
+            gGpuStale = gGpu == 1;
+            int answered = 2;
+            gGpu.compare_exchange_strong(answered, 0);
+            checkScreen();
+        }, ui::kText, d == "auto" ? "The phone's own, else one below"
+                      : d == "system" ? "Only the one the phone came with"
+                                      : "Mesa's, bundled with iGSI");
+    }
+    ui::paragraph(p.body,
+                  "A bundled driver is for phones whose own cannot draw for iOS. It takes "
+                  "effect at the next start of iOS.",
+                  ui::fonts().footnote);
     show(nullptr);
 }
 
@@ -783,7 +827,7 @@ void trustScreen() {
 
 void developerScreen() {
     namespace adb = igsi::adb;
-    auto p = ui::page("Developer", "Recovery", [] { menuScreen(); });
+    auto p = ui::page("Developer", "Back", [] { gUp(); });
     const bool on = adb::enabled();
     // Drawn anew after a change, once the tap that made it is over.
     static const auto redraw = [] { lv_async_call([](void*) { developerScreen(); }, nullptr); };
@@ -866,8 +910,15 @@ void menuScreen() {
     lv_obj_t* third = ui::card(p.body);
     ui::row(third, "Storage", LV_SYMBOL_RIGHT, [] { storageScreen(); });
     ui::row(third, "Check This Phone", LV_SYMBOL_RIGHT, [] { checkScreen(); });
-    ui::row(third, "Developer Options", LV_SYMBOL_RIGHT, [] { developerScreen(); });
-    ui::row(third, "Power", LV_SYMBOL_RIGHT, [] { powerScreen(); });
+    ui::row(third, "Graphics Driver", LV_SYMBOL_RIGHT, [] {
+        gUp = [] { menuScreen(); };
+        graphicsScreen();
+    });
+    ui::row(third, "Developer Options", LV_SYMBOL_RIGHT, [] {
+        gUp = [] { menuScreen(); };
+        developerScreen();
+    });
+    ui::row(third, "Power", LV_SYMBOL_RIGHT, [] { powerSheet(); });
     ui::paragraph(p.body,
                   "iGSI is based on iDroid. It is not made or endorsed by the iDroid project.",
                   ui::fonts().footnote);
@@ -995,12 +1046,16 @@ int main(int argc, char** argv) {
     lv_indev_set_scroll_limit(touch, ui::pt(8));
     if (unfit) checkScreen();
     else home();
+    // What started the phone does not count.
+    gInput.takePress(KEY_POWER);
 
     uint32_t refreshed = millis();
     while (!gQuit) {
         const uint32_t wait = lv_timer_handler();
         gInput.poll(wait > 15 ? 15 : static_cast<int>(wait));
         gSetup.poll();
+        // Nothing else answers the power key here.
+        if (gInput.takePress(KEY_POWER)) powerSheet();
         if (millis() - refreshed >= 500) {
             refreshed = millis();
             // A copy: it may show another screen, and so another refresh.

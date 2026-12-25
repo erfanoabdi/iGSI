@@ -9,6 +9,17 @@ PRODUCT_PACKAGES += \
     libreims_vgpu \
     libreims_vgpu_compile
 
+# Fallback graphics drivers (gpu/fetch-drivers.sh first) and the script gpuhost is started by.
+PRODUCT_PACKAGES += \
+    igsi-gpuhost \
+    igsi-gpu-idroid-vulkan \
+    igsi-gpu-hook-impl \
+    igsi-gpu-main-hook \
+    igsi-gpu-file-redirect-hook \
+    igsi-gpu-gsl-alloc-hook \
+    igsi-gpu-vulkan-freedreno \
+    igsi-gpu-vulkan-panfrost
+
 # First-run setup and recovery (recovery/), and what it and each boot need.
 PRODUCT_PACKAGES += \
     igsi-recovery \

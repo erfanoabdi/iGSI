@@ -32,9 +32,24 @@ Apply to the LineageOS tree before building, and again after a `repo sync`:
 Without it the product's `libinit.force_permissive` setting does nothing. It was made on
 LineageOS 24.0 (`system/core` 65d661b1a).
 
+## Fallback graphics drivers
+
+iOS is drawn with the phone's own Vulkan driver. Where that lacks something iOS needs, iGSI uses
+Mesa's **Turnip** (Adreno) or **PanVK** (Mali) instead, and Recovery's **Graphics Driver** chooses
+by hand (automatic, the phone's own, Turnip, PanVK). They are the binaries iDroid's v0.12.0
+release APK carries, unmodified: Mesa (`mesa/mesa`, and `JimVulkan/mali-panvk` for PanVK), MIT;
+[libadrenotools](https://github.com/bylaws/libadrenotools) with linkernsbypass, BSD-2-Clause; and
+iDroid's Vulkan shim, GPL-3.0. The exact sources are iDroid's `gpu/sources.lock`; the license
+texts are in the image (`/system_ext/etc/igsi/NOTICES.txt`). They are not committed here:
+`gpu/fetch-drivers.sh` downloads them, with pinned checksums. They have not been run on a phone
+with iGSI.
+
 ## Build
 
-This tree goes in `device/igsi` of a LineageOS 24.0 checkout.
+This tree goes in `device/igsi` of a LineageOS 24.0 checkout. First fetch the fallback drivers,
+once:
+
+    gpu/fetch-drivers.sh
 
     export WITH_ADB_INSECURE=true
     source build/envsetup.sh

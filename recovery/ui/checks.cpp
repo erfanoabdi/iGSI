@@ -17,9 +17,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <filesystem>
 
 #include <android-base/file.h>
+#include <android-base/properties.h>
 #include <android-base/strings.h>
 #include <log/log.h>
 
@@ -160,14 +162,58 @@ std::vector<Check> phoneChecks(const std::string& data, const std::string& dir, 
     return checks;
 }
 
+namespace {
+
+// What igsi-gpuhost --attempts says.
+std::vector<std::string> attempts(const std::string& bin, const std::string& choice) {
+    const std::string command = bin + "/../igsi-gpuhost --attempts '" +
+                                (choice == "system" || choice == "turnip" || choice == "panvk"
+                                         ? choice
+                                         : "auto") +
+                                "'";
+    std::string said;
+    if (FILE* p = popen(command.c_str(), "r")) {
+        char buffer[256];
+        while (fgets(buffer, sizeof(buffer), p)) said += buffer;
+        pclose(p);
+    }
+    auto found = android::base::Tokenize(said, " \n");
+    if (found.empty()) found.push_back("system");
+    return found;
+}
+
+// What the runtime says the driver lacks, a line each; empty where it did not say.
+std::string lacking(const std::string& said) {
+    size_t at = said.find("below the runtime");
+    if (at == std::string::npos) return "";
+    at = said.find("it lacks ", at);
+    if (at == std::string::npos) return "";
+    at += 9;
+    std::string line = said.substr(at, said.find('\n', at) - at);
+    std::string out;
+    for (auto item : android::base::Split(line, ";")) {
+        item = android::base::Trim(item);
+        // The line may end with the parenthesis that opened before the GPU's name.
+        while (!item.empty() && item.back() == ')' &&
+               std::count(item.begin(), item.end(), ')') > std::count(item.begin(), item.end(), '(')) {
+            item.pop_back();
+        }
+        // VkPhysicalDeviceVulkan12Features.shaderOutputLayer: the member says it.
+        const size_t dot = item.find("Features.");
+        if (dot != std::string::npos) item = item.substr(dot + 9);
+        if (!item.empty()) out += "\n• " + item;
+    }
+    return out;
+}
+
 // As Gpu.java's probe: the host is started on a socket of its own, and can draw if it comes to
-// listen there.
-Check gpuCheck(const std::string& dir, const std::string& bin) {
-    const std::string program = bin + "/gpuhost", work = dir + "/tmp",
-                      log = work + "/gpu-probe.log",
-                      socket = "@igsi.gpu-probe." + std::to_string(getpid());
-    mkdir(work.c_str(), 0770);
-    lchown(work.c_str(), kIdroidUid, kIdroidUid);  // we are root: a link is not followed
+// listen there. -1: it could not be run.
+int probe(const std::string& work, const std::string& bin, const std::string& driver,
+          std::string* said) {
+    static int count = 0;
+    const std::string program = bin + "/../igsi-gpuhost", log = work + "/gpu-probe-" + driver + ".log",
+                      socket = "@igsi.gpu-probe." + std::to_string(getpid()) + "." +
+                               std::to_string(++count);
     unlink(log.c_str());
     const pid_t pid = fork();
     if (pid == 0) {
@@ -182,11 +228,14 @@ Check gpuCheck(const std::string& dir, const std::string& bin) {
         dup2(fd, STDERR_FILENO);
         setenv("HOME", work.c_str(), 1);
         setenv("TMPDIR", work.c_str(), 1);
+        setenv("XDG_CACHE_HOME", (work + "/.cache").c_str(), 1);
         setenv("LD_LIBRARY_PATH", "/system_ext/lib64", 1);
-        execl(program.c_str(), program.c_str(), "-v", socket.c_str(), nullptr);
+        setenv("IGSI_BIN", bin.c_str(), 1);
+        execl("/system/bin/sh", "sh", program.c_str(), driver.c_str(), "-v", socket.c_str(),
+              nullptr);
         _exit(127);
     }
-    if (pid < 0) return {"Graphics", "The check could not be run", Level::kFail};
+    if (pid < 0) return -1;
     bool up = false, ended = false;
     for (int i = 0; i < 200 && !up && !ended; i++) {
         usleep(100'000);
@@ -197,14 +246,75 @@ Check gpuCheck(const std::string& dir, const std::string& bin) {
         kill(pid, SIGKILL);
         waitpid(pid, nullptr, 0);
     }
-    if (up) return {"Graphics", "The GPU can draw for iOS", Level::kOk};
-    const std::string said = read(log);
-    ALOGW("the GPU check failed: %s", said.substr(said.size() > 900 ? said.size() - 900 : 0).c_str());
-    if (said.find("below the runtime floor") != std::string::npos ||
-        said.find("below the runtime's floor") != std::string::npos) {
-        return {"Graphics", "This GPU cannot draw for iOS", Level::kFail};
+    *said = read(log);
+    if (!up) {
+        ALOGW("the GPU check of %s failed: %s", driver.c_str(),
+              said->substr(said->size() > 900 ? said->size() - 900 : 0).c_str());
     }
-    return {"Graphics", "The GPU's host did not start", Level::kFail};
+    return up;
+}
+
+}  // namespace
+
+std::vector<std::string> gpuDrivers(const std::string& bin) {
+    std::vector<std::string> drivers = {"auto", "system"};
+    for (const char* d : {"turnip", "panvk"}) {
+        if (attempts(bin, d).front() == d) drivers.push_back(d);
+    }
+    return drivers;
+}
+
+std::string gpuDriverName(const std::string& driver) {
+    if (driver == "system") return "Phone's Own";
+    if (driver == "turnip") return "Turnip";
+    if (driver == "panvk" || driver == "panvk-small") return "PanVK";
+    return "Automatic";
+}
+
+Check gpuCheck(const std::string& dir, const std::string& bin) {
+    const std::string work = dir + "/tmp", record = dir + "/gpu-driver";
+    mkdir(work.c_str(), 0770);
+    lchown(work.c_str(), kIdroidUid, kIdroidUid);  // we are root: a link is not followed
+    unlink(record.c_str());
+    const std::string choice = android::base::GetProperty("persist.igsi.gpu_driver", "");
+    std::string missing;
+    std::string tried;
+    for (const auto& driver : attempts(bin, choice)) {
+        std::string said;
+        const int up = probe(work, bin, driver, &said);
+        if (up < 0) return {"Graphics", "The check could not be run", Level::kFail, ""};
+        if (up) {
+            const std::string text =
+                    driver + "\n" +
+                    android::base::GetProperty("ro.vendor.build.fingerprint", "") + "\n";
+            unlink(record.c_str());
+            if (android::base::WriteStringToFile(text, record)) {
+                lchown(record.c_str(), kIdroidUid, kIdroidUid);
+            }
+            const std::string with =
+                    driver == "system" ? "" : " with " + gpuDriverName(driver);
+            return {"Graphics", "The GPU can draw for iOS" + with, Level::kOk, ""};
+        }
+        const std::string lacks = lacking(said);
+        // Only a driver below what iOS needs has the next one tried, as at boot.
+        if (lacks.empty()) {
+            if (missing.empty()) {
+                return {"Graphics", "The GPU's host did not start", Level::kFail, ""};
+            }
+            missing += "\n\n" + gpuDriverName(driver) + " did not start.";
+            break;
+        }
+        if (driver != tried) {
+            tried = driver;
+            if (driver != "panvk-small") {
+                if (!missing.empty()) missing += "\n\n";
+                missing += (driver == "system" ? std::string("The phone's own driver")
+                                               : gpuDriverName(driver)) +
+                           " lacks:" + lacks;
+            }
+        }
+    }
+    return {"Graphics", "This GPU cannot draw for iOS", Level::kFail, missing};
 }
 
 }  // namespace igsi

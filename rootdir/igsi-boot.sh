@@ -134,6 +134,8 @@ gpu_cache() {
     mkdir -p $REIMS_VGPU_PRECOMPILE
     key="$(getprop ro.vendor.build.fingerprint) $(cat $B/gpuhost \
         /system_ext/lib64/libreims_vgpu.so /system_ext/lib64/libreims_vgpu_compile.so | cksum)"
+    # Another driver than the phone's own has its own shaders.
+    [ "$1" = system ] || key="$key $1"
     old=$(cat $H/gpu/.igsi-cache-key 2>/dev/null)
     [ "$key" != "$old" ] || return 0
     if [ -n "$old" ]; then
@@ -148,6 +150,23 @@ gpu_cache() {
         touch $REIMS_VGPU_PRECOMPILE/force
     fi
     echo "$key" >$H/gpu/.igsi-cache-key
+}
+
+# The graphics driver (igsi-gpuhost): persist.igsi.gpu_driver is Recovery's choice (unset:
+# automatic). $D/gpu-driver names the one that last came up, on which vendor build.
+record=$D/gpu-driver
+recorded() {  # the recorded driver, where it is this vendor build's and the choice allows it
+    [ -f $record ] || return 1
+    { read -r d && read -r fp; } <$record || return 1
+    [ "$fp" = "$(getprop ro.vendor.build.fingerprint)" ] || return 1
+    case " $(/system_ext/bin/igsi-gpuhost --attempts "$(getprop persist.igsi.gpu_driver)") " in
+    *" $d "*) echo $d ;;
+    *) return 1 ;;
+    esac
+}
+remember() {
+    printf '%s\n%s\n' $1 "$(getprop ro.vendor.build.fingerprint)" >$record.new &&
+        mv -f $record.new $record
 }
 
 # The logs of the three runs before are kept: FILE.1 is the last one's.
@@ -172,17 +191,42 @@ case $1 in
 gpu)
     mkdir -p $H/gpu
     cd $H/gpu
+    rm -f $LOG/gpu-attempts.log
     # --display: frames go to igsi-display as the GPU drew them, with no copy.
     # --no-frame-hint: Android's performance hints are system_server's, which does not run
     # here, and gpuhost would wait for them forever in its first swap.
     keep $LOG/gpu.log
-    gpu_cache
     # Frames straight to igsi-display, without the relay: only a gpuhost with
     # patches/idroid/gpu-direct-display.patch knows "root", any other goes on using the relay.
     export IDROID_DISPLAY_DIRECT=root
-    $B/gpuhost --no-frame-hint $gpu_mode --display /system_ext/bin/igsi-display-relay \
-        @igsi.gpu >$LOG/gpu.log 2>&1
-    ended gpu $?
+    # The recorded driver, or else each in turn, the phone's own first: the next only where
+    # gpuhost ends saying that the driver lacks what iOS needs.
+    drivers=$(recorded) ||
+        drivers=$(/system_ext/bin/igsi-gpuhost --attempts "$(getprop persist.igsi.gpu_driver)")
+    for d in $drivers; do
+        gpu_cache $d
+        /system_ext/bin/igsi-gpuhost $d --no-frame-hint $gpu_mode \
+            --display /system_ext/bin/igsi-display-relay @igsi.gpu >$LOG/gpu.log 2>&1 &
+        host=$!
+        # Recorded once it listens, which a driver it refuses never does.
+        if [ "$(recorded)" != $d ]; then
+            while kill -0 $host 2>/dev/null; do
+                if grep -q 'gpu-host: listening on ' $LOG/gpu.log; then
+                    remember $d
+                    break
+                fi
+                sleep 1
+            done
+        fi
+        wait $host
+        status=$?
+        grep -q 'gpu-host: listening on ' $LOG/gpu.log && break
+        grep -q "below the runtime.*floor" $LOG/gpu.log || break
+        # A record that no longer holds: all of them again, on the next start.
+        rm -f $record
+        echo "the driver $d cannot draw for iOS" >>$LOG/gpu-attempts.log
+    done
+    ended gpu $status
     ;;
 kernel)
     keep $LOG/prepare.log
@@ -196,15 +240,27 @@ kernel)
     elif [ -L $D/volume.sock ]; then
         rm -f $D/volume.sock  # ikernel replaces a stale socket, not a link
     fi
-    # The app's flags for an iPhone on the phone's own Vulkan driver (Gpu.java,
-    # addRenderingEnvironment). A driver below metal2vulkan's floor is not handled.
+    # The graphics driver, as the gpu half found it: its record, or else (the first start since
+    # it changed) wait a while for it.
+    driver=$(recorded)
+    if [ -z "$driver" ]; then
+        for i in $(seq 40); do
+            sleep 1
+            driver=$(recorded) && break
+        done
+    fi
+    # The app's flags for an iPhone (Gpu.java, addRenderingEnvironment). RenderBox draws on the
+    # GPU with the phone's own driver alone, and small Malis are kept to 60 Hz.
+    rb=0
+    case $driver in "" | system) ;; *) rb=1 ;; esac
+    [ "$driver" != panvk-small ] || [ "${hz:-60}" -le 60 ] || hz=60
     env_args=
     case $S in
     "" | pad) first="CA_DISABLE_PRECOMPILED_PIPELINES=1 CA_DISABLE_COMPRESSED_CG_IMAGES=1 CA_VIBRANT_CLAMP_LIMIT=1" ;;
     mac) first= ;;
     *) first="CA_DISABLE_PRECOMPILED_PIPELINES=1 CA_DISABLE_COMPRESSED_CG_IMAGES=1" ;;
     esac
-    for e in $first RB_DISABLE_GPU=0 CA_DISABLE_COMPUTE_BLUR=1 \
+    for e in $first RB_DISABLE_GPU=$rb CA_DISABLE_COMPUTE_BLUR=1 \
         CA_DISABLE_BACKDROP_COMPUTE=1 CA_DISABLE_COMPUTE_COPY_BASE_MIP=1 \
         CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1; do
         env_args="$env_args --system-env $e"

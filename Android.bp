@@ -56,6 +56,73 @@ cc_prebuilt_library_shared {
     srcs: ["prebuilt/libreims_vgpu_compile.so"],
 }
 
+// The fallback graphics drivers and what loads them, for phones whose own driver cannot draw
+// for iOS (rootdir/igsi-gpuhost.sh): iDroid's release APK's, unmodified, which
+// gpu/fetch-drivers.sh puts into prebuilt/gpu. gpuhost looks for them beside itself, so they
+// are installed as files of bin/igsi under their own names.
+cc_prebuilt_binary {
+    name: "igsi-gpu-idroid-vulkan",
+    defaults: ["igsi_prebuilt"],
+    srcs: ["prebuilt/gpu/libidroid_vulkan.so"],
+    stem: "libidroid_vulkan.so",
+    relative_install_path: "igsi",
+}
+
+cc_prebuilt_binary {
+    name: "igsi-gpu-hook-impl",
+    defaults: ["igsi_prebuilt"],
+    srcs: ["prebuilt/gpu/libhook_impl.so"],
+    stem: "libhook_impl.so",
+    relative_install_path: "igsi",
+}
+
+cc_prebuilt_binary {
+    name: "igsi-gpu-main-hook",
+    defaults: ["igsi_prebuilt"],
+    srcs: ["prebuilt/gpu/libmain_hook.so"],
+    stem: "libmain_hook.so",
+    relative_install_path: "igsi",
+}
+
+cc_prebuilt_binary {
+    name: "igsi-gpu-file-redirect-hook",
+    defaults: ["igsi_prebuilt"],
+    srcs: ["prebuilt/gpu/libfile_redirect_hook.so"],
+    stem: "libfile_redirect_hook.so",
+    relative_install_path: "igsi",
+}
+
+cc_prebuilt_binary {
+    name: "igsi-gpu-gsl-alloc-hook",
+    defaults: ["igsi_prebuilt"],
+    srcs: ["prebuilt/gpu/libgsl_alloc_hook.so"],
+    stem: "libgsl_alloc_hook.so",
+    relative_install_path: "igsi",
+}
+
+cc_prebuilt_binary {
+    name: "igsi-gpu-vulkan-freedreno",
+    defaults: ["igsi_prebuilt"],
+    srcs: ["prebuilt/gpu/libvulkan_freedreno.so"],
+    stem: "libvulkan_freedreno.so",
+    relative_install_path: "igsi",
+}
+
+cc_prebuilt_binary {
+    name: "igsi-gpu-vulkan-panfrost",
+    defaults: ["igsi_prebuilt"],
+    srcs: ["prebuilt/gpu/libvulkan_panfrost.so"],
+    stem: "libvulkan_panfrost.so",
+    relative_install_path: "igsi",
+}
+
+sh_binary {
+    name: "igsi-gpuhost",
+    src: "rootdir/igsi-gpuhost.sh",
+    filename: "igsi-gpuhost",
+    system_ext_specific: true,
+}
+
 // iDroid's firmware preparation (tools/fwprep) and its files for iOS's side, out of the same
 // release APK as the binaries above (recovery/guest-files.sh).
 cc_prebuilt_binary {

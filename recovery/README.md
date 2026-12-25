@@ -33,6 +33,13 @@ storage (delete downloads, clear caches, erase the system in use, and only that)
 checks (`ui/checks.cpp`, iDroid's rules); power (restart, power off, bootloader, Android
 recovery). Nothing is removed from `/data/igsi` while iOS is running.
 
+**Graphics Driver** (`persist.igsi.gpu_driver`; unset: automatic) picks what gpuhost draws with
+(`rootdir/igsi-gpuhost.sh`). The check tries the drivers in order, the phone's own first, goes to
+the next only where one lacks what iOS needs, shows what is missing, and records the one that came
+up in `/data/igsi/gpu-driver`, which every boot starts with. Graphics Driver, Developer Options
+and Restart or Power Off are also on the first two setup screens, and the power key opens the
+restart choices on any screen.
+
 **Developer Options** switches ADB, which `rootdir/init.igsi.rc` applies from
 `persist.igsi.adb` (unset: `ro.igsi.adb.default`, off) and `.wifi` (port 5555); adbd is always root. Where `ro.adb.secure=1`, **Trust a
 Computer** does system_server's part on adbd's socket and keeps the key in

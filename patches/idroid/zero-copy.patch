@@ -366,11 +366,14 @@ diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
 index f579118d..e33b6bb7 100644
 --- a/gpu/host/gpu-host.cpp
 +++ b/gpu/host/gpu-host.cpp
-@@ -465,6 +465,7 @@ class Host {
+@@ -465,6 +465,10 @@ class Host {
        window.mode_width = static_cast<uint16_t>(display->width());
        window.mode_height = static_cast<uint16_t>(display->height());
        rvg_android_set_native_window(display->window());
-+      rvg_android_set_scanout(&DisplayOut::takes_direct, &DisplayOut::show_direct, display);
++      // Surfaces' own buffers with the phone's driver alone: a bundled Mesa driver
++      // (igsi-gpuhost) has never run that path.
++      if (!getenv("IDROID_VULKAN_DRIVER_NAME"))
++        rvg_android_set_scanout(&DisplayOut::takes_direct, &DisplayOut::show_direct, display);
        config.window = &window;
      }
      if (ram_size_) config.memory_map = &ram_map;
