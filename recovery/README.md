@@ -32,7 +32,7 @@ checks (`ui/checks.cpp`, iDroid's rules); power (restart, power off, bootloader,
 recovery). Nothing is removed from `/data/igsi` while iOS is running.
 
 **Developer Options** switches ADB, which `rootdir/init.igsi.rc` applies from
-`persist.igsi.adb` (unset: `ro.igsi.adb.default`, off), `.wifi` (port 5555) and `.root`. Where `ro.adb.secure=1`, **Trust a
+`persist.igsi.adb` (unset: `ro.igsi.adb.default`, off) and `.wifi` (port 5555); adbd is always root. Where `ro.adb.secure=1`, **Trust a
 Computer** does system_server's part on adbd's socket and keeps the key in
 `/data/misc/adb/adb_keys`; a computer is only asked about while that screen is open.
 

@@ -71,5 +71,7 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += log.tag.mali_platform_hal=W
 # holds no keys. Not on user builds, which keep adb's authorisation.
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.igsi.adb.default=0
 ifneq ($(TARGET_BUILD_VARIANT),user)
-PRODUCT_SYSTEM_EXT_PROPERTIES += ro.adb.secure=0
+# Root too, always (the owner's choice): a plain "adb root" would be refused, as LineageOS asks
+# for a switch in the Settings app, which is not here.
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.adb.secure=0 service.adb.root=1
 endif
