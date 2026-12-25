@@ -236,6 +236,8 @@ class Server {
                 // The position service is taken at its word and never has a fix: positions are
                 // Android's (igsi-location). Refused, locationd resets the modem, again and again.
                 result(r.tlvs, m.service == kPds ? 0 : kQmiInvalidCommand);
+                // Get service state: GPS service enabled, no tracking session.
+                if (m.service == kPds && m.id == 0x0020) tlv(r.tlvs, 0x01, {1, 1});
             }
             ch.to_ios.push_back(frame(r));
         }
