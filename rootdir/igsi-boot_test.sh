@@ -38,6 +38,16 @@ echo "$p \$*" | sed "s|$t/system_ext|/system_ext|g; s|$t/data|/data/igsi|g" >>"$
 EOF
 done
 
+stub "$t/system_ext/bin/igsi-camera" <<EOF
+#!/bin/sh
+echo '{}' >"\$2"
+EOF
+stub "$t/bin/timeout" <<EOF
+#!/bin/sh
+shift
+exec "\$@"
+EOF
+
 stub "$t/system_ext/bin/igsi-cellular-prepare" <<EOF
 #!/bin/sh
 exec sh "$here/../cellular/prepare.sh" "\$@"
@@ -47,7 +57,7 @@ EOF
 data() {  # data DIR [WIDTH HEIGHT]
     mkdir -p "$1/root/sbin" "$1/root/usr/share/zoneinfo.default/Europe" "$1/root/private/etc" \
         "$1/root/private/var/db/timezone" "$1/disks" "$1/gpu/.cache" "$1/root/System/Library/Caches/idroid"
-    for f in root/sbin/launchd root/usr/share/zoneinfo.default/Europe/Berlin disks/disk0s1 aks.key \
+    for f in root/sbin/launchd root/usr/share/zoneinfo.default/Europe/Berlin disks/disk0s1 aks.key camera-capabilities.json \
         device-identity.applied display-mode root/private/var/photo gpu/.cache/shader; do
         echo kept >"$1/$f"
     done
