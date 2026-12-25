@@ -247,27 +247,24 @@ after the display has released it (`ikernel` holds it until the present returns,
 returns after the release), and keeps layers' surfaces off the direct path. This builds; it has
 not been measured with video. The user saw black flicker while test builds were on the phone.
 
-Current design (**not merged: it flickers**). A direct present goes to the display as its copy is
-submitted, with a SYNC_FD acquire fence from an empty submission behind it. A surface of the
-display's size has three AHardwareBuffers; a present sends the one drawn last, and the next render
-pass or blit into the surface turns to the next one. A frame whose next buffer the display still
-has is drawn into the window instead, and a copied frame older than a direct one is dropped.
+Current design (not merged: waiting for the user to check the flicker by eye). A direct present
+goes to the display as its copy is submitted, with a SYNC_FD acquire fence from an empty submission
+behind it. A surface of the display's size has three AHardwareBuffers; a present sends the one
+drawn last, and the next render pass or blit into the surface turns to the next one. A frame whose
+next buffer the display still has is drawn into the window instead, and a copied frame older than a
+direct one is dropped.
 
-Checked 2026-12-25 (SurfaceFlinger timestats, 10 s, test page scrolled to the top): 76 frames/s
-against the image's own files' 84 in the same run, p95 24 ms both. By gpuhost's log every frame of
-the test page was sent from a surface's own buffer with a fence, none with its buffer still shown,
-releases coming 6-18 ms (35 ms at most) after the next frame. Screenshots of Safari, the home
-screen and Control Center looked right.
+The flicker of old content (black, lock screen, home screen) was a view of a surface made over
+whichever buffer was current as the view was made: its draws went into another buffer than the one
+sent. Found 2026-12-25 by filling each buffer magenta as it was turned to and looking into each
+frame sent after its fence: about 30% were still magenta before the fix, none of 9800 after it
+(lock screen, home, app open, Control Center, Safari). The diagnostic is not in the patch.
 
-On the panel the user sees old content flash (black, the lock screen, the home screen, earlier
-browser frames): what a spare buffer last held. So a frame is sometimes sent from a buffer this
-frame was not drawn into, and the log's counters do not see it. The cause is not found. Not
-checked, in the order to check them:
-- A write to the surface that does not go through `RtTexture::written` (compute, a CPU write,
-  `copy_from_buffer`, a write by resource index into the first buffer, a texture object with no
-  further buffers). Log for each frame sent which buffer each write of it went into.
-- The library's `once!` lines (`log::warn`) do not reach gpu.log, so "a view has no further
-  buffers" and "a shown surface's views are not moved" (retargets are refused now) may have
-  happened unseen.
-- The flip happens as the pass is encoded and the buffer to send is read at present time on
-  another thread; carrying the drawn buffer with the present would close that.
+One like-for-like check (SurfaceFlinger timestats, 10 s, test page at the top, same run): 80
+frames/s against the image's own files' 78, p95 24 ms both.
+
+Open:
+- A write by the CPU, by compute or by resource index turns to no other buffer. CPU writes are
+  logged once; none of these is refused.
+- The buffer to send is read on the window's thread as the present is carried out, not stored with
+  the present as it is encoded.
