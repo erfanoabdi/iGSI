@@ -105,7 +105,8 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
 | `location/` | the phone's GNSS receiver as iOS's location |
 | `haptics/` | iOS's haptics on the vibrator HAL |
-| `sensors/` | motion and light sensors for iOS, through AOSP's sensor service |
+| `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
+| `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
 | `perf/` | power HAL hints |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
@@ -118,7 +119,17 @@ The binaries in `prebuilt/` and `cellular/prebuilt/` are unmodified and were bui
 [`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact
 sources of the graphics libraries. If you update the binaries, update these links with them.
 
+[`patches/idroid/`](patches/idroid/README.md) holds changes that these binaries do **not** have:
+proximity needs `ikernel` and `fwprep` built with them.
+
 ## License
 
 GPL-3.0-or-later, see [`LICENSE`](LICENSE). iDroid is GPL-3.0; its notices are in
 `prebuilt/NOTICES.iDroid.txt`.
+
+## Tuning iDroid
+
+`/data/igsi/ikernel.args` (`/data/igsi/<system>/` for the others) adds options to `ikernel`, one
+argument a line, at its next start: iDroid's `--adaptive-phase`, `--home-cores`,
+`--rcv-spin`, `--log frames` (its `docs/development.md`). Delete the file to return to the
+defaults. Our changes to iDroid's source are in [`patches/idroid`](patches/idroid/README.md).

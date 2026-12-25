@@ -85,6 +85,13 @@ inline int compassCalibration(int magAccuracy, float headingAccuracy, float* deg
     return level;
 }
 
+// Whether a proximity reading (cm) means near. Most sensors are on/off, reading 0 or their
+// range, which their resolution is (some 1 cm, some 5); ones that measure read near below
+// 5 cm, as Android's screen lock takes it.
+inline bool proximityNear(float distance, float resolution) {
+    return distance < (resolution >= 1 ? fminf(resolution, 5) : 5);
+}
+
 // Lying or held, from the accelerometer (m/s^2): 5 face up, 6 face down, 0 held up, else what
 // `held` was (moving, or in between).
 inline int flat(const float a[3], int held) {

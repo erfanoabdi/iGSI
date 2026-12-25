@@ -120,6 +120,30 @@ prepare() {
     fi
 }
 
+# gpuhost keeps what iOS asks it to compile in precompile/ and, when its libraries or the
+# vendor's build change, makes it all again while idle instead of at each screen's first
+# open. As the app does (Gpu.java, updateCaches), the old compiled shaders go then.
+gpu_cache() {
+    export REIMS_VGPU_PRECOMPILE=$H/gpu/precompile
+    mkdir -p $REIMS_VGPU_PRECOMPILE
+    key="$(getprop ro.vendor.build.fingerprint) $(cat $B/gpuhost \
+        /system_ext/lib64/libreims_vgpu.so /system_ext/lib64/libreims_vgpu_compile.so | cksum)"
+    old=$(cat $H/gpu/.igsi-cache-key 2>/dev/null)
+    [ "$key" != "$old" ] || return 0
+    if [ -n "$old" ]; then
+        rt=$H/gpu/.cache/reims-vgpu-rt
+        # The same vendor build: the driver's own caches (pipelines-*) stay usable.
+        if [ "${old%% *}" = "${key%% *}" ]; then
+            [ ! -d $rt ] || find $rt -mindepth 1 -maxdepth 1 ! -name 'pipelines-*' -exec rm -rf {} +
+        else
+            rm -rf $rt
+        fi
+        rm -rf $H/gpu/.cache/mesa
+        touch $REIMS_VGPU_PRECOMPILE/force
+    fi
+    echo "$key" >$H/gpu/.igsi-cache-key
+}
+
 # The logs of the three runs before are kept: FILE.1 is the last one's.
 keep() {
     for f in 2.3 1.2; do [ -e $1.${f%.*} ] && mv -f $1.${f%.*} $1.${f#*.}; done
@@ -146,6 +170,10 @@ gpu)
     # --no-frame-hint: Android's performance hints are system_server's, which does not run
     # here, and gpuhost would wait for them forever in its first swap.
     keep $LOG/gpu.log
+    gpu_cache
+    # Frames straight to igsi-display, without the relay: only a gpuhost with
+    # patches/idroid/gpu-direct-display.patch knows "root", any other goes on using the relay.
+    export IDROID_DISPLAY_DIRECT=root
     $B/gpuhost --no-frame-hint $gpu_mode --display /system_ext/bin/igsi-display-relay \
         @igsi.gpu >$LOG/gpu.log 2>&1
     ended gpu $?
@@ -201,9 +229,16 @@ kernel)
     "" | pad) grep -q -e --location-wanted-socket $B/ikernel &&
         args="$args --location-wanted-socket $LOG/location.sock" ;;
     esac
+    # More ikernel options, an argument a line, as the app's ikernel.args: for measurements.
+    set --
+    if [ -f $H/ikernel.args ]; then
+        while IFS= read -r arg || [ -n "$arg" ]; do
+            [ -z "$arg" ] || set -- "$@" "$arg"
+        done <$H/ikernel.args
+    fi
     $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
         --battery-socket $LOG/battery.sock \
-        --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args \
+        --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args "$@" \
         /sbin/launchd >$LOG/ikernel.log 2>&1
     ended kernel $?
     ;;
