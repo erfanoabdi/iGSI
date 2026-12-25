@@ -26,6 +26,7 @@ struct Slot {
     Replies replies;
     sp<V1_5::IRadio> radio;
     sp<V1_6::IRadio> radio16;  // null on a 1.5 HAL
+    LastCalls lastCalls;
 };
 
 struct Died : android::hardware::hidl_death_recipient {
@@ -400,10 +401,14 @@ class HidlRadio : public Radio {
   private:
     void calls(Slot& s, Calls* out) {
         const int32_t n = s.replies.next();
-        get(s, n,
-            s.radio16 != nullptr ? s.radio16->getCurrentCalls_1_6(n)
-                                 : s.radio->getCurrentCalls(n),
-            out);
+        if (!get(s, n,
+                 s.radio16 != nullptr ? s.radio16->getCurrentCalls_1_6(n)
+                                      : s.radio->getCurrentCalls(n),
+                 out)) {
+            *out = s.lastCalls.missed();
+            return;
+        }
+        s.lastCalls.listed(*out);
     }
 
     // A 1.6 HAL may not have the 1.6 request: then the 1.5 one, as RIL.java falls back.

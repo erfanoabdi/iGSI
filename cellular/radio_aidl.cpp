@@ -247,6 +247,7 @@ struct Slot {
     std::shared_ptr<IRadioData> data;
     std::shared_ptr<IRadioVoice> voice;
     std::shared_ptr<IRadioMessaging> messaging;
+    LastCalls lastCalls;
 };
 
 template <class R, class I, class Service>
@@ -616,12 +617,16 @@ class AidlRadio : public Radio {
     void calls(Slot& s, std::vector<igsi::modem::Call>* out) {
         std::vector<HalCall> calls;
         const int32_t n = s.replies.next();
-        if (!get(s, n, s.voice->getCurrentCalls(n), &calls)) return;
+        if (!get(s, n, s.voice->getCurrentCalls(n), &calls)) {
+            *out = s.lastCalls.missed();
+            return;
+        }
         for (const HalCall& c : calls) {
             if (!c.isVoice) continue;
             out->push_back({static_cast<uint8_t>(c.index), static_cast<uint8_t>(c.state), c.isMT,
                             c.number});
         }
+        s.lastCalls.listed(*out);
     }
 
     bool list(Slot& s, std::vector<SetupDataCallResult>* out) {

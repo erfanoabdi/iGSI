@@ -13,3 +13,10 @@ on property:init.svc.igsi-kernel=running
 
 on property:init.svc.igsi-kernel=stopped
     stop igsi-bluetooth
+
+# Should it die with a headset's voice link up, the audio does not stay routed to it.
+on property:init.svc.igsi-bluetooth=restarting
+    setprop igsi.bluetooth.sco ""
+
+on property:init.svc.igsi-bluetooth=stopped
+    setprop igsi.bluetooth.sco ""

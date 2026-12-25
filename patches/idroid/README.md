@@ -155,7 +155,8 @@ socket (`cellular/modem/`). `kernel/modem.h` has the protocol.
 
 Stage 1: Settings shows the modem's firmware and IMEIs (checked 2026-12-25 on the test phone).
 Network status, SMS, call control and SIM card reads are in `igsi-cellular` (host tests only, never run
-on a phone). Data and call audio are not implemented. `ikernel` and `fwprep` belong together here.
+on a phone). Data is not implemented. A call's sound needs nothing here (`audio/call.h`). `ikernel`
+and `fwprep` belong together here.
 
 ## ambient-job.patch: igsi-ambient's job without /var/jb
 
@@ -172,7 +173,7 @@ saved networks. The request's layout was read from 24B156's `Apple80211Associate
 (IO80211.framework). Open, WPA2 and WPA3 personal; not enterprise or WEP. Passwords are not
 logged. Untested on a device, as are the result codes iOS is given for a failure.
 
-Calls, SMS and data are not implemented. `ikernel` and `fwprep` belong together here.
+`ikernel` and `fwprep` belong together here.
 
 ## display-layers.patch: iOS's planes as layers of the display's
 
@@ -268,3 +269,12 @@ Open:
   logged once; none of these is refused.
 - The buffer to send is read on the window's thread as the present is carried out, not stored with
   the present as it is encoded.
+
+## bluetooth-sco.patch: a headset's voice link
+
+With `--bluetooth-hci` the commands and features bluetoothd reads are the virtual controller's,
+which had no synchronous links: the patch adds SCO, eSCO, CVSD, transparent data, the
+synchronous connection commands and the voice setting. `igsi-bluetooth` tells
+`igsi-audio-services` when the link is up, which routes the phone's audio DSP to it: the voice
+goes over the controller's PCM lines. Voice over HCI is not carried. Host test (`bluetoothtest`,
+run on x86-64 with `signals.h`'s arm64 layout checks taken out); never tried with a headset.

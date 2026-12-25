@@ -9,6 +9,7 @@
 #define LOG_TAG "igsi-audio"
 
 #include <aaudio/AAudio.h>
+#include <android-base/properties.h>
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
@@ -24,6 +25,7 @@
 #include <thread>
 #include <vector>
 
+#include "call.h"
 #include "common.h"
 
 using namespace igsi;
@@ -68,6 +70,9 @@ void volumeLink(const std::string& path) {
                 if (record.magic != kVolumeMagic && record.magic != kVolumeReplayMagic) continue;
                 if (!(record.volume >= 0 && record.volume <= 1)) continue;
                 gVolume = record.volume;
+                // A call's sound does not pass through here: its level is set from this.
+                android::base::SetProperty(igsi::audio::kVolumeProperty,
+                                           std::to_string(lround(record.volume * 100)));
                 ALOGI("volume %.2f", record.volume);
             }
             close(fd);

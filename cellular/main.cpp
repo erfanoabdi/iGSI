@@ -8,8 +8,9 @@
 //
 // It is also the modem iOS's CommCenter drives (modem/): registration, messages and calls go
 // between it and the radio HAL, and iOS reads the card's files through it. A PIN or PUK goes to
-// the card only as the user typed it into iOS: once, never stored, never logged. There is no
-// sound in a call.
+// the card only as the user typed it into iOS: once, never stored, never logged. A call's sound
+// stays in the vendor's audio path, which igsi-audio-services (audio/) switches on while
+// igsi.call says there is one.
 //
 //   persist.igsi.cellular.roaming=1  ... while roaming too
 //   persist.igsi.cellular.slot=2     ... over the second SIM card, not the first
@@ -80,6 +81,15 @@ bool apnFor(Radio& radio, int slot, Apn* out) {
     return false;
 }
 
+// For audio/, which switches the phone to a call's sound.
+void setInCall(bool in) {
+    static int said = -1;
+    if (in != said) SetProperty("igsi.call", in ? "1" : "0");
+    said = in;
+    // The CPU stays up: iOS is what runs the call. Ends by itself should this process.
+    if (in) android::base::WriteStringToFile("igsi-call 15000000000", "/sys/power/wake_lock");
+}
+
 void send(int fd, const Record& r) {
     sockaddr_un a;
     const socklen_t len = igsi::linkAddress(&a);
@@ -136,12 +146,15 @@ struct Data {
         retry = std::min(retry * 2, kRetryMax);
     }
 
-    void step(Radio& radio, const SimState* sims, const igsi::modem::DataWish& wish) {
+    void step(Radio& radio, const SimState* sims, const igsi::modem::DataWish& wish,
+              bool inCall) {
         const bool other = otherNetworkUp();
         if (other) otherSeen = now();
         const bool alone = !other && now() - otherSeen >= kWithoutOther;
         const bool fresh = wish.seq != seen;  // iOS has just asked for a connection
-        seen = wish.seq;
+        // Not begun in a call: setting it up may take long, with nothing looking at the call.
+        // What iOS asks for then stays unanswered until the call ends.
+        if (up || !inCall) seen = wish.seq;
         for (int i = 0; i < kSims; i++)
             if (!sims[i].present) iosApn[i].reset();
 
@@ -166,7 +179,7 @@ struct Data {
         if (up && (!wanted || want != slot || (other && !wish.held) ||
                    (asked && !sameApn(*asked, apn)) || !radio.dataAlive(slot, call.cid)))
             end(radio);
-        if (!up && wanted && sims[want].dataRegistered && (wish.held || alone) &&
+        if (!up && wanted && !inCall && sims[want].dataRegistered && (wish.held || alone) &&
             (fresh || now() >= retryAt)) {
             Apn with;
             if (asked)
@@ -239,7 +252,10 @@ int main(int argc, char** argv) {
                 igsi::modem::incomingSms(slot, std::move(pdu));
             },
     };
-    if (!print) netDown("");  // what a run that was killed left; before waiting for the HAL
+    if (!print) {
+        netDown("");  // what a run that was killed left; before waiting for the HAL
+        setInCall(false);
+    }
     ABinderProcess_setThreadPoolMaxThreadCount(2);
     ABinderProcess_startThreadPool();
     std::unique_ptr<Radio> radio = aidlRadio(&events);
@@ -289,11 +305,17 @@ int main(int argc, char** argv) {
                 silent = 0;
             } else if (++silent > 12) {
                 data.stop(*radio);
+                if (!print) setInCall(false);
                 return 1;  // a HAL that died: init starts us again
             }
         }
         if (!print) {
-            data.step(*radio, sims, igsi::modem::dataWish());
+            bool inCall = false;
+            for (int i = 0; i < radio->slots(); i++) {
+                for (const auto& c : sims[i].calls) inCall |= callHasSound(c.state);
+            }
+            setInCall(inCall);
+            data.step(*radio, sims, igsi::modem::dataWish(), inCall);
             igsi::modem::Phone phone;
             for (int i = 0; i < radio->slots(); i++) {
                 const SimState& s = sims[i];
@@ -348,6 +370,7 @@ int main(int argc, char** argv) {
         if (signal > 0 && signal != SIGUSR1) break;
     }
     data.stop(*radio);
+    if (!print) setInCall(false);
     Record none = {};
     none.magic = igsi::kSimRecord;
     if (!print) send(fd, none);

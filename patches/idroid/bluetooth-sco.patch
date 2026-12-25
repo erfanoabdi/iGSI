@@ -1,0 +1,78 @@
+Bluetooth: a headset's voice link with --bluetooth-hci
+
+The controller's commands and features bluetoothd reads are the virtual controller's, which
+has no synchronous links. Add SCO, eSCO, CVSD and transparent data, the three synchronous
+connection commands and the voice setting, for the relay only. The voice goes over the radio's
+PCM lines (audio/ of igsi routes the phone's DSP to them); voice sent over HCI is dropped
+instead of ending the relay. Goes after bluetooth-hci.patch.
+
+diff --git a/kernel/bluetooth.cpp b/kernel/bluetooth.cpp
+index 8f4ef997..b3cf88e6 100644
+--- a/kernel/bluetooth.cpp
++++ b/kernel/bluetooth.cpp
+@@ -877,6 +877,19 @@ struct Relay {
+         event[7 + 28] |= 0x07;  // LE Enable Encryption, Long Term Key replies
+       }
+       if (op == 0x2003 && !event[6]) event[7] |= 0x01;
++      // A headset's voice link, which the virtual controller has none of: without these
++      // bluetoothd does not set one up. Its sound goes over the radio's PCM lines, not here.
++      if (op == 0x1002 && !event[6]) {
++        event[7 + 9] |= 0x0c;   // Read, Write Voice Setting
++        event[7 + 16] |= 0x38;  // Setup, Accept, Reject Synchronous Connection
++      }
++      // Page 0 of the features: 0x1004's answer carries the page and the last page first.
++      if ((op == 0x1003 || (op == 0x1004 && !event[7])) && !event[6]) {
++        uint8_t* features = event + (op == 0x1003 ? 7 : 9);
++        features[1] |= 0x28;  // SCO links, HV3
++        features[2] |= 0x09;  // CVSD and transparent data
++        features[3] |= 0x80;  // eSCO (EV3)
++      }
+       return to_guest(event, size);
+     }
+     // Keep what the local answers are made of.
+@@ -926,13 +939,14 @@ struct Relay {
+       if (n < 0 && errno == EINTR) continue;
+       if (n <= 0) break;
+       have += n;
+-      if (packet[0] != 1 && packet[0] != 2) break;
++      // Voice over HCI (3, a header like a command's) has nowhere to go: dropped.
++      if (packet[0] != 1 && packet[0] != 2 && packet[0] != 3) break;
+       header = packet[0] == 2 ? 5 : 4;
+       if (have < header) continue;
+       size_t length = packet[0] == 2 ? packet[3] | packet[4] << 8 : packet[3];
+       if (length > sizeof packet - header) break;
+       if (have < header + length) continue;
+-      if (packet[0] == 1 ? !command(packet) : !to_radio(packet, have)) break;
++      if (packet[0] == 1 ? !command(packet) : packet[0] == 2 && !to_radio(packet, have)) break;
+       have = 0;
+     }
+   }
+diff --git a/tests/host/bluetoothtest.cpp b/tests/host/bluetoothtest.cpp
+index 69316dd9..8bc3d2de 100644
+--- a/tests/host/bluetoothtest.cpp
++++ b/tests/host/bluetoothtest.cpp
+@@ -87,6 +87,24 @@ static void passthrough(int server) {
+   e = event(events);
+   assert(e[4] == 0x01 && e[5] == 0xfc && !e[6]);
+ 
++  // A headset's voice link: its commands and features, and no HCI voice to the radio.
++  send_bytes(commands, {1, 0x02, 0x10, 0});
++  e = event(events);
++  assert((e[7 + 9] & 0x0c) == 0x0c && (e[7 + 16] & 0x38) == 0x38);
++  send_bytes(commands, {1, 0x03, 0x10, 0});
++  e = event(events);
++  assert((e[7 + 1] & 0x28) == 0x28 && (e[7 + 2] & 0x09) == 0x09 && (e[7 + 3] & 0x80));
++  send_bytes(commands, {1, 0x04, 0x10, 1, 0});
++  e = event(events);
++  assert(!e[7] && (e[9 + 1] & 0x28) == 0x28 && (e[9 + 3] & 0x80));
++  send_bytes(commands, {1, 0x04, 0x10, 1, 1});
++  e = event(events);
++  assert(e[7] == 1 && !(e[9 + 1] & 0x28) && !(e[9 + 3] & 0x80));
++  Bytes setup{1, 0x28, 0x04, 17, 1, 0, 0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 12, 0, 0x60, 0, 2, 0x80, 0x03};
++  send_bytes(commands, setup);
++  assert(from_guest() == setup);
++  send_bytes(commands, {3, 1, 0, 2, 0xaa, 0xbb});
++
+   // Apple's scan enable becomes the standard one, and its answer back.
+   send_bytes(commands, {1, 0x29, 0xfe, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0});
+   assert((from_guest() == Bytes{1, 0x0c, 0x20, 2, 1, 0}));

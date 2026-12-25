@@ -104,6 +104,8 @@ int main() {
     assert(a.apn == "web" && a.password == "p>q" && a.auth == 3 && a.ipv6);
     assert(selectApn(apns, "001010", &a) && a.apn == "three" && !a.ipv6 && a.auth == 0);
     assert(!selectApn(apns, "99999", &a));
+    for (int state = 0; state <= 3; state++) assert(callHasSound(state));
+    assert(!callHasSound(4) && !callHasSound(5) && !callHasSound(6));
     puts("OK");
     return 0;
 }

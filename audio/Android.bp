@@ -6,6 +6,7 @@ cc_binary {
     cflags: ["-Wall", "-Werror", "-Wno-unused-result"],
     shared_libs: [
         "libaaudio",
+        "libbase",
         "liblog",
     ],
     init_rc: ["igsi-audio.rc"],
@@ -14,13 +15,22 @@ cc_binary {
 
 cc_binary {
     name: "igsi-audio-services",
-    srcs: ["services.cpp"],
+    srcs: [
+        "call_policy.cpp",
+        "services.cpp",
+    ],
     cflags: ["-Wall", "-Werror"],
     defaults: ["latest_android_media_audio_common_types_cpp_shared"],
     shared_libs: [
         "audioclient-types-aidl-cpp",
         "audiopolicy-aidl-cpp",
         "audiopolicy-types-aidl-cpp",
+        "libaudio_aidl_conversion_common_cpp",
+        "libaudiobase",
+        "libaudioclient",
+        "libaudiofoundation",
+        "libbase",
+        "libcutils",
         "framework-permission-aidl-cpp",
         "libbinder",
         "liblog",
@@ -41,4 +51,11 @@ cc_test {
         "liblog",
     ],
     system_ext_specific: true,
+}
+
+cc_test_host {
+    name: "igsi-call-audio-test",
+    srcs: ["call_test.cpp"],
+    gtest: false,
+    cflags: ["-Wall", "-Werror", "-UNDEBUG"],
 }

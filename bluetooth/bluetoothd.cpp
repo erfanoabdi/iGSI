@@ -7,6 +7,9 @@
 // start the connection is closed, and ikernel gives bluetoothd a controller without a radio.
 // The host stack is iOS's own. The controller is powered only while connected.
 //
+// A headset's voice (SCO) is not carried here: the controller's PCM lines take it to the phone's
+// audio DSP, and igsi.bluetooth.sco tells igsi-audio-services (audio/) to route to it.
+//
 //   igsi-bluetooth SOCKET
 //   igsi-bluetooth --check    whether the phone has such a HAL (exit status)
 
@@ -15,6 +18,7 @@
 #include <aidl/android/hardware/bluetooth/BnBluetoothHciCallbacks.h>
 #include <aidl/android/hardware/bluetooth/IBluetoothHci.h>
 #include <android-base/file.h>
+#include <android-base/properties.h>
 #include <android-base/unique_fd.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
@@ -76,6 +80,21 @@ void initialized(bool ok) {
     g_initialized.notify_all();
 }
 
+// Under g_lock. For audio/.
+void publishSco() {
+    static std::string said;
+    if (g_connections.sco() == said) return;
+    said = g_connections.sco();
+    if (!android::base::SetProperty("igsi.bluetooth.sco", said)) ALOGE("cannot say the voice link");
+}
+
+// A controller that sends voice here instead has no path to the DSP: that would have to be built.
+void voiceData() {
+    static bool said;
+    if (!said) ALOGW("the controller sends a headset's voice over HCI: not carried");
+    said = true;
+}
+
 // One packet from the controller, to ikernel.
 void deliver(uint8_t type, const uint8_t* p, size_t n) {
     std::lock_guard<std::mutex> hold(g_lock);
@@ -83,6 +102,7 @@ void deliver(uint8_t type, const uint8_t* p, size_t n) {
     if (type == kEvent) {
         const bool before = g_connections.any();
         g_connections.event(p, n);
+        publishSco();
         if (!before && g_connections.any()) stayAwake();
     }
     iovec parts[] = {{&type, 1}, {const_cast<uint8_t*>(p), n}};
@@ -117,7 +137,8 @@ class AidlCallbacks : public aidlbt::BnBluetoothHciCallbacks {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus scoDataReceived(const std::vector<uint8_t>&) override {
-        return ndk::ScopedAStatus::ok();  // call audio is not carried
+        voiceData();
+        return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus isoDataReceived(const std::vector<uint8_t>&) override {
         return ndk::ScopedAStatus::ok();
@@ -137,7 +158,10 @@ class HidlCallbacks : public hidlbt::IBluetoothHciCallbacks {
         deliver(kAcl, p.data(), p.size());
         return Void();
     }
-    Return<void> scoDataReceived(const hidl_vec<uint8_t>&) override { return Void(); }
+    Return<void> scoDataReceived(const hidl_vec<uint8_t>&) override {
+        voiceData();
+        return Void();
+    }
 };
 
 struct HidlDeath : android::hardware::hidl_death_recipient {
@@ -220,6 +244,7 @@ bool serve(Hal& hal, int client) {
         std::lock_guard<std::mutex> hold(g_lock);
         g_status = -1;
         g_connections.clear();
+        publishSco();
     }
     bool ok = hal.initialize();
     if (ok) {
@@ -266,6 +291,8 @@ bool serve(Hal& hal, int client) {
         // Not held over close(): the HAL may wait for a callback that is in deliver().
         std::lock_guard<std::mutex> hold(g_lock);
         g_client = -1;
+        g_connections.clear();
+        publishSco();
     }
     hal.close();
     ALOGI("controller off");
