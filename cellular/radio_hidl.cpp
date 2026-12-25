@@ -80,6 +80,7 @@ struct Response : stubs::HidlResponse {
     Return<void> hangupConnectionResponse(const RadioResponseInfo& i) override {
         return ok(i, Done{});
     }
+    Return<void> setMuteResponse(const RadioResponseInfo& i) override { return ok(i, Done{}); }
     Return<void> sendSmsResponse(const RadioResponseInfo& i, const SendSmsResult& v) override {
         return ok(i, v);
     }
@@ -312,6 +313,13 @@ class HidlRadio : public Radio {
         const int32_t n = s.replies.next();
         Done done;
         return get(s, n, s.radio->hangup(n, index), &done);
+    }
+
+    bool setMute(int slot, bool muted) override {
+        Slot& s = *slots_[slot];
+        const int32_t n = s.replies.next();
+        Done done;
+        return get(s, n, s.radio->setMute(n, muted), &done);
     }
 
     bool simIo(int slot, const igsi::modem::SimIo& io, uint8_t* sw1, uint8_t* sw2,

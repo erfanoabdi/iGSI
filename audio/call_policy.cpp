@@ -83,6 +83,11 @@ class AudioserverPolicy : public Policy {
         }
     }
 
+    void micMute(bool muted) override {
+        check(muted ? "muting the microphone" : "unmuting the microphone",
+              AudioSystem::muteMicrophone(muted));
+    }
+
     void voiceVolume(int index) override {
         for (audio_stream_type_t s : {AUDIO_STREAM_VOICE_CALL, AUDIO_STREAM_BLUETOOTH_SCO}) {
             check("call volume",

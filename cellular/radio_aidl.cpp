@@ -127,6 +127,7 @@ struct VoiceResponse : Response<stubs::VoiceResponse, IRadioVoice> {
     ScopedAStatus hangupConnectionResponse(const RadioResponseInfo& i) override {
         return ok(i, Done{});
     }
+    ScopedAStatus setMuteResponse(const RadioResponseInfo& i) override { return ok(i, Done{}); }
 };
 
 struct MessagingResponse : Response<stubs::MessagingResponse, IRadioMessaging> {
@@ -432,6 +433,14 @@ class AidlRadio : public Radio {
         const int32_t n = s.replies.next();
         Done done;
         return get(s, n, s.voice->hangup(n, index), &done);
+    }
+
+    bool setMute(int slot, bool muted) override {
+        Slot& s = *slots_[slot];
+        if (!s.voice) return false;
+        const int32_t n = s.replies.next();
+        Done done;
+        return get(s, n, s.voice->setMute(n, muted), &done);
     }
 
     bool simIo(int slot, const igsi::modem::SimIo& io, uint8_t* sw1, uint8_t* sw2,

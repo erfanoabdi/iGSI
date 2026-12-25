@@ -19,6 +19,7 @@ struct Log : Policy {
     void halParameters(const std::string& p) override { said.push_back(p); }
     void preferSco(const std::string& a) override { said.push_back("prefer " + a.substr(0, 2)); }
     void voiceVolume(int i) override { said.push_back("volume " + std::to_string(i)); }
+    void micMute(bool m) override { said.push_back(m ? "mute" : "unmute"); }
     std::vector<std::string> take() {
         std::vector<std::string> r;
         r.swap(said);
@@ -43,7 +44,8 @@ int main() {
     State s;
     // The first time, what may be left of an earlier run is taken back.
     audio.apply(s, log);
-    assert((log.take() == Said{"normal", "prefer ", "BT_SCO=off", "A2dpSuspended=false"}));
+    assert((log.take() ==
+            Said{"normal", "prefer ", "BT_SCO=off", "A2dpSuspended=false", "unmute"}));
     audio.apply(s, log);
     assert(log.take().empty());
 
@@ -54,6 +56,13 @@ int main() {
     audio.apply(s, log);
     assert((log.take() == Said{"volume 15"}));
 
+    // Mute and back.
+    s.muted = true;
+    audio.apply(s, log);
+    assert((log.take() == Said{"mute"}));
+    s.muted = false;
+    audio.apply(s, log);
+    assert((log.take() == Said{"unmute"}));
     // A headset joins in the call, wideband.
     s.sco = {"11:22:33:44:55:66", true};
     audio.apply(s, log);
@@ -65,12 +74,19 @@ int main() {
     assert((log.take() == Said{"prefer ", "BT_SCO=off", "A2dpSuspended=false", "disconnect 11",
                                "connect 22", "bt_headset_nrec=on;bt_wbs=off",
                                "A2dpSuspended=true", "BT_SCO=on", "prefer 22", "volume 15"}));
+    // The call ends muted: the mute goes with it, though the property stays.
+    s.muted = true;
+    audio.apply(s, log);
+    assert((log.take() == Said{"mute"}));
     // Both end: the mode first.
     s.call = false;
     s.sco = {};
     audio.apply(s, log);
     assert((log.take() == Said{"normal", "prefer ", "BT_SCO=off", "A2dpSuspended=false",
-                               "disconnect 22"}));
+                               "disconnect 22", "unmute"}));
+    audio.apply(s, log);
+    assert(log.take().empty());
+    s.muted = false;
 
     // Both at once: the headset is there when the call starts.
     s.call = true;
@@ -83,6 +99,6 @@ int main() {
     audio.reset();
     audio.apply(s, log);
     said = log.take();
-    assert(said.front() == "prefer " && said.back() == "call" && said.size() == 10);
+    assert(said.front() == "prefer " && said.back() == "unmute" && said.size() == 11);
     puts("ok");
 }

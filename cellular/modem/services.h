@@ -9,6 +9,7 @@
 #include <set>
 #include <tuple>
 
+#include "audio.h"
 #include "phone.h"
 #include "qmux.h"
 #include "uim.h"

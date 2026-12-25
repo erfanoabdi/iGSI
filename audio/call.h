@@ -15,6 +15,7 @@ namespace igsi::audio {
 
 // Where the others say what is going on (system properties).
 constexpr char kCallProperty[] = "igsi.call";            // "1": a call has sound (cellular/)
+constexpr char kMuteProperty[] = "igsi.call.mute";       // "1": iOS's mute button (cellular/)
 constexpr char kScoProperty[] = "igsi.bluetooth.sco";    // "AA:BB:CC:DD:EE:FF nb|wb" (bluetooth/)
 constexpr char kVolumeProperty[] = "igsi.audio.volume";  // iOS's level in percent (bridge.cpp)
 
@@ -36,6 +37,7 @@ inline Sco parseSco(const std::string& s) {
 
 struct State {
     bool call = false;
+    bool muted = false;
     Sco sco;
     int volume = 75;  // percent
 };
@@ -63,6 +65,7 @@ class Policy {
     // The device for calls, and what follows them. No address: Android's choice.
     virtual void preferSco(const std::string& address) = 0;
     virtual void voiceVolume(int index) = 0;
+    virtual void micMute(bool muted) = 0;
 };
 
 class CallAudio {
@@ -101,6 +104,12 @@ class CallAudio {
 
         if (want.call && (!mCall || !*mCall)) policy.phoneState(true);
         mCall = want.call;
+
+        // The microphone's mute is the whole phone's: it is off outside a call, whatever is
+        // left in the property, and whatever an earlier run left.
+        const bool muted = want.call && want.muted;
+        if (mMuted != muted) policy.micMute(muted);
+        mMuted = muted;
     }
 
     // audioserver is new, or this process: nothing is known of what it was told.
@@ -108,12 +117,14 @@ class CallAudio {
         mCall.reset();
         mSco.reset();
         mVolume.reset();
+        mMuted.reset();
     }
 
   private:
     std::optional<bool> mCall;
     std::optional<Sco> mSco;
     std::optional<int> mVolume;
+    std::optional<bool> mMuted;
 };
 
 }  // namespace igsi::audio

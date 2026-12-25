@@ -76,6 +76,8 @@ class Backend {
     }
     virtual bool answerCall(int /* slot */) { return false; }
     virtual bool hangup(int /* slot */, int /* index */) { return false; }
+    // The in-call mute button.
+    virtual bool setMute(int /* slot */, bool /* muted */) { return false; }
     // True: the card answered, with its status words.
     virtual bool simIo(int /* slot */, const SimIo& /* io */, uint8_t* /* sw1 */, uint8_t* /* sw2 */,
                        std::vector<uint8_t>* /* data */) {

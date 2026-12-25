@@ -29,6 +29,7 @@
 #include <string>
 #include <thread>
 
+#include "audio.h"
 #include "pds.h"
 #include "qmux.h"
 #include "services.h"
@@ -88,6 +89,7 @@ Identity identity() {
 
 class Server;
 Backend* g_backend;
+std::function<void(bool)> g_mute_listener;
 
 // Work for the server's thread from any other.
 struct Inbox {
@@ -340,6 +342,23 @@ class Server {
                 r = device_.answer(m, identity());
             } else if (m.service == kPds) {
                 r = position_.answer(m);
+            } else if (m.service == kAudio) {
+                std::optional<bool> mute;
+                r = answerAudio(m, &mute);
+                if (m.id == kAudioSetPath) {
+                    const Bytes a = find(m.tlvs, 0x10), b = find(m.tlvs, 0x11);
+                    ALOGI("audio path: 0x10 %d, 0x11 %d", a.empty() ? -1 : a[0],
+                          b.empty() ? -1 : b[0]);
+                }
+                if (mute) {
+                    // For the card that has the call: this client names none.
+                    const int slot = phone_.slots[0].calls.empty() && !phone_.slots[1].calls.empty();
+                    g_worker.post([slot, muted = *mute] {
+                        if (g_mute_listener) g_mute_listener(muted);
+                        const bool ok = g_backend && g_backend->setMute(slot, muted);
+                        ALOGI("%s: %s", muted ? "mute" : "unmute", ok ? "done" : "failed");
+                    });
+                }
             } else if (Services::handles(m.service)) {
                 Action action;
                 if (!services_.answer(number, m, phone_, &r, &action)) {
@@ -406,6 +425,10 @@ void setPhone(const Phone& phone) {
 void incomingSms(int slot, std::vector<uint8_t> pdu) {
     if (slot < 0 || slot >= kSlots) return;
     g_inbox.post([slot, pdu = std::move(pdu)](Server& s) { s.incoming(slot, pdu); });
+}
+
+void setMuteListener(std::function<void(bool)> listener) {
+    g_mute_listener = std::move(listener);
 }
 
 void setBackend(Backend* backend) { g_backend = backend; }

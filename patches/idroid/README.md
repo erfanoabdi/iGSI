@@ -57,7 +57,7 @@ file it refuses the version `21-prox`.
 ## bluetooth-hci.patch: a real Bluetooth controller
 
 `ikernel --bluetooth-hci PATH` passes iOS's HCI traffic to the phone's controller. The patch's
-head says how. Without the option nothing changes. On the test phone its relay started the
+head says how. Without the option nothing changes. In a test its relay started the
 controller and scanned, driven by a test program; not run under iOS.
 
 It belongs together with `igsi-bluetooth`, whose first message it waits for: with an older one
@@ -79,7 +79,7 @@ with Xcode 26.6; upstream's was built with the iOS 27.2 SDK).
 
 `ikernel --passcode-socket PATH` gives iOS a passcode that igsi-keys (security/) checks on the
 phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Host tests pass (`passcodetest`,
-`acmtest`). Run on the Pixel test phone (AIDL; HIDL untested), 6-digit code: set from Settings,
+`acmtest`). Run on hardware (AIDL; HIDL untested), 6-digit code: set from Settings,
 wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
 
 Turn Passcode Off works (Settings > Face ID & Passcode; on the Pixel: the passcode is gone,
@@ -107,7 +107,7 @@ Turn Passcode Off.
 Adds three patches to iDroid's `gpu/patches/metal2vulkan`; `libreims_vgpu.so` and
 `libreims_vgpu_compile.so` change, and belong together.
 
-- ARM's r44p1 (seen on a Mali-G615, MT6897) writes a pipeline's stage creation feedback even when
+- ARM's r44p1 driver writes a pipeline's stage creation feedback even when
   asked for none, through a null pointer: `vkCreateComputePipelines` crashed for every kernel, an
   empty one's too, so nothing iOS computes on the GPU ran. We now ask for the stage's feedback,
   which is valid on every driver: no driver or phone is named. Same chip:
@@ -153,7 +153,7 @@ baseband's IOKit services and one `AppleBasebandPCIInterface` for each of libPCI
 channels, and passes their user clients, asynchronous methods included, to `igsi-cellular`'s
 socket (`cellular/modem/`). `kernel/modem.h` has the protocol.
 
-Stage 1: Settings shows the modem's firmware and IMEIs (checked 2026-12-25 on the test phone).
+Stage 1: Settings shows the modem's firmware and IMEIs (checked 2026-12-25).
 Network status, SMS, call control and SIM card reads are in `igsi-cellular` (host tests only, never run
 on a phone). Data is not implemented. A call's sound needs nothing here (`audio/call.h`). `ikernel`
 and `fwprep` belong together here.
