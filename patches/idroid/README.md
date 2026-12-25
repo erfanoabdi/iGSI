@@ -78,8 +78,16 @@ with Xcode 26.6; upstream's was built with the iOS 27.2 SDK).
 ## passcode.patch: a real passcode
 
 `ikernel --passcode-socket PATH` gives iOS a passcode that igsi-keys (security/) checks on the
-phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Builds; its host test passes
-(`passcodetest` in scripts/test-host.sh); not run on a device.
+phone's gatekeeper and KeyMint, and wraps `aks.key` with it. Host tests pass (`passcodetest`,
+`acmtest`). Run on the Pixel test phone (AIDL; HIDL untested), 6-digit code: set from Settings,
+wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
+
+Not working yet:
+- iOS shows the full keyboard instead of the number pad. The kind is stored right
+  (`systembag.kb`: keyboardType 0, simpleType 1); SpringBoard never reads that file, though it
+  does get the passcode generation (selector 31). Next: the `userKeybagOpaqueData` request to
+  usermanagerd, which answers from the user session or migrates from `systembag.kb`.
+- Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up).
 
 ## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
 
