@@ -18,6 +18,7 @@ cc_binary {
     srcs: [
         "call_policy.cpp",
         "services.cpp",
+        "wired.cpp",
     ],
     cflags: ["-Wall", "-Werror"],
     defaults: ["latest_android_media_audio_common_types_cpp_shared"],

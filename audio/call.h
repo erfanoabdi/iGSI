@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
+
+#include "wired.h"
 
 namespace igsi::audio {
 
@@ -42,6 +45,7 @@ struct State {
     Sco sco;
     int volume = 75;      // percent, the media's
     int callVolume = -1;  // percent; -1: iOS has not said one
+    Wired wired;
 };
 
 inline int parseVolume(const std::string& s) {
@@ -81,6 +85,8 @@ class Policy {
     virtual ~Policy() = default;
     virtual void phoneState(bool inCall) = 0;
     virtual void scoDevices(const std::string& address, bool connected) = 0;
+    // A jack's devices or a USB card's (one of the two is set).
+    virtual void wiredDevices(const Wired& wired, bool connected) = 0;
     virtual void halParameters(const std::string& pairs) = 0;
     // The device for calls, and what follows them. No address: Android's choice.
     virtual void preferSco(const std::string& address) = 0;
@@ -94,6 +100,16 @@ class CallAudio {
     void apply(const State& want, Policy& policy) {
         const bool callEnds = !want.call && (!mCall || *mCall);
         if (callEnds) policy.phoneState(false);
+
+        // The jack and the USB card each on their own: one comes and goes while the other stays.
+        const Wired jack{want.wired.jack};
+        const Wired usb{kNoJack, want.wired.card, want.wired.device, want.wired.usbMic};
+        for (auto [now, last] : {std::pair{jack, &mJack}, std::pair{usb, &mUsb}}) {
+            if (*last == now) continue;
+            if (*last && (*last)->any()) policy.wiredDevices(**last, false);
+            if (now.any()) policy.wiredDevices(now, true);
+            *last = now;
+        }
 
         if (!mSco || *mSco != want.sco) {
             // Also when nothing is known: the HAL may still have an earlier link's.
@@ -138,6 +154,8 @@ class CallAudio {
         mSco.reset();
         mVolume.reset();
         mMuted.reset();
+        mJack.reset();
+        mUsb.reset();
     }
 
   private:
@@ -145,6 +163,7 @@ class CallAudio {
     std::optional<Sco> mSco;
     std::optional<int> mVolume;
     std::optional<bool> mMuted;
+    std::optional<Wired> mJack, mUsb;
 };
 
 }  // namespace igsi::audio
