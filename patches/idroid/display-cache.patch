@@ -1,0 +1,46 @@
+From: idroid-gsi
+Subject: [PATCH] gpu: the display keeps no more than 16 buffers
+
+Each full-screen buffer the display keeps stays mapped for the screen's SMMU. Some
+kernels leave the boot splash mapped there (seen on one): past about 30
+buffers of 1080p+, mappings land on it, every commit fails and the screen is
+black. display/link.c keeps as many as kKept.
+
+diff --git a/gpu/host/display_out.hpp b/gpu/host/display_out.hpp
+index 5eee7ce4..4b195cd0 100644
+--- a/gpu/host/display_out.hpp
++++ b/gpu/host/display_out.hpp
+@@ -388,9 +388,6 @@ class DisplayOut {
+       return false;
+     }
+     const uint64_t id = buffer_id_locked(nullptr, buffer);
+-    // The app keeps the buffers it was sent; past a few, those of surfaces long gone, all are
+-    // sent again as they come (display/link.c lets the least used go).
+-    if (sent_.size() >= kDirectForget && !sent_.count(id)) sent_.clear();
+     AHardwareBuffer_acquire(buffer);
+     ++direct_;  // counted before the line the frame may write
+     if (!id) {
+@@ -626,6 +623,13 @@ class DisplayOut {
+     const Plane& plane = of.plane;
+     bool ok = true;
+     if (!sent_.count(id)) {
++      // The app keeps the buffers it was sent. Past a few, those of surfaces long gone, all are
++      // sent again as they come, and the app lets the least used go. Counted in handles sent, so
++      // that none of those sent since is the one that goes.
++      if (++handles_ > kKept) {
++        sent_.clear();
++        handles_ = 1;
++      }
+       AHardwareBuffer_Desc d = {};
+       AHardwareBuffer_describe(buffer, &d);
+       DisplayPacket p = {kDisplayBuffer, static_cast<uint32_t>(id), static_cast<uint32_t>(id >> 32), d.width,
+@@ -958,7 +962,8 @@ class DisplayOut {
+   int64_t last_direct_ns_ = 0;
+   unsigned overtaken_ = 0;
+   unsigned busy_held_ = 0, busy_fence_ = 0, release_count_ = 0, release_us_ = 0, release_max_us_ = 0;
+-  static constexpr size_t kDirectForget = 24;  // under display/link.c's kBuffers
++  unsigned handles_ = 0;
++  static constexpr unsigned kKept = 16;  // no more than display/link.c's kBuffers
+   std::map<uint32_t, Held> held_;  // the frames the app has, by sequence
+   uint32_t seq_ = 0;
+   // The presents whose frames have yet to come, the frames the app has yet to tell of, and the

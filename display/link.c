@@ -34,7 +34,10 @@
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "igsi-display", __VA_ARGS__)
 
-enum { kBuffers = 32, kGuestUid = 2900 };  // above what the host takes as kept (its sent_)
+// kBuffers: no fewer than the host takes as kept (kKept, patches/idroid/display-cache.patch), and
+// few: each stays mapped for the screen's SMMU, where some kernels have room for about 30
+// full-screen ones before the boot splash's mapping, left behind, fails every commit.
+enum { kBuffers = 16, kGuestUid = 2900 };
 struct Buffer {
   uint64_t id;
   AHardwareBuffer* buffer;
