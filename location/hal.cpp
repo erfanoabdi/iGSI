@@ -9,6 +9,7 @@
 #include <aidl/android/hardware/gnss/IGnss.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
+#include <hwbinder/ProcessState.h>
 #include <android/hardware/gnss/2.1/IGnss.h>
 #include <hidl/HidlTransportSupport.h>
 #include <log/log.h>
@@ -266,6 +267,7 @@ std::unique_ptr<Gnss> openGnss(Listener* listener) {
     sp<V1_0::IGnss> hal = V1_0::IGnss::getService();
     if (hal == nullptr) return nullptr;
     android::hardware::configureRpcThreadpool(1, false /* callerWillJoin */);
+    android::hardware::ProcessState::self()->startThreadPool();  // or no callback arrives
     auto gnss = std::make_unique<HidlGnss>(std::move(hal));
     if (!gnss->init(listener)) return nullptr;
     ALOGI("GNSS HAL: HIDL");

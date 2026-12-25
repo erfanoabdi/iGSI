@@ -23,6 +23,7 @@
 #include <android-base/properties.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
+#include <hwbinder/ProcessState.h>
 #include <batteryservice/BatteryService.h>
 #include <health-shim/shim.h>
 #include <healthd/BatteryMonitor.h>
@@ -103,6 +104,7 @@ const char* openSource(const char* only) {
         ABinderProcess_setThreadPoolMaxThreadCount(0);
         ABinderProcess_startThreadPool();
         android::hardware::configureRpcThreadpool(1, false /* callerWillJoin */);
+        android::hardware::ProcessState::self()->startThreadPool();  // or no callback arrives
         auto status = g_health->registerCallback(ndk::SharedRefBase::make<Changed>());
         if (!status.isOk()) ALOGW("no change callback: %s", status.getDescription().c_str());
     }
