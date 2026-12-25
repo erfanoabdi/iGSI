@@ -4,7 +4,7 @@
 // ikernel's actuator socket, as iDroid's app is it (HapticLink.java, Haptics.java): iOS's side
 // writes the actuator's waveform (16-bit, 48 kHz, one channel) to /dev/idroid-haptic, ikernel
 // connects that to haptic.sock beside the root, the events in it are found (detector.h) and
-// played on the vibrator HAL (AIDL; Android 17 has no HIDL vibrator interface left).
+// played on the vibrator HAL (AIDL, else HIDL: hidl.cpp).
 //
 //   igsi-haptics           serve
 //   igsi-haptics --test    print what the motor can do, then tap three times and buzz
@@ -24,15 +24,21 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <memory>
 #include <vector>
 
 #include "detector.h"
+#include "hidl.h"
+#include "simple.h"
 
 using aidl::android::hardware::vibrator::CompositeEffect;
 using aidl::android::hardware::vibrator::CompositePrimitive;
 using aidl::android::hardware::vibrator::Effect;
 using aidl::android::hardware::vibrator::EffectStrength;
 using aidl::android::hardware::vibrator::IVibrator;
+using igsi::haptics::felt;
+using igsi::haptics::kLongMs;
+using igsi::haptics::kSharpHz;
 
 namespace {
 
@@ -42,20 +48,11 @@ constexpr char kHomeReady[] = "/data/igsi/root/private/var/idroid/home-ready";
 constexpr int kRate = 48000;
 constexpr int kStoppedMs = 100;  // without a record: iOS stopped the actuator
 constexpr int kStartedS = 3;     // of the Home Screen: iOS has started
-constexpr int kLongMs = 10000;   // a vibration's pulse, renewed before it ends
-constexpr float kSharpHz = 180;  // iOS's taps above this are sharp ones
 
 int64_t nowMs() {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
-}
-
-// The strength played for one iOS asks for. iOS's light taps (the keyboard's, a switch's) are
-// a few percent of full scale, which a motor plays below what a hand feels: a floor and a
-// square root keep the order of strengths and make the lightest one felt (Haptics.java).
-float felt(float strength) {
-    return 0.3f + 0.7f * sqrtf(std::clamp(strength, 0.f, 1.f));
 }
 
 class Motor : public igsi::haptics::Sink {
@@ -156,7 +153,7 @@ bool homeReady() {
 }
 
 // One connection's haptics, until it ends.
-void play(int fd, Motor* motor) {
+void play(int fd, igsi::haptics::Sink* motor) {
     igsi::haptics::Detector detector(kRate, motor);
     uint8_t record[1 << 14];  // an IO cycle is 256 samples, 4096 at most
     bool ready = false;
@@ -193,27 +190,30 @@ int listenSocket() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    Motor motor;
-    const bool found = motor.open();
+    Motor aidl;
+    std::unique_ptr<igsi::haptics::Sink> hidl;
+    igsi::haptics::Sink* motor = nullptr;
+    if (aidl.open()) motor = &aidl;
+    else if ((hidl = igsi::haptics::openHidl())) motor = hidl.get();
     if (argc == 2 && !strcmp(argv[1], "--test")) {
-        if (!found) {
-            puts("no AIDL vibrator HAL");
+        if (!motor) {
+            puts("no vibrator HAL");
             return 1;
         }
         for (float strength : {0.1f, 0.5f, 1.f}) {
             printf("tap %.1f\n", strength);
-            motor.tap(strength, 150);
+            motor->tap(strength, 150);
             usleep(700000);
         }
         puts("vibration, 1 s");
-        motor.sustain(0.8f, 150);
+        motor->sustain(0.8f, 150);
         sleep(1);
-        motor.sustainEnd();
+        motor->sustainEnd();
         puts("done (logcat -s igsi-haptics has the HAL's capabilities and errors)");
         return 0;
     }
-    if (!found) {
-        ALOGW("no AIDL vibrator HAL: no haptics");
+    if (!motor) {
+        ALOGW("no vibrator HAL: no haptics");
         for (;;) pause();  // not to be started again and again
     }
     const int server = listenSocket();
@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
         ucred peer = {};
         socklen_t len = sizeof(peer);
         if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.uid == getuid()) {
-            play(fd, &motor);
+            play(fd, motor);
         }
         close(fd);
     }

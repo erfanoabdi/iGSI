@@ -1,0 +1,12 @@
+// HIDL interfaces that AOSP has removed and older vendors still have: vibrator 1.0-1.2 and light
+// 2.0, unmodified from hardware/interfaces' history (README.md). Apache-2.0, not GPL.
+package {
+    default_applicable_licenses: ["igsi_hidl_license"],
+}
+
+license {
+    name: "igsi_hidl_license",
+    visibility: [":__subpackages__"],
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+    license_text: ["NOTICE"],
+}

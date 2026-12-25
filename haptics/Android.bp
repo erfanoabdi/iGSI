@@ -5,16 +5,27 @@ cc_binary {
     name: "igsi-haptics",
     system_ext_specific: true,
     compile_multilib: "64",
-    srcs: ["hapticd.cpp"],
+    srcs: [
+        "hapticd.cpp",
+        "hidl.cpp",
+    ],
     cflags: [
         "-Wall",
         "-Wextra",
         "-Werror",
     ],
-    static_libs: ["android.hardware.vibrator-V4-ndk"],
+    // The HIDL ones are ours (../hidl).
+    static_libs: [
+        "android.hardware.vibrator-V4-ndk",
+        "android.hardware.vibrator@1.0",
+        "android.hardware.vibrator@1.1",
+        "android.hardware.vibrator@1.2",
+    ],
     shared_libs: [
         "libbinder_ndk",
+        "libhidlbase",
         "liblog",
+        "libutils",
     ],
     init_rc: ["igsi-haptics.rc"],
 }
@@ -23,6 +34,17 @@ cc_test_host {
     name: "igsi_haptics_test",
     gtest: false,
     srcs: ["detector_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}
+
+// The player for a HIDL vibrator (simple.h).
+cc_test_host {
+    name: "igsi_haptics_simple_test",
+    gtest: false,
+    srcs: ["simple_test.cpp"],
     cflags: [
         "-Wall",
         "-Werror",
