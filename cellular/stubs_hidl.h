@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Made by gen_stubs.py; do not edit.
 #pragma once
-#include <android/hardware/radio/1.0/IRadioResponse.h>
+#include <android/hardware/radio/1.6/IRadioResponse.h>
 #include <android/hardware/radio/1.0/IRadioIndication.h>
 
 namespace igsi::stubs {
 
-class HidlResponse : public ::android::hardware::radio::V1_0::IRadioResponse {
+class HidlResponse : public ::android::hardware::radio::V1_6::IRadioResponse {
   public:
     virtual void onInfo(const ::android::hardware::radio::V1_0::RadioResponseInfo&) {}
+    virtual void onInfo(const ::android::hardware::radio::V1_6::RadioResponseInfo&) {}
     ::android::hardware::Return<void> getIccCardStatusResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_0::CardStatus&) override { onInfo(info); return ::android::hardware::Void(); }
     ::android::hardware::Return<void> supplyIccPinForAppResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, int32_t) override { onInfo(info); return ::android::hardware::Void(); }
     ::android::hardware::Return<void> supplyIccPukForAppResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, int32_t) override { onInfo(info); return ::android::hardware::Void(); }
@@ -138,6 +139,82 @@ class HidlResponse : public ::android::hardware::radio::V1_0::IRadioResponse {
     ::android::hardware::Return<void> setIndicationFilterResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
     ::android::hardware::Return<void> setSimCardPowerResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
     ::android::hardware::Return<void> acknowledgeRequest(int32_t) override { return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setCarrierInfoForImsiEncryptionResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setSimCardPowerResponse_1_1(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> startNetworkScanResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> stopNetworkScanResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> startKeepaliveResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_1::KeepaliveStatus&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> stopKeepaliveResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getCellInfoListResponse_1_2(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_2::CellInfo>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getIccCardStatusResponse_1_2(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_2::CardStatus&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setSignalStrengthReportingCriteriaResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setLinkCapacityReportingCriteriaResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getCurrentCallsResponse_1_2(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_2::Call>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getSignalStrengthResponse_1_2(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_2::SignalStrength&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getVoiceRegistrationStateResponse_1_2(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_2::VoiceRegStateResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getDataRegistrationStateResponse_1_2(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_2::DataRegStateResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setSystemSelectionChannelsResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> enableModemResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getModemStackStatusResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, bool) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> emergencyDialResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> startNetworkScanResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getCellInfoListResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_4::CellInfo>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getDataRegistrationStateResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_4::DataRegStateResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getIccCardStatusResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_4::CardStatus&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getPreferredNetworkTypeBitmapResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, ::android::hardware::hidl_bitfield<::android::hardware::radio::V1_4::RadioAccessFamily>) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setPreferredNetworkTypeBitmapResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getDataCallListResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_4::SetupDataCallResult>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setupDataCallResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_4::SetupDataCallResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setAllowedCarriersResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getAllowedCarriersResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_4::CarrierRestrictionsWithPriority&, ::android::hardware::radio::V1_4::SimLockMultiSimPolicy) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getSignalStrengthResponse_1_4(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_4::SignalStrength&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setSignalStrengthReportingCriteriaResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setLinkCapacityReportingCriteriaResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> enableUiccApplicationsResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> areUiccApplicationsEnabledResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, bool) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setSystemSelectionChannelsResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> startNetworkScanResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setupDataCallResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_5::SetupDataCallResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getDataCallListResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_5::SetupDataCallResult>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setInitialAttachApnResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setDataProfileResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setRadioPowerResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setIndicationFilterResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getBarringInfoResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_5::CellIdentity&, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_5::BarringInfo>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getVoiceRegistrationStateResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_5::RegStateResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getDataRegistrationStateResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_5::RegStateResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getCellInfoListResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_5::CellInfo>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setNetworkSelectionModeManualResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> sendCdmaSmsExpectMoreResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_0::SendSmsResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> supplySimDepersonalizationResponse(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, ::android::hardware::radio::V1_5::PersoSubstate, int32_t) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getIccCardStatusResponse_1_5(const ::android::hardware::radio::V1_0::RadioResponseInfo& info, const ::android::hardware::radio::V1_5::CardStatus&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setRadioPowerResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setupDataCallResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_6::SetupDataCallResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getDataCallListResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_6::SetupDataCallResult>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> sendSmsResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_0::SendSmsResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> sendSmsExpectMoreResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_0::SendSmsResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> sendCdmaSmsResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_0::SendSmsResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> sendCdmaSmsExpectMoreResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_0::SendSmsResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setSimCardPowerResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setNrDualConnectivityStateResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> isNrDualConnectivityEnabledResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, bool) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> allocatePduSessionIdResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, int32_t) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> releasePduSessionIdResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> startHandoverResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> cancelHandoverResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setAllowedNetworkTypesBitmapResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getAllowedNetworkTypesBitmapResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, ::android::hardware::hidl_bitfield<::android::hardware::radio::V1_4::RadioAccessFamily>) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> setDataThrottlingResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getSystemSelectionChannelsResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_5::RadioAccessSpecifier>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getCellInfoListResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_6::CellInfo>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getSignalStrengthResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_6::SignalStrength&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getVoiceRegistrationStateResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_6::RegStateResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getDataRegistrationStateResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_6::RegStateResult&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getCurrentCallsResponse_1_6(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::hidl_vec<::android::hardware::radio::V1_6::Call>&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getSlicingConfigResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_6::SlicingConfig&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getSimPhonebookRecordsResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> getSimPhonebookCapacityResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, const ::android::hardware::radio::V1_6::PhonebookCapacity&) override { onInfo(info); return ::android::hardware::Void(); }
+    ::android::hardware::Return<void> updateSimPhonebookRecordsResponse(const ::android::hardware::radio::V1_6::RadioResponseInfo& info, int32_t) override { onInfo(info); return ::android::hardware::Void(); }
 };
 
 class HidlIndication : public ::android::hardware::radio::V1_0::IRadioIndication {

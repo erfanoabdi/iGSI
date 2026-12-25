@@ -350,22 +350,18 @@ class AidlRadio : public Radio {
         SignalStrength strength;
         n = s.replies.next();
         if (get(s, n, s.network->getSignalStrength(n), &strength)) {
-            Signal v;
-            v.gsm = strength.gsm.signalStrength;
-            v.wcdma = strength.wcdma.rscp;
-            v.tdscdma = strength.tdscdma.rscp;
-            v.lte = strength.lte.rsrp;
-            v.nr = strength.nr.ssRsrp;
-            out->bars = bars(out->rat, v);
-            const bool nr = v.nr > 0 && v.nr < 200 && out->rat == 20;
-            const int rsrp = nr ? v.nr : v.lte;
-            if (rsrp > 0 && rsrp < 200) out->rsrp = -rsrp;
-            if (strength.lte.rsrq > 0 && strength.lte.rsrq < 40) out->rsrq = -strength.lte.rsrq;
-            const int asu = out->rat == 14 || out->rat == 19 ? strength.lte.signalStrength
-                            : out->rat == 1 || out->rat == 2 || out->rat == 16
-                                    ? strength.gsm.signalStrength
-                                    : strength.wcdma.signalStrength;
-            if (asu >= 0 && asu <= 31) out->rssi = 2 * asu - 113;
+            Readings v;
+            v.signal.gsm = strength.gsm.signalStrength;
+            v.signal.wcdma = strength.wcdma.rscp;
+            v.signal.tdscdma = strength.tdscdma.rscp;
+            v.signal.lte = strength.lte.rsrp;
+            v.signal.nr = strength.nr.ssRsrp;
+            v.rsrq = strength.lte.rsrq;
+            v.gsmAsu = strength.gsm.signalStrength;
+            v.wcdmaAsu = strength.wcdma.signalStrength;
+            v.lteAsu = strength.lte.signalStrength;
+            out->bars = bars(out->rat, v.signal);
+            strengths(out->rat, v, &out->rssi, &out->rsrp, &out->rsrq);
         }
         Operator op;
         n = s.replies.next();
@@ -504,10 +500,7 @@ class AidlRadio : public Radio {
         s.data->setInitialAttachApn(n, profile);
         s.replies.take(n);
 
-        const AccessNetwork network = state.rat == 20 ? AccessNetwork::NGRAN
-                : state.rat == 14 || state.rat == 19  ? AccessNetwork::EUTRAN
-                : state.rat == 1 || state.rat == 2 || state.rat == 16 ? AccessNetwork::GERAN
-                                                                      : AccessNetwork::UTRAN;
+        const auto network = static_cast<AccessNetwork>(accessNetwork(state.rat));
         n = s.replies.next();
         const auto sent = s.data->setupDataCall(n, network, profile, roaming,
                                                 DataRequestReason::NORMAL, {}, {}, 0,

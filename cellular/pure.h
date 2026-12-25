@@ -78,6 +78,35 @@ inline uint8_t bars(int rat, const Signal& s) {
     return 0;
 }
 
+// The strengths iOS's modem is told, from what a HAL read; asu 0 to 31, 99: not known.
+struct Readings {
+    Signal signal;
+    int rsrq = INT_MAX;  // LTE's RSRQ, -dB
+    int gsmAsu = 99, wcdmaAsu = 99, lteAsu = 99;
+};
+
+// dBm, dBm, dB; 0 stays where not known.
+inline void strengths(int rat, const Readings& r, int* rssi, int* rsrp, int* rsrq) {
+    const bool nr = r.signal.nr > 0 && r.signal.nr < 200 && rat == 20;
+    const int power = nr ? r.signal.nr : r.signal.lte;
+    if (power > 0 && power < 200) *rsrp = -power;
+    if (r.rsrq > 0 && r.rsrq < 40) *rsrq = -r.rsrq;
+    const int asu = rat == 14 || rat == 19              ? r.lteAsu
+                    : rat == 1 || rat == 2 || rat == 16 ? r.gsmAsu
+                                                        : r.wcdmaAsu;
+    if (asu >= 0 && asu <= 31) *rssi = 2 * asu - 113;
+}
+
+// The HAL's AccessNetwork for a data call, from the RadioTechnology registered on.
+inline int accessNetwork(int rat) {
+    switch (rat) {
+        case 20: return 6;                  // NGRAN
+        case 14: case 19: return 3;         // EUTRAN
+        case 1: case 2: case 16: return 1;  // GERAN
+        default: return 2;                  // UTRAN
+    }
+}
+
 // The card for mobile data, -1 for none: the one chosen (persist.igsi.cellular.slot, 1 or 2),
 // else the first one there is.
 inline int dataSlot(const bool (&present)[kSims], int chosen) {
@@ -105,17 +134,6 @@ struct DataCall {
     int mtu = 0;
     std::vector<std::string> dns;
 };
-
-// HIDL's lists: one string, with spaces between.
-inline std::vector<std::string> words(const std::string& s) {
-    std::vector<std::string> out;
-    for (size_t from = 0; (from = s.find_first_not_of(' ', from)) != std::string::npos;) {
-        const size_t to = s.find(' ', from);
-        out.push_back(s.substr(from, to - from));
-        from = to;
-    }
-    return out;
-}
 
 // The IPv4 address ("A.B.C.D/N"), gateway and DNS servers of the HAL's lists. False: no address.
 inline bool setAddresses(const std::vector<std::string>& addresses,
