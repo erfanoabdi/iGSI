@@ -1,5 +1,5 @@
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index e10850f7..bb8f8da7 100644
+index e10850f7..2e1e6c24 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
 @@ -48,6 +48,7 @@
@@ -10,7 +10,7 @@ index e10850f7..bb8f8da7 100644
  #include "iosurface.h"
  #include "ipc.h"
  #include "lock.h"
-@@ -753,6 +754,61 @@ void add_package_services() {
+@@ -753,6 +754,62 @@ void add_package_services() {
    }
  }
  
@@ -56,6 +56,7 @@ index e10850f7..bb8f8da7 100644
 +  add("baseband", "AppleBaseband", dict("AppleBaseband"));
 +  // ApplePDPHelper's: without it CommCenter gets no instance of its helper and faults.
 +  add("pdp", "AppleBasebandPCIPDPManager", dict("AppleBasebandPCIPDPManager"));
++  add("appender", "AppleIPAppender", dict("AppleIPAppender"));
 +  Value control = dict(modem::kControlClass);
 +  add(modem::kControlClass, modem::kControlClass, control);
 +  for (const char* channel : modem::kChannels) {
@@ -72,7 +73,7 @@ index e10850f7..bb8f8da7 100644
  void add_virtual_services() {
    int platform = -1;
    uint64_t top = 0;
-@@ -1624,6 +1680,7 @@ void load() {
+@@ -1624,6 +1681,7 @@ void load() {
      g_nodes[car.parent].children.push_back(g_car_touch.node);
      g_nodes.push_back(std::move(car));
    }
@@ -80,7 +81,7 @@ index e10850f7..bb8f8da7 100644
    add_package_services();  // last: a class of the system's own is never a package's
    ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
  }
-@@ -2296,6 +2353,7 @@ struct Connection {
+@@ -2296,6 +2354,7 @@ struct Connection {
    uint64_t report_queue = 0;
    uint32_t* fast_path = nullptr;  // a FastPath client's mapping: u32 size, then the latest event
    int package_fd = -1;  // to the daemon of a package's service (iokit_package.h); -1: none, or lost
@@ -88,7 +89,7 @@ index e10850f7..bb8f8da7 100644
  };
  ObjectList<Connection> g_conns;
  // Serialize IOHIDResource calls in this process, including the Connection
-@@ -3357,6 +3415,7 @@ void reset_after_fork() {
+@@ -3357,6 +3416,7 @@ void reset_after_fork() {
    // would send to a package's daemon would mix with the parent's.
    for (std::mutex& m : g_package_locks) new (&m) std::mutex();
    for (uint64_t i = 0; Connection* c = g_conns.at(i); ++i) close_package(*c);
@@ -96,7 +97,7 @@ index e10850f7..bb8f8da7 100644
    new (&g_load_lock) Lock();
    if (!g_loaded.load(std::memory_order_relaxed)) {  // another thread of the parent's was at it, perhaps
      new (&g_nodes) std::vector<Node>();
-@@ -6201,6 +6260,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6201,6 +6261,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
          if (!g_nodes[conn->node].socket.empty()) {
            std::lock_guard<std::mutex> hold(package_lock(rq.kobj_data));
            close_package(*conn);  // which its daemon sees as the client's end
@@ -108,7 +109,7 @@ index e10850f7..bb8f8da7 100644
          }
        }
        if (rq.id == 2828 || rq.id == 2821) {
-@@ -6251,7 +6315,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6251,7 +6316,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
        if (!g_nodes[node].socket.empty()) {
          // The daemon may refuse the client, and is asked before there is a connection.
          int32_t result = 0;
@@ -118,7 +119,7 @@ index e10850f7..bb8f8da7 100644
                                           static_cast<uint32_t>(proc::self_pid()), type, &result);
          if (package_fd < 0) {
            ILOG(kMissing, "IOServiceOpen %s: its package's daemon answers %#x", g_nodes[node].cls.c_str(), result);
-@@ -6365,11 +6430,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6365,11 +6431,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
          return true;
        }
        bool async = rq.id == 2866;
@@ -132,7 +133,7 @@ index e10850f7..bb8f8da7 100644
        }
        uint32_t selector = rd.u32();
        // GPU calls carry at most kScalars words on the link. Copy from the (possibly
-@@ -6474,6 +6540,21 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6474,6 +6541,21 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
        std::vector<uint64_t> oscal(scalar_out);
        if (!g_nodes[cn.node].socket.empty()) {
          // A package's service: its daemon answers (iokit_package.h).
