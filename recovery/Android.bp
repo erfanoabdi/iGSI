@@ -37,12 +37,16 @@ cc_binary {
         "igsi_recovery_defaults",
         "netd_aidl_interface_lateststable_cpp_static",
     ],
-    srcs: ["wifi/wifid.cpp"],
+    srcs: [
+        "wifi/hidl.cpp",
+        "wifi/wifid.cpp",
+    ],
     shared_libs: [
         "libbase",
         "libbinder",
         "libbinder_ndk",
         "libcutils",
+        "libhidlbase",
         "liblog",
         "libnetutils",
         "libutils",
@@ -50,7 +54,25 @@ cc_binary {
     static_libs: [
         "android.hardware.wifi-V4-ndk",
         "android.hardware.wifi.common-V2-ndk",
+        "android.hardware.wifi@1.0",
+        "android.hardware.wifi@1.1",
+        "android.hardware.wifi@1.2",
+        "android.hardware.wifi@1.3",
+        "android.hardware.wifi@1.4",
+        "android.hardware.wifi@1.5",
+        "android.hardware.wifi@1.6",
         "dnsresolver_aidl_interface-V17-cpp",
+    ],
+}
+
+// Which mode the Wi-Fi chip is put in (wifi/mode.h).
+cc_test_host {
+    name: "igsi_wifi_mode_test",
+    gtest: false,
+    srcs: ["wifi/mode_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
     ],
 }
 

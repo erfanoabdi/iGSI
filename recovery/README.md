@@ -40,6 +40,9 @@ Computer** does system_server's part on adbd's socket and keeps the key in
 A download goes on from where it stopped, and stays until the new root is in its place; the old
 one is there until then. A file with a wrong checksum is downloaded again.
 
+`igsi-wifi` takes the vendor's Wi-Fi HAL as AIDL, else HIDL 1.0 to 1.6 (`wifi/hidl.cpp`; compiled,
+never run on a device), else hopes that the interface is there already.
+
 ## Testing on a computer
 
     cd recovery/setup && go test .        # Linux only: download, resume, checksums, reinstall
@@ -75,5 +78,5 @@ the CRC against the archive itself, so the server is trusted. Never set it in a 
 - LVGL 9.5.0 (MIT, `third_party/lvgl/LICENCE.txt`), `src/libs/thorvg` removed.
 - Inter 4.1 (SIL OFL 1.1, `third_party/inter/LICENSE.txt`).
 - From the AOSP tree, linked: libnetutils' DHCP client, netd's and DnsResolver's AIDL, the
-  Wi-Fi HAL's AIDL, libgui (Apache-2.0). The vendor's wpa_supplicant is run, not linked.
+  Wi-Fi HAL's AIDL and HIDL, libgui (Apache-2.0). The vendor's wpa_supplicant is run, not linked.
 - iDroid's binaries (GPL-3.0), from its beta build 0.12.0-193-gb0020f93; `setup/` is a Go port of its `FirmwareDownload.java`.

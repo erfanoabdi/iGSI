@@ -47,6 +47,8 @@
 #include <log/log.h>
 #include <netutils/ifc.h>
 
+#include "hidl.h"
+#include "mode.h"
 #include "protocol.h"
 
 extern "C" {
@@ -179,7 +181,9 @@ void startHal() {
     using namespace aidl::android::hardware::wifi;
     const std::string name = std::string(IWifi::descriptor) + "/default";
     if (!AServiceManager_isDeclared(name.c_str())) {
-        ALOGW("no AIDL Wi-Fi HAL; hoping the interface is there already");
+        if (!igsi::startHidlWifi(&gIface)) {
+            ALOGW("no Wi-Fi HAL; hoping the interface is there already");
+        }
         return;
     }
     gWifi = IWifi::fromBinder(ndk::SpAIBinder(AServiceManager_waitForService(name.c_str())));
@@ -197,17 +201,9 @@ void startHal() {
     }
     std::vector<IWifiChip::ChipMode> modes;
     chip->getAvailableModes(&modes);
-    for (const auto& mode : modes) {
-        bool sta = false;
-        for (const auto& combination : mode.availableCombinations) {
-            for (const auto& limit : combination.limits) {
-                for (auto type : limit.types) sta |= type == IfaceConcurrencyType::STA;
-            }
-        }
-        if (!sta) continue;
-        s = chip->configureChip(mode.id);
+    if (const auto* mode = igsi::stationMode(modes, IfaceConcurrencyType::STA)) {
+        s = chip->configureChip(mode->id);
         if (!s.isOk()) ALOGW("configureChip: %s", s.getDescription().c_str());
-        break;
     }
     std::shared_ptr<IWifiStaIface> iface;
     s = chip->createStaIface(&iface);
