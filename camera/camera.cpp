@@ -344,6 +344,8 @@ struct Stream {
     std::atomic<int> channel{-1};
     std::atomic<bool> channel_lost{false};
     codecs::Surfaces surfaces;  // write
+    bool said_layout = false;   // write
+    int said_width = 0, said_height = 0;  // write: the first surface of each new size
     int surface_frames = 0, byte_frames = 0, surfaces_written = 0;  // write
 
     Stream(int fd, int lens) : fd(fd), lens(lens) {}
@@ -395,14 +397,27 @@ void send_to_surfaces(Stream& s, Reader& r, AImage* image, const Picture& p, int
         return s.cut();
     }
     r.frame.resize(9 + static_cast<size_t>(p.width) * p.height * 3 / 2);
+    if (!s.said_layout) {
+        s.said_layout = true;
+        ALOGI("surfaces: camera %dx%d, pixel strides %d/%d, v-u %td, rotation %d", p.width,
+              p.height, p.y_pixel, p.u_pixel, p.v - p.u, p.rotation);
+    }
     bool converted = false, payload = false;
-    if (!exchange_surfaces(channel, s.surfaces, p, r.frame, converted, payload,
-                           s.surfaces_written)) {
+    int size[2] = {};
+    const bool usable = exchange_surfaces(channel, s.surfaces, p, r.frame, converted, payload,
+                                          s.surfaces_written, size);
+    if (size[0] && (size[0] != s.said_width || size[1] != s.said_height)) {
+        s.said_width = size[0];
+        s.said_height = size[1];
+        ALOGI("surfaces: %dx%d from %dx%d", size[0], size[1], p.width, p.height);
+    }
+    if (!usable) {
         // Frames go through the stream from the next one on.
         ALOGW("surface connection lost");
         s.channel_lost = true;
         shutdown(channel, SHUT_RDWR);
-        payload = false;
+        // This frame too: iOS waits for a still until it comes.
+        payload = true;
     }
     if (payload && !converted) {
         to_nv12(&r.frame[9], p.width, p.height, p.rotation, p.y, p.y_row, p.y_pixel, p.u, p.u_row,

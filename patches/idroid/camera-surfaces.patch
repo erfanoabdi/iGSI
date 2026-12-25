@@ -383,3 +383,130 @@ index f98ce048..2edfebe9 100755
      -Wl,-U,_CMBaseObjectGetDerivedStorage,-U,_CMDerivedObjectCreate \
      -Wl,-U,_FigCaptureDeviceGetClassID,-U,_FigCaptureStreamGetClassID \
      -Wl,-install_name,/System/Library/MediaCapture/ISP.mediacapture \
+diff --git a/tests/host/CameraOutputsTest.m b/tests/host/CameraOutputsTest.m
+index 9f20a046..d5b69ab0 100644
+--- a/tests/host/CameraOutputsTest.m
++++ b/tests/host/CameraOutputsTest.m
+@@ -1,9 +1,37 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // On macOS: clang tests/host/CameraOutputsTest.m -framework Foundation -framework CoreMedia
+-//   -framework CoreVideo -framework Accelerate -o /tmp/camera-outputs && /tmp/camera-outputs
++//   -framework CoreVideo -framework Accelerate -framework IOSurface -o /tmp/camera-outputs && /tmp/camera-outputs
++#include <fcntl.h>
++#include <stdarg.h>
++#include <sys/ioctl.h>
++// The surface connection and ikernel's ioctl, stood in for.
++static int test_open(const char *path, int flags, ...);
++static int test_ioctl(int fd, unsigned long request, ...);
++#define open test_open
++#define ioctl test_ioctl
+ #import "../../guest/camera/provider.m"
++#undef open
++#undef ioctl
+ #include <assert.h>
+ 
++static int surfaceFd = -1, ioctls;
++static int test_open(const char *path, int flags, ...) {
++  return !strcmp(path, "/dev/idroid-camera-surfaces") && surfaceFd >= 0 ? dup(surfaceFd) : -1;
++}
++// Written, then refused, then nothing could be sent.
++static int test_ioctl(int fd, unsigned long request, ...) {
++  va_list args;
++  va_start(args, request);
++  struct SurfaceRange *range = va_arg(args, struct SurfaceRange *);
++  va_end(args);
++  assert(request == SURFACE_IOCTL && range->id && range->luma >= 4 * 4);
++  switch (ioctls++) {
++    case 0: memset((void *)range->y, 77, range->luma); return 0;
++    case 1: return 1;
++    default: errno = EIO; return -1;
++  }
++}
++
+ // Stand in for the private object factory. The pump and pixel pools are real.
+ static struct StreamState state;
+ void *CMBaseObjectGetDerivedStorage(CFTypeRef stream) { return &state; }
+@@ -265,13 +293,82 @@ static void test_bgra_output(bool native) {
+   stream_dispose(stream);
+ }
+ 
++static void test_surfaces(void) {
++  @autoreleasepool {
++    CFTypeRef stream = CFSTR("test");
++    init_stream();
++    __block int frames = 0;
++    NSMutableArray *luma = [NSMutableArray array];
++    FrameHandler handler = ^(CVPixelBufferRef pixel, CMTime pts) {
++      assert(!CVPixelBufferLockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly));
++      frames++;
++      [luma addObject:@(*(uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixel, 0))];
++      CVPixelBufferUnlockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly);
++    };
++    NSDictionary *attrs = @{(id)kCVPixelBufferWidthKey: @4, (id)kCVPixelBufferHeightKey: @4,
++                            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
++                            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
++    CVPixelBufferPoolRef pool = NULL;
++    assert(!CVPixelBufferPoolCreate(NULL, NULL, (CFDictionaryRef)attrs, &pool));
++    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES});
++    set(stream, CFSTR("VideoOutputHandlers"),
++        (CFTypeRef)@{@"PrimaryScaler": @{@"PixelBufferHandler": handler}});
++    set(stream, CFSTR("VideoOutputConfigurations"),
++        (CFTypeRef)@{@"PrimaryScaler": @{@"BufferPool": (id)pool}});
++
++    int frameLink[2], surfaceLink[2];
++    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, frameLink));
++    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, surfaceLink));
++    surfaceFd = surfaceLink[0];
++    const uint8_t hello = 1;
++    assert(write(surfaceLink[1], &hello, 1) == 1);
++    const struct FrameSize sizes[] = {{4, 4}, {4, 4}};
++    assert(write(frameLink[1], sizes, sizeof sizes) == sizeof sizes);
++    uint8_t pixels[24];
++    memset(pixels, 33, sizeof pixels);
++    const int64_t ts = 1;
++    // Offered and written; offered and refused, so sent; offered on a connection that fails,
++    // so sent; then as without surfaces.
++    for (int frame = 0; frame < 4; ++frame) {
++      const uint8_t tag = frame < 3 ? 2 : 0, verdict = frame > 0;
++      assert(write(frameLink[1], &tag, 1) == 1);
++      assert(write(frameLink[1], &ts, sizeof ts) == sizeof ts);
++      if (frame < 3) assert(write(frameLink[1], &verdict, 1) == 1);
++      if (frame) assert(write(frameLink[1], pixels, sizeof pixels) == sizeof pixels);
++    }
++    assert(!shutdown(frameLink[1], SHUT_WR));
++    state.control = dup(frameLink[0]) + 1;
++    state.pumping = true;
++    pump(CFRetain(stream), dup(frameLink[0]), state.session, CFSTR("PortTypeFront"));
++    assert(frames == 4 && ioctls == 3);
++    assert([luma isEqualToArray:(@[@77, @33, @33, @33])]);
++    // A size before each surface, and after each offer what became of it.
++    const uint8_t want[] = {4, 0, 4, 0, 4, 2, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4};
++    uint8_t got[64];
++    ssize_t n = 0, more;
++    while ((more = read(surfaceLink[1], got + n, sizeof got - n)) > 0) n += more;
++    assert(n == sizeof want && !memcmp(got, want, sizeof want));
++    surfaceFd = -1;
++    close(frameLink[0]);
++    close(frameLink[1]);
++    close(surfaceLink[0]);
++    close(surfaceLink[1]);
++    CVPixelBufferPoolRelease(pool);
++    [state.properties release];
++    state.properties = nil;
++    pthread_cond_destroy(&state.done);
++    pthread_mutex_destroy(&state.lock);
++  }
++}
++
+ int main(void) {
++  test_surfaces();
+   @autoreleasepool {
+     test_dynamic_outputs();
+     test_bgra_output(true);
+     test_bgra_output(false);
+     test_zero_timestamps();
+     test_zero_timestamps();  // A fresh stream starts its own source-frame clock.
+-    puts("camera: NV12 and BGRA outputs, zero and nonzero source times, reopen: OK");
++    puts("camera: surfaces, NV12 and BGRA outputs, zero and nonzero source times, reopen: OK");
+   }
+ }

@@ -83,7 +83,7 @@ inline bool fill_surface(const Picture& p, uint8_t* dst_y, uint8_t* dst_uv, int 
 // the frame's bytes as well. False: the connection is no longer to be used.
 inline bool exchange_surfaces(int channel, codecs::Surfaces& surfaces, const Picture& p,
                               std::vector<uint8_t>& packed, bool& converted, bool& payload,
-                              int& written) {
+                              int& written, int* first_size = nullptr) {
     payload = false;
     int dw = 0, dh = 0;
     for (int messages = 0; messages < 32; messages++) {
@@ -115,6 +115,7 @@ inline bool exchange_surfaces(int channel, codecs::Surfaces& surfaces, const Pic
                                           converted);
                 });
         const bool done = result == codecs::Surfaces::Result::Written && filled;
+        if (done && first_size) first_size[0] = dw, first_size[1] = dh;
         const uint8_t ack[4] = {0, 0, 0, static_cast<uint8_t>(done)};
         if (!write_full(channel, ack, sizeof(ack))) return false;
         written += done;
