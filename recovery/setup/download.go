@@ -4,7 +4,6 @@
 package main
 
 import (
-	"archive/zip"
 	"compress/flate"
 	"context"
 	"errors"
@@ -139,7 +138,7 @@ func (d *downloader) download(ctx context.Context, dir string) error {
 
 func (d *downloader) recount(dir string) {
 	var have int64
-	for _, m := range members {
+	for _, m := range chosen.members {
 		have += present(dir, m.name, int64(m.size))
 	}
 	d.done.Store(have)
@@ -149,7 +148,7 @@ func (d *downloader) recount(dir string) {
 func (d *downloader) try(ctx context.Context, dir string, progressed func()) error {
 	d.recount(dir)
 	missing := false
-	for _, m := range members {
+	for _, m := range chosen.members {
 		if _, err := os.Stat(local(dir, m.name)); err != nil {
 			missing = true
 		}
@@ -161,7 +160,7 @@ func (d *downloader) try(ctx context.Context, dir string, progressed func()) err
 	if err != nil {
 		return err
 	}
-	for _, m := range members {
+	for _, m := range chosen.members {
 		if _, err := os.Stat(local(dir, m.name)); err == nil {
 			continue
 		}
@@ -206,13 +205,9 @@ func readChunks(file string, size int64) []int64 {
 	return got
 }
 
-func (d *downloader) fetch(ctx context.Context, dir string, f *zip.File) error {
-	offset, err := f.DataOffset()
-	if err != nil {
-		return err
-	}
-	size := int64(f.CompressedSize64)
-	whole := local(dir, f.Name)
+func (d *downloader) fetch(ctx context.Context, dir string, f entry) error {
+	offset, size := f.offset, f.size
+	whole := local(dir, f.name)
 	part, list := whole+".part", whole+".part.chunks"
 	got := readChunks(whole, size)
 	file, err := os.OpenFile(part, os.O_CREATE|os.O_RDWR, 0o600)
@@ -295,18 +290,18 @@ func (d *downloader) fetch(ctx context.Context, dir string, f *zip.File) error {
 		return err
 	}
 
-	say("verify %s", f.Name)
+	say("verify %s", f.name)
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 	var data io.Reader = file
-	if f.Method == zip.Deflate {
+	if f.deflated {
 		data = flate.NewReader(file)
 	}
 	crc := crc32.NewIEEE()
 	dest := io.Writer(crc)
 	var inflated *os.File
-	if f.Method == zip.Deflate {
+	if f.deflated {
 		if inflated, err = os.Create(part + ".inflated"); err != nil {
 			return err
 		}
@@ -320,16 +315,16 @@ func (d *downloader) fetch(ctx context.Context, dir string, f *zip.File) error {
 	if errors.Is(err, syscall.ENOSPC) {
 		return err
 	}
-	if err != nil || uint64(n) != f.UncompressedSize64 || crc.Sum32() != f.CRC32 {
+	if err != nil || uint64(n) != f.unpacked || (f.checked && crc.Sum32() != f.crc) {
 		// The list says these bytes are there: without this they would be read again.
 		os.Remove(part)
 		os.Remove(list)
 		os.Remove(part + ".inflated")
 		// Not for ever: each time is gigabytes of somebody's connection.
 		if d.mismatches++; d.mismatches > 2 {
-			return permanent("%s: wrong checksum again, the server or the storage is at fault", f.Name)
+			return permanent("%s: wrong checksum again, the server or the storage is at fault", f.name)
 		}
-		return fmt.Errorf("%s: wrong checksum, downloading it again", f.Name)
+		return fmt.Errorf("%s: wrong checksum, downloading it again", f.name)
 	}
 	if inflated != nil {
 		// A file under its own name is never checked again: its bytes go first.

@@ -28,7 +28,6 @@ namespace {
 
 constexpr uid_t kIdroidUid = 2900;
 constexpr gid_t kInetGid = 3003;
-constexpr long long kStorageNeeded = 50'000'000'000;  // as igsi-setup has it
 
 std::string read(const std::string& path) {
     std::string s;
@@ -71,7 +70,13 @@ Firmware installedFirmware(const std::string& dir) {
     return f;
 }
 
-std::vector<Check> phoneChecks(const std::string& dir) {
+long long availableFor(const std::string& data, const std::string& dir) {
+    std::error_code e;
+    const auto space = std::filesystem::space(data, e);
+    return e ? 0 : static_cast<long long>(space.available) + firmwareBytes(dir);
+}
+
+std::vector<Check> phoneChecks(const std::string& data, const std::string& dir, long long needed) {
     std::vector<Check> checks;
 
     // The processor. LSE atomics are a must; the others are done in software.
@@ -136,7 +141,7 @@ std::vector<Check> phoneChecks(const std::string& dir) {
 
     // Storage, for an install.
     std::error_code e;
-    const auto space = std::filesystem::space(dir, e);
+    const auto space = std::filesystem::space(data, e);
     if (!e) {
         char text[64];
         snprintf(text, sizeof(text), "%.0f GB free", space.available / 1e9);
@@ -147,8 +152,9 @@ std::vector<Check> phoneChecks(const std::string& dir) {
                               access((dir + "/root.old").c_str(), F_OK) == 0;
         const bool enough = installed || leftover ||
                             static_cast<long long>(space.available) + firmwareBytes(dir) >=
-                                    kStorageNeeded;
-        checks.push_back({"Storage", enough ? text : std::string(text) + ", 50 GB needed",
+                                    needed;
+        const std::string more = ", " + std::to_string(needed / 1000000000) + " GB needed";
+        checks.push_back({"Storage", enough ? text : text + more,
                           enough ? Level::kOk : Level::kFail});
     }
     return checks;

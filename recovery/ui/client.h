@@ -29,7 +29,8 @@ void wifiForget(const std::string& ssid);
 class Setup {
 public:
     ~Setup() { stop(); }
-    void start(const std::string& dir, const std::string& bin);
+    // `dir` is the system's own directory, `target` its key (systems.h).
+    void start(const std::string& dir, const std::string& bin, const std::string& target);
     void stop();  // the download goes on from here next time
     void poll();
 

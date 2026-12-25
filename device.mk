@@ -16,6 +16,8 @@ PRODUCT_PACKAGES += \
     igsi-setup \
     fwprep \
     igsi-guest.tar \
+    igsi-guest-mac.tar \
+    igsi-guest-watch.tar \
     igsi-notices.txt
 
 # iOS on the device's own screen, with its touches and buttons (display/).

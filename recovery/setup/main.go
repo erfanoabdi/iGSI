@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 
-// igsi-setup downloads iOS from Apple's servers and prepares it, for igsi-recovery, which
+// igsi-setup downloads one of Apple's systems from Apple's servers and prepares it, for igsi-recovery, which
 // reads what it prints:
 //
 //	need BYTES            free storage the installation needs, then
@@ -36,26 +36,70 @@ import (
 	"time"
 )
 
-// The iPhone 14's firmware, as iDroid v0.12.0 (Device.java) has it. Its fwprep reads these.
-const (
-	ipswURL = "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/" +
-		"iPhone14,7_27.2.1_24B156_Restore.ipsw"
-	ipswSize      = 11435790353
-	model         = "iPhone14,7"
-	storageNeeded = 50_000_000_000
-	connections   = 4
-)
+// The systems that can be installed, as iDroid's Device.java (at b0020f9, the commit of the
+// prebuilt fwprep, which reads these) pins them. The keys are the app's directory names; the
+// iPhone, which the app keeps at the top, is "". recovery/ui/systems.cpp lists the same.
 
-var members = []struct {
+type member struct {
 	name string
 	size uint64 // in the archive
-}{
-	// The smallest first: what is wrong with the archive shows in seconds.
-	{"Firmware/all_flash/DeviceTree.d27ap.im4p", 51588},
-	{"141-08824-252.dmg", 8965061},
-	{"141-09773-235.dmg.aea", 2415919104},
-	{"141-10327-223.dmg.aea", 8388608000},
 }
+
+type target struct {
+	model  string // fwprep's -device
+	url    string
+	size   int64
+	needed int64 // free storage for download and installation
+	ota    bool  // not a zip: the whole file is the one member (the Apple TV's update)
+	// The smallest first: what is wrong with the archive shows in seconds.
+	members []member
+}
+
+const apple = "https://updates.cdn-apple.com/2026FallFCS/"
+
+var targets = map[string]target{
+	"": {"iPhone14,7", apple + "c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw",
+		11435790353, 50_000_000_000, false, []member{
+			{"Firmware/all_flash/DeviceTree.d27ap.im4p", 51588},
+			{"141-08824-252.dmg", 8965061},
+			{"141-09773-235.dmg.aea", 2415919104},
+			{"141-10327-223.dmg.aea", 8388608000},
+		}},
+	"pad": {"iPad14,1", apple + "3817acb0-03ca-45b0-9e74-e37622c5d7a6/iPad_Fall_2021_27.2.1_24B156_Restore.ipsw",
+		11076975641, 50_000_000_000, false, []member{
+			{"Firmware/all_flash/DeviceTree.j310ap.im4p", 40094},
+			{"141-08824-252.dmg", 8965061},
+			{"141-09336-234.dmg.aea", 2415919104},
+			{"141-10472-224.dmg.aea", 8053063680},
+		}},
+	"mac": {"MacBookAir10,1", apple + "c202a724-db7e-4d56-917b-110aa0226507/UniversalMac_27.2.1_26B131_Restore.ipsw",
+		25595954706, 65_000_000_000, false, []member{
+			{"Firmware/all_flash/DeviceTree.j313ap.im4p", 43125},
+			{"141-12233-179.dmg", 32865328},
+			{"141-12293-176.dmg.aea", 2415919104},
+			{"141-12228-174.dmg.aea", 11274289152},
+		}},
+	"watch": {"Watch7,1", apple + "fullrestores/142-48899/8300757E-0764-4393-ACB8-F3B486BF7D19/Watch7,1_27.2_24S118_Restore.ipsw",
+		5578255034, 24_000_000_000, false, []member{
+			{"Firmware/all_flash/DeviceTree.n207sap.im4p", 39628},
+			{"141-08453-168.dmg.aea", 5033164800},
+		}},
+	"tv": {"AppleTV14,1", apple + "a93d10cd-4d00-446a-9de2-b795e2d4c68e/com_apple_MobileAsset_SoftwareUpdate/" +
+		"e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea",
+		4966055936, 26_000_000_000, true, []member{
+			{"e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea", 4966055936},
+		}},
+	"homeview": {"HomeAccessory17,1", apple + "3f1c29a3-3ef4-4b35-b4fd-c3db59a4fe11/HomeAccessory17,1,HomeAccessory17,2_27.3_24V669_Restore.ipsw",
+		8534079936, 29_000_000_000, false, []member{
+			{"Firmware/all_flash/DeviceTree.j490ap.im4p", 48783},
+			{"141-74088-081.dmg.aea", 7449083904},
+		}},
+}
+
+const connections = 4
+
+// The one being installed.
+var chosen target
 
 var out = bufio.NewWriter(os.Stdout)
 
@@ -68,10 +112,21 @@ func main() {
 	dir := flag.String("dir", "/data/igsi", "where the firmware and the root go")
 	bin := flag.String("bin", "/system_ext/bin/igsi", "where fwprep and ikernel are")
 	downloadOnly := flag.Bool("download-only", false, "do not install")
+	name := flag.String("target", "", "the system: empty (iPhone), pad, mac, watch, tv or homeview")
 	// For testing: another place to get the same archive from. Its size is checked, and each
 	// member against the archive's own CRC, so the server is trusted: never set in a build.
-	url := flag.String("url", ipswURL, "where the firmware archive is")
+	url := flag.String("url", "", "where the firmware archive is, instead of Apple's server")
 	flag.Parse()
+	t, known := targets[*name]
+	if !known {
+		say("error unknown system %q", *name)
+		os.Exit(1)
+	}
+	chosen = t
+	// Another system's test server is left set: not a reason to fail this one.
+	if *url == "" || path.Base(*url) != path.Base(t.url) {
+		*url = t.url
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	if err := run(ctx, *url, *dir, *bin, *downloadOnly); err != nil {
@@ -103,7 +158,7 @@ func run(ctx context.Context, url, dir, bin string, downloadOnly bool) error {
 	}
 
 	var total, have int64
-	for _, m := range members {
+	for _, m := range chosen.members {
 		total += int64(m.size)
 		have += present(firmware, m.name, int64(m.size))
 	}
@@ -112,19 +167,19 @@ func run(ctx context.Context, url, dir, bin string, downloadOnly bool) error {
 		return err
 	}
 	// An interrupted install's files are removed before it starts over.
-	if free+have < storageNeeded && !downloadOnly {
+	if free+have < chosen.needed && !downloadOnly {
 		os.RemoveAll(filepath.Join(dir, "root.new"))
 		if free, err = freeSpace(dir); err != nil {
 			return err
 		}
-		if free+have < storageNeeded {
-			say("need %d", storageNeeded-have-free)
+		if free+have < chosen.needed {
+			say("need %d", chosen.needed-have-free)
 			return fmt.Errorf("not enough free storage: %.0f GB more are needed",
-				float64(storageNeeded-have-free)/1e9)
+				float64(chosen.needed-have-free)/1e9)
 		}
 	}
 
-	d := &downloader{url: url, size: ipswSize, total: total, client: &http.Client{
+	d := &downloader{url: url, size: chosen.size, total: total, client: &http.Client{
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			DisableCompression:    true,
@@ -163,7 +218,7 @@ func install(ctx context.Context, dir, bin, firmware string) error {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(bin, "fwprep"), "install", "-firmware", firmware,
-		"-root", staging, "-ikernel", filepath.Join(bin, "ikernel"), "-device", model)
+		"-root", staging, "-ikernel", filepath.Join(bin, "ikernel"), "-device", chosen.model)
 	cmd.Dir = dir
 	// Not to go on writing with the lock released, should this process be killed. The signal
 	// follows the thread that started it, which is therefore kept.
@@ -236,8 +291,24 @@ func present(dir, member string, size int64) int64 {
 	return n
 }
 
-// plan finds the members in the archive by its central directory.
-func (d *downloader) plan(ctx context.Context) (map[string]*zip.File, error) {
+// entry is where a member lies in the archive.
+type entry struct {
+	name     string
+	offset   int64
+	size     int64 // in the archive
+	unpacked uint64
+	deflated bool
+	crc      uint32
+	checked  bool // the archive gives its CRC
+}
+
+// plan finds the members in the archive by its central directory. An OTA update is not one:
+// fwprep checks it, block by block, as it reads it.
+func (d *downloader) plan(ctx context.Context) (map[string]entry, error) {
+	if chosen.ota {
+		m := chosen.members[0]
+		return map[string]entry{m.name: {name: m.name, size: int64(m.size), unpacked: m.size}}, nil
+	}
 	z, err := zip.NewReader(&rangeReader{ctx: ctx, d: d, cache: map[int64][]byte{}}, d.size)
 	if err != nil {
 		return nil, fmt.Errorf("reading the archive: %w", err)
@@ -246,13 +317,20 @@ func (d *downloader) plan(ctx context.Context) (map[string]*zip.File, error) {
 	for _, f := range z.File {
 		byName[f.Name] = f
 	}
-	for _, m := range members {
+	found := map[string]entry{}
+	for _, m := range chosen.members {
 		f := byName[m.name]
 		if f == nil || f.CompressedSize64 != m.size || (f.Method != zip.Store && f.Method != zip.Deflate) {
 			return nil, permanent("the archive on Apple's server is not the expected one (%s)", m.name)
 		}
+		offset, err := f.DataOffset()
+		if err != nil {
+			return nil, err
+		}
+		found[m.name] = entry{m.name, offset, int64(m.size), f.UncompressedSize64,
+			f.Method == zip.Deflate, f.CRC32, true}
 	}
-	return byName, nil
+	return found, nil
 }
 
 // rangeReader reads the archive for archive/zip, in cached blocks: it asks for little at a

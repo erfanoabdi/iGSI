@@ -2,7 +2,7 @@
 // igsi-recovery: iGSI's first-run setup and its recovery menu, drawn with LVGL on a
 // SurfaceFlinger layer of its own, with no Android framework.
 //
-// It runs at every boot, before iOS (init.igsi.rc starts iOS once it ends). With iOS
+// It runs at every boot, before iOS (init.igsi.rc starts iOS once it ends). With a system
 // installed, the phone passing the checks and Volume Down not pressed, it ends after a moment.
 //
 //   igsi-recovery [--dir DIR] [--show] [--bin DIR] [--fonts DIR]
@@ -26,17 +26,20 @@
 #include <thread>
 
 #include <android-base/properties.h>
+#include <android-base/strings.h>
 #include <log/log.h>
 
 #include "adb.h"
 #include "checks.h"
 #include "client.h"
 #include "host.h"
+#include "systems.h"
 #include "ui.h"
 
 using android::base::GetProperty;
 using android::base::SetProperty;
 using igsi::Network;
+using igsi::System;
 using igsi::WifiStatus;
 
 namespace {
@@ -52,13 +55,53 @@ bool gQuit = false;
 bool gFirstRun = false;  // the guide, not the menu
 std::function<void()> gRefresh;  // what keeps the current screen up to date
 
-bool installed() {
-    return access((gDir + "/root/sbin/launchd").c_str(), F_OK) == 0;
+// The system the screens are about, and the one that starts (persist.igsi.system, which
+// igsi-boot and igsi-display read; with --dir it is only kept here).
+const System* gSystem = &igsi::kSystems[0];
+std::string gActive;
+
+std::string sysDir() {
+    return igsi::systemDir(gDir, *gSystem);
 }
 
-// The firmware igsi-setup installs: the same as setup/main.go has it.
-constexpr const char* kVersion = "27.2.1";
-constexpr const char* kBuild = "24B156";
+bool installed(const System& s) {
+    return access((igsi::systemDir(gDir, s) + "/root/sbin/launchd").c_str(), F_OK) == 0;
+}
+
+bool installed() {
+    return installed(*gSystem);
+}
+
+bool anyInstalled() {
+    for (const auto& s : igsi::kSystems) {
+        if (installed(s)) return true;
+    }
+    return false;
+}
+
+void setActive(const System& s) {
+    gSystem = &s;
+    gActive = s.key;
+    if (gDir == "/data/igsi") SetProperty("persist.igsi.system", gActive);
+}
+
+// The one that starts is to be one that is there, where any is.
+void settleActive() {
+    gSystem = &igsi::systemFor(gActive);
+    if (installed()) return;
+    for (const auto& s : igsi::kSystems) {
+        if (installed(s)) {
+            setActive(s);
+            return;
+        }
+    }
+}
+
+std::vector<igsi::Check> checks() {
+    // Before anything is installed, what the smallest system needs will do.
+    const long long needed = anyInstalled() ? gSystem->needed : igsi::kLeastNeeded;
+    return igsi::phoneChecks(gDir, sysDir(), needed);
+}
 
 void wifiScreen();
 void checkScreen();
@@ -67,6 +110,8 @@ void welcomeScreen();
 void licenseScreen();
 void installScreen();
 void developerScreen();
+void systemsScreen();
+bool iosInTheWay();
 std::string gigabytes(long long n);
 
 void home() {
@@ -179,7 +224,7 @@ void wifiScreen() {
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
-        if (igsi::wifiStatus().state == "online") licenseScreen();
+        if (igsi::wifiStatus().state == "online") systemsScreen();
     });
 
     auto shown = std::make_shared<std::string>("?");
@@ -218,29 +263,90 @@ void wifiScreen() {
 
 // ---- the firmware ----
 
+std::string rounded(long long n) {
+    char s[32];
+    snprintf(s, sizeof(s), n % 1000000000 ? "%.1f GB" : "%.0f GB", n / 1e9);
+    return s;
+}
+
+void startSetup() {
+    gSetup.start(sysDir(), gBin, gSystem->key);
+}
+
 void licenseScreen() {
-    auto p = ui::page("License", "Back", [] {
-        if (gFirstRun) wifiScreen();
-        else menuScreen();
-    });
+    auto p = ui::page("License", "Back", [] { systemsScreen(); });
+    const System& s = *gSystem;
     ui::paragraph(p.body,
                   "The firmware is downloaded from Apple's servers and prepared once, on this "
                   "device. It is Apple's software: by downloading it you agree to use it under "
                   "Apple's license.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  "iOS " + std::string(kVersion) + " for iPhone 14 (" + kBuild +
+                  std::string(s.name) + " " + s.version + " for " + s.device + " (" + s.build +
                   "). Apple's software license agreements are "
                   "at apple.com/legal/sla.\n\niGSI contains none of Apple's software and is "
                   "not affiliated with Apple or Google.");
+    if (*s.note) ui::paragraph(p.body, s.note, ui::fonts().footnote, ui::kText);
     ui::paragraph(p.body,
-                  "About 10.8 GB is downloaded, and 50 GB of free storage is needed. Keep the "
-                  "device connected to power.",
+                  "About " + rounded(s.download) + " is downloaded, and " + rounded(s.needed) +
+                  " of free storage is needed. Keep the device connected to power.",
                   ui::fonts().footnote);
     ui::button(p.footer, "Agree and Download", [] {
-        gSetup.start(gDir, gBin);
+        if (iosInTheWay()) return;
+        startSetup();
         installScreen();
     });
+    show(nullptr);
+}
+
+// ---- the systems ----
+
+void chooseSystem(const System& s) {
+    if (installed(s)) {
+        if (s.key == gActive) {
+            gSystem = &s;
+            menuScreen();
+            return;
+        }
+        if (iosInTheWay()) return;
+        ui::confirm(std::string("Switch to ") + s.name + "?",
+                    "It starts from now on. The other systems stay installed.", "Switch", [&s] {
+                        setActive(s);
+                        menuScreen();
+                    });
+        return;
+    }
+    const long long have = igsi::availableFor(gDir, igsi::systemDir(gDir, s));
+    // An unfinished install's files are freed before it starts over: igsi-setup decides.
+    const std::string dir = igsi::systemDir(gDir, s);
+    if (have < s.needed && access((dir + "/root.new").c_str(), F_OK) != 0) {
+        ui::confirm("Not Enough Storage",
+                    std::string(s.name) + " needs " + rounded(s.needed) + ", and " +
+                    rounded(have / 100000000 * 100000000) + " is free.",
+                    "OK", [] {});
+        return;
+    }
+    gSystem = &s;
+    licenseScreen();
+}
+
+void systemsScreen() {
+    auto p = ui::page("Systems", gFirstRun ? "Back" : "Recovery", [] { home(); });
+    ui::paragraph(p.body,
+                  "Each is installed beside the others, with its own apps and data. One runs "
+                  "at a time.",
+                  ui::fonts().footnote);
+    lv_obj_t* c = ui::card(p.body);
+    for (const auto& s : igsi::kSystems) {
+        const std::string right = !installed(s)      ? LV_SYMBOL_RIGHT
+                                  : s.key == gActive ? "In Use"
+                                                     : "Installed";
+        ui::row(c, std::string(s.name) + " " + s.version, right, [&s] { chooseSystem(s); },
+                ui::kText, std::string(s.support) + " · needs " + rounded(s.needed));
+    }
+    ui::paragraph(p.body,
+                  "Support levels are iDroid's. On iGSI only iOS has been run on a device.",
+                  ui::fonts().footnote);
     show(nullptr);
 }
 
@@ -252,17 +358,19 @@ std::string gigabytes(long long n) {
 
 void doneScreen() {
     auto p = ui::page("All Set");
-    ui::paragraph(p.body, "iOS is installed. Its first start takes a few minutes.",
+    const std::string name = gSystem->name;
+    ui::paragraph(p.body, name + " is installed. Its first start takes a few minutes.",
                   ui::fonts().body, ui::kText);
+    if (*gSystem->note) ui::paragraph(p.body, gSystem->note, ui::fonts().footnote, ui::kText);
     ui::paragraph(p.body,
                   "To come back to iGSI Recovery, press Volume Down while the device is "
                   "starting.");
-    ui::button(p.footer, "Start iOS", [] { gQuit = true; });
+    ui::button(p.footer, "Start " + name, [] { gQuit = true; });
     show(nullptr);
 }
 
 void installScreen() {
-    auto p = ui::page("Installing iOS");
+    auto p = ui::page(std::string("Installing ") + gSystem->name);
     lv_obj_t* what = ui::paragraph(p.body, "Connecting…", ui::fonts().bold, ui::kText);
     lv_obj_t* bar = lv_bar_create(p.body);
     lv_obj_set_size(bar, LV_PCT(100), ui::pt(6));
@@ -280,7 +388,7 @@ void installScreen() {
         if (gSetup.running()) {
             gSetup.stop();
         } else {
-            gSetup.start(gDir, gBin);
+            startSetup();
         }
     });
     ui::button(p.footer, "Wi-Fi", [] {
@@ -291,8 +399,10 @@ void installScreen() {
     show([what, bar, detail, problem, action] {
         gSetup.poll();
         if (gSetup.done) {
+            setActive(*gSystem);
             // The guest's screen: 1170 wide, an iPhone 14's, and as tall as this one's shape.
-            if (GetProperty("persist.igsi.mode", "").empty() && gDir == "/data/igsi") {
+            if (!*gSystem->key && GetProperty("persist.igsi.mode", "").empty() &&
+                gDir == "/data/igsi") {
                 const int h = 1170 * gDisplay.height() / gDisplay.width() & ~1;
                 SetProperty("persist.igsi.mode", "1170x" + std::to_string(h));
             }
@@ -302,7 +412,8 @@ void installScreen() {
         std::string title, info;
         int value = lv_bar_get_value(bar);
         if (!gSetup.installing) {
-            title = gSetup.step == "verify" ? "Verifying…" : "Downloading iOS…";
+            title = gSetup.step == "verify" ? "Verifying…"
+                                            : std::string("Downloading ") + gSystem->name + "…";
             if (gSetup.total > 0) {
                 value = static_cast<int>(gSetup.have * 1000 / gSetup.total);
                 info = gigabytes(gSetup.have) + " of " + gigabytes(gSetup.total);
@@ -315,7 +426,7 @@ void installScreen() {
                 }
             }
         } else {
-            title = "Preparing iOS…";
+            title = std::string("Preparing ") + gSystem->name + "…";
             // Each step's share of the whole, roughly by how long it takes.
             static const struct { const char* name; int from, to; } kSteps[] = {
                     {"system", 0, 620}, {"cryptex", 620, 900}, {"cache", 900, 930},
@@ -324,7 +435,8 @@ void installScreen() {
                 if (gSetup.step != s.name) continue;
                 double part = 0;
                 // The unpacking steps count bytes written; the others "n of t".
-                const double whole = gSetup.step == "system" ? 14.5e9 : 6.4e9;
+                const double whole = gSetup.step == "system" ? gSystem->systemBytes
+                                                             : gSystem->cryptexBytes;
                 if (gSetup.step == "system" || gSetup.step == "cryptex") {
                     part = std::min(1.0, gSetup.stepDone / whole);
                 } else if (gSetup.stepTotal > 0) {
@@ -356,10 +468,10 @@ void installScreen() {
 
 void welcomeScreen() {
     auto p = ui::page("Welcome to iGSI");
-    ui::paragraph(p.body, "iOS on this device, on Android's kernel.", ui::fonts().body, ui::kText);
+    ui::paragraph(p.body, "Apple's systems on this device, on Android's kernel.", ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  "Setting up takes three steps: joining a Wi-Fi network, downloading iOS from "
-                  "Apple, and preparing it.");
+                  "Setting up takes three steps: joining a Wi-Fi network, downloading iOS or another "
+                  "system from Apple, and preparing it.");
     ui::paragraph(p.body, "iGSI is based on iDroid.", ui::fonts().footnote);
     ui::button(p.footer, "Get Started", [] { checkScreen(); });
     show(nullptr);
@@ -388,7 +500,7 @@ void checkScreen() {
     lv_obj_t* verdict = ui::paragraph(p.body, "", ui::fonts().footnote);
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
-        if (gGpu == 2 && !blocked(igsi::phoneChecks(gDir)) &&
+        if (gGpu == 2 && !blocked(checks()) &&
             gGpuCheck.level != igsi::Level::kFail) {
             wifiScreen();
         }
@@ -404,13 +516,13 @@ void checkScreen() {
     show([holder, verdict, next, shown] {
         if (*shown == gGpu) return;
         *shown = gGpu;
-        auto checks = igsi::phoneChecks(gDir);
+        auto found = checks();
         const bool answered = *shown == 2;
-        checks.push_back(answered ? gGpuCheck
+        found.push_back(answered ? gGpuCheck
                                   : igsi::Check{"Graphics", "Checking…", igsi::Level::kOk});
         lv_obj_clean(holder);
         bool warned = false;
-        for (const auto& c : checks) {
+        for (const auto& c : found) {
             const bool fail = c.level == igsi::Level::kFail;
             warned |= c.level == igsi::Level::kWarn;
             ui::row(holder, c.name, fail ? LV_SYMBOL_CLOSE
@@ -418,11 +530,11 @@ void checkScreen() {
                                                                           : LV_SYMBOL_OK,
                     nullptr, fail ? ui::kRed : ui::kText, c.result);
         }
-        const bool stop = blocked(checks);
-        lv_label_set_text(verdict, stop       ? "This phone cannot run iOS."
+        const bool stop = blocked(found);
+        lv_label_set_text(verdict, stop       ? "This phone cannot run these systems."
                                    : !answered ? ""
-                                   : warned    ? "iOS can run here, with the limits above."
-                                               : "This phone can run iOS.");
+                                   : warned    ? "It can run here, with the limits above."
+                                               : "This phone can run these systems.");
         if (next) lv_obj_set_style_opa(next, answered && !stop ? LV_OPA_COVER : LV_OPA_30, 0);
     });
 }
@@ -434,7 +546,8 @@ bool iosInTheWay() {
     if (gDir != "/data/igsi" || GetProperty("init.svc.igsi-kernel", "") != "running") {
         return false;
     }
-    ui::confirm("iOS Is Running", "Restart and hold Volume Down, then try again.", "OK", [] {});
+    ui::confirm("A System Is Running", "Restart and hold Volume Down, then try again.", "OK",
+                [] {});
     return true;
 }
 
@@ -481,6 +594,11 @@ void empty(const std::string& name) {
     }
 }
 
+// A name of the system's, as empty() takes it: from gDir.
+std::string own(const std::string& name) {
+    return *gSystem->key ? std::string(gSystem->key) + "/" + name : name;
+}
+
 // Removal of many gigabytes takes a while: in a thread, with the screen saying so.
 void working(const std::string& title, std::vector<std::string> names) {
     static std::atomic<bool> done;
@@ -489,9 +607,11 @@ void working(const std::string& title, std::vector<std::string> names) {
     ui::paragraph(p.body, "This can take a few minutes. Keep the device on.");
     std::thread([names] {
         // First, what says iOS is installed: one cut short must not look like a working iOS.
-        if (std::find(names.begin(), names.end(), "root") != names.end() &&
-            !throughLink("root/sbin")) {
-            unlink((gDir + "/root/sbin/launchd").c_str());
+        for (const auto& name : names) {
+            const bool root = name == "root" || android::base::EndsWith(name, "/root");
+            if (root && !throughLink(name + "/sbin")) {
+                unlink((gDir + "/" + name + "/sbin/launchd").c_str());
+            }
         }
         for (const auto& name : names) empty(name);
         sync();
@@ -499,7 +619,8 @@ void working(const std::string& title, std::vector<std::string> names) {
     }).detach();
     show([] {
         if (!done) return;
-        gFirstRun = !installed();
+        gFirstRun = !anyInstalled();
+        settleActive();
         home();
     });
 }
@@ -511,9 +632,15 @@ void storageScreen() {
         std::atomic<long long> downloads{-1}, caches{-1}, ios{-1};
     };
     auto sizes = std::make_shared<Sizes>();
-    std::thread([sizes, dir = gDir] {
-        sizes->downloads = bytesUnder(dir + "/firmware") + bytesUnder(dir + "/root.new") +
-                           bytesUnder(dir + "/root.old");
+    std::thread([sizes, data = gDir, dir = sysDir()] {
+        // Of every system: a paused one has no other way out.
+        long long left = 0;
+        for (const auto& s : igsi::kSystems) {
+            for (const char* name : {"/firmware", "/root.new", "/root.old"}) {
+                left += bytesUnder(igsi::systemDir(data, s) + name);
+            }
+        }
+        sizes->downloads = left;
         sizes->caches = bytesUnder(dir + "/gpu/.cache") + bytesUnder(dir + "/tmp");
         sizes->ios = bytesUnder(dir + "/root") + bytesUnder(dir + "/disks");
     }).detach();
@@ -523,25 +650,40 @@ void storageScreen() {
         ui::confirm("Delete Downloads?",
                     "Firmware downloaded so far, and an unfinished install, are removed.",
                     "Delete",
-                    [] { working("Deleting…", {"firmware", "root.new", "root.old"}); });
+                    [] {
+                        std::vector<std::string> names;
+                        for (const auto& s : igsi::kSystems) {
+                            const std::string in = *s.key ? std::string(s.key) + "/" : "";
+                            for (const char* name : {"firmware", "root.new", "root.old"}) {
+                                names.push_back(in + name);
+                            }
+                        }
+                        working("Deleting…", names);
+                    });
     });
     lv_obj_t* caches = ui::row(first, "Clear Caches", "…", [] {
         if (iosInTheWay()) return;
         ui::confirm("Clear Caches?",
                     "Compiled shaders and logs are removed. The next start of iOS is slower.",
-                    "Clear", [] { working("Clearing…", {"gpu/.cache", "tmp"}); });
+                    "Clear", [] {
+                        std::vector<std::string> names = {own("gpu/.cache"), "tmp"};
+                        if (*gSystem->key) names.push_back(own("tmp"));
+                        working("Clearing…", names);
+                    });
     });
     lv_obj_t* second = ui::card(p.body);
-    lv_obj_t* ios = ui::row(second, "Erase iOS", "…", [] {
+    const std::string name = gSystem->name;
+    lv_obj_t* ios = ui::row(second, "Erase " + name, "…", [name] {
         if (iosInTheWay()) return;
-        ui::confirm("Erase iOS?",
-                    "iOS and everything in it (apps, photos, accounts, settings) is removed. "
+        ui::confirm("Erase " + name + "?",
+                    name + " and everything in it (apps, photos, accounts, settings) is removed. "
                     "This cannot be undone.",
-                    "Erase", [] {
-                        ui::confirm("Are You Sure?", "All of iOS's data will be lost.",
-                                    "Erase iOS", [] {
-                                        working("Erasing…", {"root", "disks", "root.new",
-                                                             "root.old", "tmp", "gpu/.cache"});
+                    "Erase", [name] {
+                        ui::confirm("Are You Sure?", "All of " + name + "'s data will be lost.",
+                                    "Erase " + name, [] {
+                                        working("Erasing…",
+                                                {own("root"), own("disks"), own("root.new"),
+                                                 own("root.old"), own("tmp"), own("gpu/.cache")});
                                     });
                     });
     }, ui::kRed);
@@ -557,24 +699,26 @@ void storageScreen() {
 
 void reinstall(const std::string& question) {
     if (iosInTheWay()) return;
-    ui::confirm(question, "This erases all of iOS's apps and data. The firmware is downloaded "
-                          "again.",
+    ui::confirm(question, std::string("This erases all of ") + gSystem->name +
+                          "'s apps and data. The firmware is downloaded again.",
                 "Erase and Install", [] { licenseScreen(); });
 }
 
 void updateScreen() {
     auto p = ui::page("Software Update", "Recovery", [] { menuScreen(); });
-    const igsi::Firmware f = igsi::installedFirmware(gDir);
+    const igsi::Firmware f = igsi::installedFirmware(sysDir());
     lv_obj_t* c = ui::card(p.body);
     ui::row(c, "Installed", f.version.empty() ? "Unknown" : f.version + " (" + f.build + ")");
-    ui::row(c, "Available", std::string(kVersion) + " (" + kBuild + ")");
-    if (f.build == kBuild) {
-        ui::paragraph(p.body, "iOS is up to date. Newer versions come with a newer iGSI.");
+    const std::string name = gSystem->name;
+    ui::row(c, "Available", std::string(gSystem->version) + " (" + gSystem->build + ")");
+    if (f.build == gSystem->build) {
+        ui::paragraph(p.body, name + " is up to date. Newer versions come with a newer iGSI.");
     } else {
         ui::paragraph(p.body,
                       "Updating installs the new version from scratch: apps and data are not "
                       "kept.");
-        ui::button(p.footer, "Update", [] { reinstall("Update iOS?"); });
+        ui::button(p.footer, "Update",
+                   [name] { reinstall("Update " + name + "?"); });
     }
     show(nullptr);
 }
@@ -690,19 +834,22 @@ void developerScreen() {
 }
 
 void menuScreen() {
+    gSystem = &igsi::systemFor(gActive);
     auto p = ui::page("iGSI Recovery");
     lv_obj_t* first = ui::card(p.body);
     lv_obj_t* wifi = ui::row(first, "Wi-Fi", LV_SYMBOL_RIGHT, [] { wifiScreen(); }, ui::kText,
                              " ");
     lv_obj_t* second = ui::card(p.body);
+    const std::string name = gSystem->name;
+    ui::row(second, "Systems", LV_SYMBOL_RIGHT, [] { systemsScreen(); }, ui::kText,
+            installed() ? name + " is in use" : "iOS, iPadOS, macOS, watchOS, tvOS, HomeView");
     if (installed()) {
-        const igsi::Firmware f = igsi::installedFirmware(gDir);
+        const igsi::Firmware f = igsi::installedFirmware(sysDir());
         ui::row(second, "Software Update", LV_SYMBOL_RIGHT, [] { updateScreen(); }, ui::kText,
-                f.build == kBuild ? "iOS " + f.version : "iOS " + std::string(kVersion) +
-                                                                 " is available");
-        ui::row(second, "Reinstall iOS", LV_SYMBOL_RIGHT, [] { reinstall("Reinstall iOS?"); });
-    } else {
-        ui::row(second, "Install iOS", LV_SYMBOL_RIGHT, [] { licenseScreen(); });
+                f.build == gSystem->build ? name + " " + f.version
+                                          : name + " " + gSystem->version + " is available");
+        ui::row(second, "Reinstall " + name, LV_SYMBOL_RIGHT,
+                [name] { reinstall("Reinstall " + name + "?"); });
     }
     lv_obj_t* third = ui::card(p.body);
     ui::row(third, "Storage", LV_SYMBOL_RIGHT, [] { storageScreen(); });
@@ -712,8 +859,8 @@ void menuScreen() {
     ui::paragraph(p.body,
                   "iGSI is based on iDroid. It is not made or endorsed by the iDroid project.",
                   ui::fonts().footnote);
-    if (installed() && !blocked(igsi::phoneChecks(gDir))) {
-        ui::button(p.footer, "Start iOS", [] { gQuit = true; });
+    if (installed() && !blocked(checks())) {
+        ui::button(p.footer, "Start " + name, [] { gQuit = true; });
     }
     show([wifi] {
         const WifiStatus s = igsi::wifiStatus();
@@ -790,7 +937,9 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     // For testing from adb: setprop igsi.recovery.show 1.
     forced |= GetProperty("igsi.recovery.show", "") == "1";
-    gFirstRun = !installed();
+    if (gDir == "/data/igsi") gActive = igsi::systemFor(GetProperty("persist.igsi.system", "")).key;
+    settleActive();
+    gFirstRun = !anyInstalled();
     // Opened first, so that a press while the screen is coming up counts.
     if (!logo) gInput.open(1, 1);
     // The logo lies under the recovery screen: it is what shows once that has ended.
@@ -819,7 +968,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     // iOS is not started on a phone that would not run it.
-    const bool unfit = !gFirstRun && blocked(igsi::phoneChecks(gDir));
+    const bool unfit = !gFirstRun && blocked(checks());
     if (!gFirstRun && !forced && !unfit && !recoveryAsked()) {
         gDisplay.close();
         return 0;

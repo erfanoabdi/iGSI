@@ -7,15 +7,27 @@ First-run setup and recovery for iGSI (based on iDroid), with no Android framewo
 | `igsi-recovery` | the UI (LVGL) on its own SurfaceFlinger layer | `ui/`, `host/`, `third_party/lvgl` |
 | `igsi-wifi` | Wi-Fi HAL, wpa_supplicant, DHCP, netd, DNS, clock; runs at every boot | `wifi/` |
 | `igsi-setup` | downloads the firmware from Apple and runs `fwprep` | `setup/` (Go, `setup/build.sh`) |
-| `fwprep`, `guest.tar` | iDroid's own, out of the release APK | `guest-files.sh` |
+| `fwprep`, `guest*.tar` | iDroid's own, out of the release APK | `guest-files.sh` |
 
 `init.igsi.rc` starts `igsi-recovery` at every boot and iOS once it has ended. With iOS
 installed it shows "Press Volume Down for Recovery" for four seconds and ends. A phone that fails
 the checks (no LSE atomics, a kernel that is too old or cannot turn off PAC keys, too little room
 for an install) is told so and iOS is not offered.
 
-The menu: Wi-Fi; software update (the firmware this build pins, `kBuild` in `ui/main.cpp` and
-`setup/main.go`) and reinstall; storage (delete downloads, clear caches, erase iOS); the phone's
+## Systems
+
+The systems are iDroid's: iOS, iPadOS, macOS, watchOS, tvOS and HomeView Software
+(`ui/systems.h`; what each downloads, `setup/main.go`, as iDroid's `Device.java` pins it). iOS
+lies in `/data/igsi`, each other in `/data/igsi/{pad,mac,watch,tv,homeview}`, side by side; one
+runs, `persist.igsi.system` (empty: iOS). Only iOS has been run on a device.
+
+`rootdir/igsi-boot.sh` gives each system its arguments and `igsi-display` its input: a
+landscape picture is turned a quarter on a screen held upright; a TV takes a swipe as an arrow,
+a tap as Select, a held finger as Home, Volume Down as Back and Volume Up as Play/Pause; a
+watch's crown is turned by the volume keys and pressed by a tap below the picture; on a Mac,
+Volume Up held for two seconds types the login password, `darwin`.
+
+The menu: Wi-Fi; the systems; software update (the firmware this build pins) and reinstall; storage (delete downloads, clear caches, erase iOS); the phone's
 checks (`ui/checks.cpp`, iDroid's rules); power (restart, power off, bootloader, Android
 recovery). Nothing is removed from `/data/igsi` while iOS is running.
 
