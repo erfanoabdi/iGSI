@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// schedule.h against property lists built here. Runs on the build host or the phone:
-//   c++ -std=c++17 schedule_test.cpp -o /tmp/t && /tmp/t
+// schedule.h, clockstore.h and counter.h against files built here. Runs on the build host:
+//   c++ -std=c++17 schedule_test.cpp -lsqlite3 -o /tmp/t && /tmp/t
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <utime.h>
 
 #include <memory>
 
+#include "clockstore.h"
+#include "counter.h"
 #include "schedule.h"
 
 using namespace igsi;
@@ -37,6 +40,10 @@ static std::string encode(const Value& root) {
             uint64_t bits;
             memcpy(&bits, &v.real, 8);
             o = char(0x33) + be(bits, 8);
+        } else if (v.type == Value::kReal) {
+            uint64_t bits;
+            memcpy(&bits, &v.real, 8);
+            o = char(0x23) + be(bits, 8);
         } else if (v.type == Value::kString) {
             o = head(5, v.string.size()) + v.string;
         } else if (v.type == Value::kArray) {
@@ -70,12 +77,6 @@ static std::string encode(const Value& root) {
     return out;
 }
 
-static Value integer(int64_t n, Value::Type t = Value::kInt) {
-    Value v;
-    v.type = t;
-    v.integer = n;
-    return v;
-}
 static Value when(time_t t) {
     Value v;
     v.type = Value::kDate;
@@ -98,6 +99,117 @@ static Value parsed(const Value& v) {
     return plist::parse(encode(v));
 }
 
+// A database file, its log left beside it as by a program that still has it open.
+static void sql(const std::string& path, const char* text) {
+    sqlite3* db = nullptr;
+    assert(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+    assert(sqlite3_db_config(db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, nullptr) == SQLITE_OK);
+    char* error = nullptr;
+    if (sqlite3_exec(db, text, nullptr, nullptr, &error) != SQLITE_OK) {
+        puts(error);
+        abort();
+    }
+    sqlite3_close(db);
+}
+
+static Value string(const char* s) {
+    Value v;
+    v.type = Value::kString;
+    v.string = s;
+    return v;
+}
+
+static void clockStore(time_t now) {
+    char dir[] = "/tmp/igsi-sleep-XXXXXX";
+    assert(mkdtemp(dir));
+    const std::string var = std::string(dir) + "/";
+    const std::string group = var + "containers/Shared/SystemGroup/1234";
+    assert(clockstore::find(var).empty());
+    assert(system(("mkdir -p " + group + "/Library " + var + "copy").c_str()) == 0);
+    const std::string about = group + "/.com.apple.mobile_container_manager.metadata.plist";
+    std::ofstream(about, std::ios::binary)
+            << encode(dict({{"MCMMetadataIdentifier", string("systemgroup.com.apple.mobiletimerd")}}));
+    assert(clockstore::find(var).empty());  // no database yet
+    const std::string db = group + "/Library/local.sqlite", copy = var + "copy/clock.sqlite";
+    // The columns read, as in iOS 27.2.1's.
+    sql(db, "PRAGMA journal_mode=WAL;"
+            "CREATE TABLE ZMTCDALARM (Z_PK INTEGER PRIMARY KEY, ZENABLED INTEGER, ZHOUR INTEGER,"
+            " ZMINUTE INTEGER, ZSNOOZEFIREDATE TIMESTAMP);"
+            "CREATE TABLE ZMTCDTIMER (Z_PK INTEGER PRIMARY KEY, ZSTATE INTEGER, ZFIRETIME BLOB);"
+            "CREATE TABLE ZAKCDALARM (Z_PK INTEGER PRIMARY KEY, ZDATA BLOB);");
+    assert(clockstore::find(var) == db);
+
+    std::string copied;
+    auto settle = [&] {  // the files as if last written `n` seconds ago
+        static int n = 1000;
+        const utimbuf t{time(nullptr) - n, time(nullptr) - n};
+        n--;
+        assert(utime(db.c_str(), &t) == 0);
+        utime((db + "-wal").c_str(), &t);
+    };
+    auto next = [&](const char** error) {
+        settle();
+        assert(clockstore::refresh(db, copy, &copied));
+        time_t best = schedule::kNever;
+        *error = clockstore::next(copy, now, &best);
+        return best;
+    };
+    const char* error;
+    assert(!clockstore::refresh(db, copy, &copied));  // written just now
+    assert(next(&error) == schedule::kNever && !error);
+    // In the log only, so far.
+    sql(db, "INSERT INTO ZMTCDALARM VALUES (1, 1, 9, 30, NULL), (2, 0, 8, 1, NULL)");
+    struct stat st;
+    assert(stat((db + "-wal").c_str(), &st) == 0 && st.st_size > 0);
+    assert(next(&error) == now + 5400 && !error);
+    assert(stat((db + "-wal").c_str(), &st) == 0 && st.st_size > 0);  // the original as it was
+    // Snoozed.
+    const std::string at = std::to_string(now + 540 - 978307200);
+    sql(db, ("UPDATE ZMTCDALARM SET ZSNOOZEFIREDATE = " + at + " WHERE Z_PK = 2").c_str());
+    assert(next(&error) == now + 540 && !error);
+
+    // A stopped timer has an interval, a running one a date.
+    auto hex = [](const std::string& s) {
+        std::string out;
+        char byte[3];
+        for (unsigned char c : s) {
+            snprintf(byte, sizeof byte, "%02x", c);
+            out += byte;
+        }
+        return "x'" + out + "'";
+    };
+    auto archive = [&](const char* key, double n) {
+        Value v;
+        v.type = Value::kReal;
+        v.real = n;
+        return hex(encode(dict({{"$objects", array({string("$null"), dict({{key, v}})})}})));
+    };
+    sql(db, ("INSERT INTO ZMTCDTIMER VALUES (1, 1, " + archive("MTTimerTimeInterval", 900) + ")")
+                    .c_str());
+    assert(next(&error) == now + 540 && !error);
+    sql(db, ("UPDATE ZMTCDTIMER SET ZSTATE = 3, ZFIRETIME = " +
+             archive("NS.time", now + 300 - schedule::kEpoch2001)).c_str());
+    assert(next(&error) == now + 300 && !error);
+
+    // What is not understood is an error.
+    sql(db, "UPDATE ZMTCDTIMER SET ZFIRETIME = x'00'");
+    next(&error);
+    assert(error);
+    sql(db, "DELETE FROM ZMTCDTIMER; INSERT INTO ZAKCDALARM VALUES (1, x'00')");
+    next(&error);
+    assert(error);
+    sql(db, "DELETE FROM ZAKCDALARM; UPDATE ZMTCDALARM SET ZHOUR = NULL");
+    next(&error);
+    assert(error);
+    sql(db, "DROP TABLE ZMTCDALARM");
+    next(&error);
+    assert(error);
+    std::ofstream(db, std::ios::binary | std::ios::trunc) << std::string(8192, 'x');
+    next(&error);
+    assert(error);
+    assert(system((std::string("rm -r ") + dir).c_str()) == 0);
+}
+
 int main() {
     setenv("TZ", "UTC0", 1);
     tzset();
@@ -113,27 +225,8 @@ int main() {
     assert(schedule::autoWake(parsed(events), now) == now + 600);
     assert(schedule::autoWake(parsed(dict({})), now) == schedule::kNever);
 
-    auto alarm = [](bool on, int h, int m) {
-        return dict({{"$MTAlarm", dict({{"MTAlarmEnabled", integer(on, Value::kBool)},
-                                        {"MTAlarmHour", integer(h)},
-                                        {"MTAlarmMinute", integer(m)}})}});
-    };
-    auto clock = [&](std::vector<Value> alarms, std::vector<Value> timers) {
-        return schedule::clockApp(
-                parsed(dict({{"MTAlarms", dict({{"MTAlarms", array(std::move(alarms))}})},
-                             {"MTTimers", dict({{"MTTimers", array(std::move(timers))}})}})),
-                now);
-    };
-    assert(clock({alarm(true, 9, 30)}, {}) == now + 5400);
-    assert(clock({alarm(true, 7, 0)}, {}) == now + 23 * 3600);  // tomorrow
-    assert(clock({alarm(false, 9, 0)}, {}) == schedule::kNever);
-    assert(clock({alarm(true, 24, 0)}, {}) == schedule::kNever);
-    const Value running = dict({{"$MTTimer", dict({{"MTTimerFireTime",
-            dict({{"$MTTimerDate", dict({{"MTTimerDate", when(now + 300)}})}})}})}});
-    const Value stopped = dict({{"$MTTimer", dict({{"MTTimerFireTime",
-            dict({{"$MTTimerTimeInterval", dict({{"MTTimerTimeInterval", integer(900)}})}})}})}});
-    assert(clock({alarm(true, 9, 30)}, {stopped, running}) == now + 300);
-    assert(clock({}, {stopped}) == schedule::kNever);
+    assert(schedule::nextAt(9, 30, now) == now + 5400);
+    assert(schedule::nextAt(7, 0, now) == now + 23 * 3600);  // tomorrow
 
     // Damaged files read as nothing, without reading past them.
     const std::string good = encode(events);
@@ -148,5 +241,15 @@ int main() {
             plist::parse(bad);
         }
     }
+    clockStore(now);
+
+    // The counter at 26 MHz: on through a suspend of an hour, or not.
+    const counter::Sample a{1000, 0, 0}, b{1000 + 26000000, 1000000000, 1000000000};
+    const double rate = counter::rate(a, b);
+    const int64_t hour = 3600ll * 1000000000;
+    const counter::Sample on{b.ticks + 26000000ull * 3601, b.awake + 1000000000, b.boot + 1000000000 + hour};
+    const counter::Sample still{b.ticks + 26000000, on.awake, on.boot};
+    assert(!counter::stopped(b, on, rate) && counter::stopped(b, still, rate));
+    assert(!counter::stopped(a, b, rate) && !counter::stopped(b, still, 0));
     puts("ok");
 }

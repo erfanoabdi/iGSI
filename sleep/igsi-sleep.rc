@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# CPU suspend while iOS's screen is off (sleep.cpp). persist.igsi.sleep=0 turns it off.
+# CPU suspend while iOS's screen is off (sleep.cpp). persist.igsi.sleep=0 turns it off, igsi.sleep=0
+# only until the next boot: it then stays and keeps the phone awake.
 service igsi-sleep /system_ext/bin/igsi-sleep
     user root
     group root input audio

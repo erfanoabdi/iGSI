@@ -15,6 +15,7 @@ cc_binary {
         "libbinder_ndk",
         "libgui",
         "liblog",
+        "libsqlite",
         "libui",
         "libutils",
     ],
@@ -25,5 +26,6 @@ cc_test_host {
     name: "igsi-sleep-test",
     srcs: ["schedule_test.cpp"],
     gtest: false,
+    shared_libs: ["libsqlite"],
     cflags: ["-Wall", "-Werror", "-UNDEBUG"],
 }

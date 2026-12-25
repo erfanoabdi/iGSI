@@ -434,12 +434,21 @@ void retryLater(int attempt) {
     for (int i = 0; i < 15 && attempt == gAttempt; i++) sleep(1);
 }
 
+// Seconds since boot, those the phone slept through too (sleep/).
+int64_t uptime() {
+    timespec t{};
+    clock_gettime(CLOCK_BOOTTIME, &t);
+    return t.tv_sec;
+}
+
 // Gets an address and keeps its lease, until another attempt takes over.
 void configure(int attempt) {
     static std::mutex one;
     std::lock_guard<std::mutex> l(one);
     while (attempt == gAttempt) {
         setState("obtaining");
+        // Not to be suspended halfway. A wake lock that ends by itself.
+        android::base::WriteStringToFile("igsi-wifi 30000000000", "/sys/power/wake_lock");
         ifc_init();
         std::string iface = gIface;
         const int r = do_dhcp(iface.data());
@@ -469,8 +478,8 @@ void configure(int attempt) {
         bool synced = syncClock();
         setState("online");
         // Ask again well before the lease ends.
-        const uint32_t wait = std::clamp(lease / 4 * 3, 60u, 86400u);
-        for (uint32_t i = 1; i <= wait && attempt == gAttempt; i++) {
+        const int64_t until = uptime() + std::clamp(lease / 4 * 3, 60u, 86400u);
+        for (uint32_t i = 1; uptime() < until && attempt == gAttempt; i++) {
             sleep(1);
             if (!synced && i % 20 == 0) synced = syncClock();
         }
