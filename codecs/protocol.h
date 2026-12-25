@@ -143,11 +143,11 @@ struct Plane {
 };
 
 // Copies the picture, cropped at (left, top), out as tight NV12, or P010 with two bytes a
-// sample. False: a plane does not lie within the buffer.
-inline bool packPicture(const uint8_t* src, size_t size, const Plane (&planes)[3], int left,
-                        int top, int width, int height, int bytes, Bytes* out) {
+// sample: the luma to `dstY`, the chroma to `dstUv`. False: a plane does not lie within the
+// buffer, and nothing is written.
+inline bool packPlanes(const uint8_t* src, size_t size, const Plane (&planes)[3], int left, int top,
+                       int width, int height, int bytes, uint8_t* dstY, uint8_t* dstUv) {
     size_t row = static_cast<size_t>(width) * bytes;
-    out->resize(row * height * 3 / 2);
     const uint8_t* start[3];
     for (int p = 0; p < 3; p++) {
         const Plane& plane = planes[p];
@@ -160,7 +160,7 @@ inline bool packPicture(const uint8_t* src, size_t size, const Plane (&planes)[3
             return false;
         start[p] = src + at;
     }
-    uint8_t* dst = out->data();
+    uint8_t* dst = dstY;
     for (int y = 0; y < height; y++, dst += row) {
         const uint8_t* line = start[0] + static_cast<size_t>(y) * planes[0].rowInc;
         if (planes[0].colInc == bytes) {
@@ -172,6 +172,7 @@ inline bool packPicture(const uint8_t* src, size_t size, const Plane (&planes)[3
     }
     bool interleaved = planes[1].colInc == 2 * bytes && planes[2].colInc == 2 * bytes &&
                        planes[1].rowInc == planes[2].rowInc && start[2] == start[1] + bytes;
+    dst = dstUv;
     for (int y = 0; y < height / 2; y++, dst += row) {
         const uint8_t* u = start[1] + static_cast<size_t>(y) * planes[1].rowInc;
         const uint8_t* v = start[2] + static_cast<size_t>(y) * planes[2].rowInc;
@@ -185,6 +186,15 @@ inline bool packPicture(const uint8_t* src, size_t size, const Plane (&planes)[3
         }
     }
     return true;
+}
+
+// The same into one tight buffer.
+inline bool packPicture(const uint8_t* src, size_t size, const Plane (&planes)[3], int left,
+                        int top, int width, int height, int bytes, Bytes* out) {
+    size_t luma = static_cast<size_t>(width) * bytes * height;
+    out->resize(luma * 3 / 2);
+    return packPlanes(src, size, planes, left, top, width, height, bytes, out->data(),
+                      out->data() + luma);
 }
 
 }  // namespace igsi::codecs

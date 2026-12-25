@@ -131,3 +131,14 @@ Upstream's decoder factory, code of `ikernel` that runs as the guest's, opened
 `/dev/idroid-avc` (and `-hevc`) with the name in `ikernel`'s own image, below the guest's 4 GiB.
 `open` refused it with `EFAULT`, the factory fell back to iOS's software decoder without a word,
 and `--avc-decoder` and `--hevc-decoder` did nothing. It now passes a copy on the guest's stack.
+
+## video-surfaces.patch: decoded pictures straight into iOS's surfaces
+
+macOS's side of upstream already passes the pool buffer's surface to the decoder's end, which
+writes into the surfaces' RAM; the iPhone's pictures went through the socket. The patch lets the
+iPhone's factory ask for surfaces too, and `ikernel` answer it without the macOS-only checks.
+`igsi-codecs` (`codecs/surface.h`) is the other end.
+
+It removes the two copies through the socket. One CPU copy stays, from the codec's buffer into
+the surface: this is not zero copy. The camera still goes through its socket: its guest half is
+upstream's prebuilt provider (`guest/camera`), which would need the same request.

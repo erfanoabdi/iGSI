@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // iOS's VideoToolbox sessions, which ikernel connects to avc.sock: an AVC or HEVC access unit
 // in, the pictures out as NV12 or P010. Ported from iDroid's VideoDecoderLink.java
-// (GPL-3.0, https://github.com/tiann/idroid), without what only macOS uses (surfaces, Aerial,
-// VP9, AV1).
+// (GPL-3.0, https://github.com/tiann/idroid), without what only macOS uses (Aerial,
+// VP9, AV1). The pictures go straight into the guest's surfaces where it says so (surface.h).
 
 #include <poll.h>
 
@@ -14,6 +14,7 @@
 #include "codec.h"
 #include "io.h"
 #include "protocol.h"
+#include "surface.h"
 
 namespace igsi::codecs {
 namespace {
@@ -69,11 +70,13 @@ class Session {
     bool send(int32_t tag, const uint8_t* data, size_t size, const AMediaFormat* format);
 
     const int fd_;
+    bool surfaces_ = false;  // the guest takes pictures straight into its surfaces
+    Surfaces surface_;
     bool hevc_ = false, tenBit_ = false, outputEos_ = false, fullRange_ = false;
     int width_ = 0, height_ = 0;
     Bytes csd0_, csd1_, sample_, picture_;
     std::set<int64_t> pending_;
-    int64_t submitted_ = 0, delivered_ = 0;
+    int64_t submitted_ = 0, delivered_ = 0, direct_ = 0;
     Codec codec_;
 };
 
@@ -94,6 +97,9 @@ bool Session::parameter(int type, Bytes* csd, Bytes* nal) {
 bool Session::header() {
     int32_t magic, width, height;
     if (!readInt(fd_, &magic)) return false;
+    // The top bit: the guest takes pictures straight into its surfaces (surface.h).
+    surfaces_ = magic < 0;
+    magic &= 0x7fffffff;
     if (magic != int32_t(kMagicAvc) && magic != int32_t(kMagicHevc)) {
         LOGW("unsupported video request %08x", magic);
         return false;
@@ -256,13 +262,33 @@ bool Session::send(int32_t tag, const uint8_t* data, size_t size, const AMediaFo
         planes[1] = {chroma, 2 * bytes, stride};
         planes[2] = {chroma + bytes, 2 * bytes, stride};
     }
-    if (!packPicture(data, size, planes, left, top, width_, height_, bytes, &picture_)) {
+    size_t luma = size_t(width_) * height_ * bytes;
+    bool packed = false;
+    auto pack = [&](uint8_t* y, uint8_t* uv) {
+        packed = packPlanes(data, size, planes, left, top, width_, height_, bytes, y, uv);
+        if (packed && fullRange_) {
+            toVideoRange(y, luma, luma, tenBit_);
+            toVideoRange(uv, 0, luma / 2, tenBit_);
+        }
+    };
+    if (!writeInt(fd_, tag)) return false;
+    Surfaces::Result result = Surfaces::Result::Socket;
+    if (surfaces_) result = surface_.deliver(fd_, luma, pack);
+    if (result == Surfaces::Result::Failed) return false;
+    if (result == Surfaces::Result::Socket) {
+        picture_.resize(luma * 3 / 2);
+        pack(picture_.data(), picture_.data() + luma);
+    }
+    if (result != Surfaces::Result::Discarded && !packed) {
         LOGW("picture does not fit its buffer");
         return false;
     }
-    if (fullRange_)
-        toVideoRange(picture_.data(), size_t(width_) * height_ * bytes, picture_.size(), tenBit_);
-    if (!writeInt(fd_, tag) || !writeAll(fd_, picture_.data(), picture_.size())) return false;
+    if (result == Surfaces::Result::Socket && !writeAll(fd_, picture_.data(), picture_.size()))
+        return false;
+    if (result == Surfaces::Result::Written) {
+        if (!writeInt(fd_, 1)) return false;
+        direct_++;
+    }
     delivered_++;
     return true;
 }
@@ -283,8 +309,9 @@ bool Session::run() {
         drained = size == 0;
         if (!drained && !writeInt(fd_, 0)) break;  // no more pictures in this reply
     }
-    LOGI("decoder: %lld pictures of %lld", static_cast<long long>(delivered_),
-         static_cast<long long>(submitted_));
+    LOGI("decoder: %lld pictures of %lld, %lld into the guest's surfaces",
+         static_cast<long long>(delivered_), static_cast<long long>(submitted_),
+         static_cast<long long>(direct_));
     return drained;
 }
 

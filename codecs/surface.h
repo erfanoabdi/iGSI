@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A decoded picture written straight into the guest's own surface (ikernel's avc::write_surface,
+// kernel/video_surface.h), in place of the two copies through the socket. Ported from iDroid's
+// VideoFrames.java (GPL-3.0-or-later, https://github.com/tiann/idroid).
+//
+// After a picture's tag the guest sends a byte: 0, send it through the socket; 2, it keeps no
+// picture; 1, with two big-endian offsets (the luma's, then the chroma's from it) and two
+// descriptors, a fence and the RAM of the guest's surfaces. Neither is trusted: both are checked
+// for every picture.
+#pragma once
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+
+#include <cstring>
+
+#include "io.h"
+
+namespace igsi::codecs {
+
+class Surfaces {
+  public:
+    enum class Result { Socket, Discarded, Written, Failed };
+
+    ~Surfaces() {
+        if (map_) munmap(map_, size_);
+    }
+
+    // `pack(y, uv)` writes the picture's planes, of `luma` and `luma / 2` bytes. Written: the
+    // caller still owes the guest its acknowledgement, a big-endian 1.
+    template <typename Pack>
+    Result deliver(int socket, size_t luma, Pack pack) {
+        uint8_t mode = 0;
+        int fds[2] = {-1, -1};
+        int count = receive(socket, &mode, fds);
+        Result result = Result::Failed;
+        if (count == 0 && mode == 0) {
+            result = Result::Socket;
+        } else if (count == 0 && mode == 2) {
+            result = Result::Discarded;
+        } else if (count == 2 && mode == 1) {
+            int32_t start, uv;
+            uint8_t claim = 0;
+            struct stat fence;
+            if (readInt(socket, &start) && readInt(socket, &uv) && !fstat(fds[0], &fence) &&
+                S_ISFIFO(fence.st_mode) && check(fds[1], start, uv, luma) &&
+                // The guest takes this byte back if it gives up. Claimed, the read end is held
+                // until the last write: the guest waits for that before it reuses the surface.
+                read(fds[0], &claim, 1) == 1 && claim == 1) {
+                pack(map_ + start, map_ + start + uv);
+                result = Result::Written;
+            } else {
+                LOGW("video surface refused or cancelled");
+            }
+        } else {
+            LOGW("unexpected surface message %d with %d descriptors", mode, count);
+        }
+        for (int fd : fds)
+            if (fd >= 0) close(fd);
+        return result;
+    }
+
+  private:
+    // The mode byte and the descriptors with it; how many came, or -1.
+    static int receive(int socket, uint8_t* mode, int (&fds)[2]) {
+        iovec io{mode, 1};
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(fds))];
+        msghdr message{};
+        message.msg_iov = &io;
+        message.msg_iovlen = 1;
+        message.msg_control = control;
+        message.msg_controllen = sizeof(control);
+        ssize_t n;
+        do {
+            n = recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+        } while (n < 0 && errno == EINTR);
+        if (n != 1) return -1;
+        int count = 0;
+        for (cmsghdr* h = CMSG_FIRSTHDR(&message); h; h = CMSG_NXTHDR(&message, h)) {
+            if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
+            size_t got = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            for (size_t i = 0; i < got; i++) {
+                int fd;
+                memcpy(&fd, CMSG_DATA(h) + i * sizeof(int), sizeof(int));
+                if (count < 2)
+                    fds[count] = fd;
+                else
+                    close(fd);
+                count++;
+            }
+        }
+        return message.msg_flags & MSG_CTRUNC ? -1 : count;
+    }
+
+    // The range lies in the surfaces' RAM, a memfd of our own user's; mapped for the session.
+    bool check(int fd, int32_t start, int32_t uv, size_t luma) {
+        struct stat st;
+        if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != getuid() || st.st_size <= 0 ||
+            start < 0 || uv < 0 || size_t(uv) < luma || size_t(uv) > luma + 65536 ||
+            uint64_t(start) + uint64_t(uv) + luma / 2 > uint64_t(st.st_size))
+            return false;
+        if (map_) return st.st_dev == device_ && st.st_ino == inode_ && size_t(st.st_size) == size_;
+        char path[32], name[64];
+        snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+        ssize_t n = readlink(path, name, sizeof(name) - 1);
+        if (n < 0) return false;
+        name[n] = 0;
+        if (strcmp(name, "/memfd:idroid-surfaces (deleted)")) return false;
+        void* map = mmap(nullptr, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (map == MAP_FAILED) return false;
+        map_ = static_cast<uint8_t*>(map);
+        size_ = st.st_size;
+        device_ = st.st_dev;
+        inode_ = st.st_ino;
+        return true;
+    }
+
+    uint8_t* map_ = nullptr;
+    size_t size_ = 0;
+    dev_t device_ = 0;
+    ino_t inode_ = 0;
+};
+
+}  // namespace igsi::codecs
