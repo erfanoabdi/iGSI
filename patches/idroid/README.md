@@ -142,3 +142,16 @@ iPhone's factory ask for surfaces too, and `ikernel` answer it without the macOS
 It removes the two copies through the socket. One CPU copy stays, from the codec's buffer into
 the surface: this is not zero copy. The camera still goes through its socket: its guest half is
 upstream's prebuilt provider (`guest/camera`), which would need the same request.
+
+## modem.patch: an iPhone's modem
+
+`fwprep` keeps the `baseband` node of an iPhone's DeviceTree, leaves CommCenter's job enabled
+and patches two functions of the shared cache: `capabilities::abs::shouldBoot` answers no, so
+the baseband manager fakes the boot, and its "Baseband Crash Recovery" handler does nothing.
+Both fit only the cache of the iPhone14,7 build they were read from. `ikernel` publishes the
+baseband's IOKit services and one `AppleBasebandPCIInterface` for each of libPCITransport's
+channels, and passes their user clients, asynchronous methods included, to `igsi-cellular`'s
+socket (`cellular/modem/`). `kernel/modem.h` has the protocol.
+
+Stage 1: Settings shows the modem's firmware and IMEIs (checked 2026-12-25 on the test phone).
+Calls, SMS and data are not implemented. `ikernel` and `fwprep` belong together here.

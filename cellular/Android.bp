@@ -9,6 +9,7 @@ cc_binary {
     defaults: ["netd_aidl_interface_lateststable_cpp_static"],
     srcs: [
         "main.cpp",
+        "modem/server.cpp",
         "net.cpp",
         "radio_aidl.cpp",
         "radio_hidl.cpp",
@@ -57,6 +58,16 @@ prebuilt_etc {
     src: "prebuilt/idroid-cellular",
     sub_dir: "igsi",
     system_ext_specific: true,
+}
+
+cc_test_host {
+    name: "igsi_modem_test",
+    gtest: false,
+    srcs: ["modem/qmux_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
 }
 
 cc_test_host {

@@ -31,6 +31,7 @@
 #include <algorithm>
 
 #include "../battery/relay.h"
+#include "modem/server.h"
 #include "net.h"
 #include "radio.h"
 
@@ -159,6 +160,7 @@ int main(int argc, char** argv) {
     sigaddset(&stop, SIGINT);
     sigprocmask(SIG_BLOCK, &stop, nullptr);
 
+    if (!print) igsi::modem::start();
     if (!print) netDown("");  // what a run that was killed left; before waiting for the HAL
     ABinderProcess_setThreadPoolMaxThreadCount(2);
     ABinderProcess_startThreadPool();
@@ -184,6 +186,9 @@ int main(int argc, char** argv) {
     Record last = {};
     time_t sent = 0;
     int silent = 0;
+    // The modem iOS sees is this one (modem/): asked until the HAL has said it all.
+    igsi::modem::Identity identity;
+    bool identified = false;
 
     while (true) {
         for (int i = 0; i < radio->slots(); i++) {
@@ -200,6 +205,16 @@ int main(int argc, char** argv) {
             }
         }
         if (!print) data.step(*radio, sims);
+        if (!print && !identified) {
+            identified = true;
+            for (int i = 0; i < radio->slots(); i++) {
+                std::string firmware;
+                identified &= radio->identity(i, &firmware, &identity.imei[i], &identity.svn[i]);
+                if (i == 0) identity.firmware = firmware;
+            }
+            igsi::modem::setIdentity(identity);
+            if (identified) ALOGI("the modem's firmware and IMEIs read");
+        }
 
         Record r = {};
         r.magic = igsi::kSimRecord;

@@ -8,3 +8,4 @@ gpu-compute-pipelines.patch
 video-decoder-open.patch
 multiuser-config.patch
 video-surfaces.patch
+modem.patch

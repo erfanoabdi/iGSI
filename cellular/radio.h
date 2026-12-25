@@ -33,6 +33,11 @@ class Radio {
     // False: the HAL did not answer.
     virtual bool read(int slot, SimState* out) = 0;
     virtual bool powerOn(int slot) = 0;
+    // The modem's firmware and the slot's IMEI, for the modem iOS sees: never logged.
+    virtual bool identity(int /* slot */, std::string* /* firmware */, std::string* /* imei */,
+                          std::string* /* svn */) {
+        return false;
+    }
     virtual bool canData(int) const { return false; }
     // The first six digits of the card's number, for its APN: asked for only then, never logged.
     virtual std::string plmn(int) { return ""; }
