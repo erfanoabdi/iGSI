@@ -27,6 +27,7 @@ cc_binary {
         "libutils",
     ],
     static_libs: [
+        "libigsi_extdisplay",
         "libigsi_input",
         "libigsi_sensors",
     ],

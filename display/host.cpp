@@ -9,6 +9,7 @@
 //
 // The sensors iOS asks for go the same way (sensors/), as do external keyboards, mice,
 // trackpads, pens and controllers, and a Mac's cursor comes back (input/).
+// An external screen mirrors the phone's (extdisplay/).
 //
 //   igsi-display [--socket PATH] [--z N]
 //   igsi-display --print-mode      the iOS display mode for this screen
@@ -53,7 +54,9 @@
 #include <utils/String8.h>
 
 #include "cursor.h"
+#include "extdisplay.h"
 #include "external.h"
+#include "layout.h"
 #include "link.h"
 #include "sensors.h"
 
@@ -100,7 +103,13 @@ std::atomic<uint64_t> gPictureSize{0};  // width << 32 | height of iOS's picture
 std::atomic<bool> gShown{false};
 
 void onPicture(uint32_t width, uint32_t height) {
-    gPictureSize = uint64_t(width) << 32 | height;
+    const uint64_t size = uint64_t(width) << 32 | height;
+    if (gPictureSize.exchange(size) != size) {
+        ARect r;
+        igsi_fit(width, height, gWidth, gHeight, &r);
+        igsi::extdisplay::picture(Rect(r.left, r.top, r.right, r.bottom),
+                                  igsi_rotated(width, height, gWidth, gHeight));
+    }
     if (gShown.exchange(true)) return;
     Transaction().show(gRoot).apply();
     // Something else draws now: ends the running boot animation, for this boot only.
@@ -130,6 +139,7 @@ void setPanelPower(bool on) {
     powered = on;
     igsi_link_set_powered(on);
     SurfaceComposerClient::setDisplayPowerMode(gDisplay, on ? 2 : 0);  // PowerMode::ON, OFF
+    igsi::extdisplay::screen(on);  // last: the phone's own does not wait for it
     ALOGI("panel %s", on ? "on" : "off");
 }
 
@@ -643,6 +653,13 @@ int printMacPanel() {
     int h = std::min(mode.resolution.getWidth(), mode.resolution.getHeight());
     if (w < 1280 || h < 720) w = 1920, h = 1080;
     if (w > 2560) h = int(lround(h * (2560.0 / w))), w = 2560;
+    // A screen plugged in by now: the Mac gets its shape, as in iDroid (pickBootDisplay).
+    int externalWidth, externalHeight;
+    if (igsi::extdisplay::size(&externalWidth, &externalHeight)) {
+        const auto panel = igsi::extdisplay::macPanel(externalWidth, externalHeight);
+        printf("%dx%d@%d\n", panel.width, panel.height, panel.ppi);
+        return 0;
+    }
     char density[PROP_VALUE_MAX] = "";
     __system_property_get("ro.sf.lcd_density", density);
     int ppi = atoi(density);
@@ -697,6 +714,7 @@ int main(int argc, char** argv) {
     igsi::sensors::start(gWidth, gHeight, sendVariable);
     igsi::input::start(gSystem, gWidth, gHeight, sendVariable,
                        [] { return gPictureSize.load(); });
+    igsi::extdisplay::start(gClient, gRoot);
     std::thread(panelLink, path).detach();
     inputLoop();
 }
