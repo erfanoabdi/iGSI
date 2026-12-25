@@ -24,14 +24,25 @@ struct Fake : Backend {
         *ref = 7;
         return true;
     }
+    PinResult pin(int, const PinRequest& p) override { return {true, p.value == "0000" ? 0 : 3, 2}; }
 };
 int main() {
     static Fake fake;
     setBackend(&fake);
+    static Phone phone;
+    phone.slots[0].known = phone.slots[1].known = true;
+    phone.slots[0].present = phone.slots[0].registered = phone.slots[0].data = true;
+    phone.slots[0].rat = 14;
+    phone.slots[0].apps = {{2, 5, 1, 1, false, {0xa0}}};
+    phone.slots[0].gsmApp = 0;
+    // As main.cpp: what iOS asks of mobile data is done, and said with the phone's state.
+    setWake([] {
+        const DataWish wish = dataWish();
+        phone.data = {wish.seq, wish.held, wish.slot, "a", 0xc0000202, 0xc0000201, {}, 30, 1400};
+        setPhone(phone);
+    });
     start();
     sleep(2);
-    Phone phone;
-    phone.slots[0].known = phone.slots[1].known = true;
     setPhone(phone);
     pause();
 }
@@ -135,6 +146,26 @@ try:
     data = frame()
     assert data[4] == 5 and data[9:11] == bytes([0x20, 0]), data.hex()
     assert data.endswith(bytes([1, 2, 0, 7, 0])), data.hex()
+    def request(service, message, tlvs=b""):
+        body = bytes([0, service, 1, 0, 2, 0]) + struct.pack("<HH", message, len(tlvs)) + tlvs
+        send(writer, METHOD, 2, bytes([1]) + struct.pack("<H", len(body) + 2) + body, scalars=(0, 0))
+        assert answer(writer) == (0, (), b"")
+
+    def reply(service, message):
+        data = frame()
+        assert data[4] == service and struct.unpack_from("<H", data, 9)[0] == message, data.hex()
+        return data
+
+    time.sleep(2)  # until the fake radio has said what is in the slots
+    # A connection is answered when it is there, then said to be.
+    request(1, 0x20, bytes([0x14, 1, 0]) + b"a")
+    data = reply(1, 0x20)
+    assert data[6] == 2 and bytes([2, 4, 0, 0, 0, 0, 0, 1, 4, 0, 1, 0, 0, 0]) in data, data.hex()
+    assert reply(1, 0x22)[6] == 4
+    # A wrong PIN (a made-up one): 12, "incorrect PIN", and the tries the radio says are left.
+    request(11, 0x26, bytes([1, 2, 0, 6, 0, 2, 6, 0, 1, 4]) + b"1234")
+    data = reply(11, 0x26)
+    assert bytes([2, 4, 0, 1, 0, 12, 0, 0x10, 2, 0, 2, 10]) in data, data.hex()
     print("ok")
 finally:
     daemon.kill()

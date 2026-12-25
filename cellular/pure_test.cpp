@@ -35,6 +35,20 @@ int main() {
     assert(dataSlot({true, true}, 0) == 0);  // the first line, unless one is chosen
     assert(dataSlot({true, true}, 2) == 1 && dataSlot({true, false}, 2) == -1);
 
+    // iOS's data line holds with no connection open.
+    assert(wantedSlot({true, true}, 0, false, 0, -1) == 0);
+    assert(wantedSlot({true, true}, 0, false, 0, 1) == 1);
+    assert(wantedSlot({true, false}, 0, false, 0, 1) == -1);
+    assert(wantedSlot({true, true}, 1, false, 0, 1) == 0);
+    assert(wantedSlot({true, true}, 1, true, 1, 0) == 1);
+    // Until iOS says, data is on; roaming only with the property, or a connection iOS asked
+    // for while roaming.
+    assert(dataAllowed({}, false, false, false, false));
+    assert(!dataAllowed(false, true, true, true, false));
+    assert(!dataAllowed({}, false, false, false, true));
+    assert(!dataAllowed(true, true, false, false, true) && dataAllowed(true, true, true, false, true));
+    assert(!dataAllowed(true, false, true, false, true) && dataAllowed({}, false, false, true, true));
+
     assert(words("").empty() && words("  ").empty());
     assert(words(" 192.0.2.1  192.0.2.2 ") == std::vector<std::string>({"192.0.2.1", "192.0.2.2"}));
     DataCall c;

@@ -29,6 +29,10 @@ struct Device {
 // An answer that says only whether.
 struct Done {};
 
+struct Retries {
+    int32_t left;
+};
+
 struct Operator {
     std::string longName, numeric;
 };
@@ -91,6 +95,27 @@ struct Response : stubs::HidlResponse {
     Return<void> getIMSIForAppResponse(const RadioResponseInfo& i, const hidl_string& v) override {
         return ok(i, std::string(v).substr(0, 6));
     }
+    Return<void> supplyIccPinForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    Return<void> supplyIccPukForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    Return<void> supplyIccPin2ForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    Return<void> supplyIccPuk2ForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    Return<void> changeIccPinForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    Return<void> changeIccPin2ForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
+    Return<void> setFacilityLockForAppResponse(const RadioResponseInfo& i, int32_t retries) override {
+        return ok(i, Retries{retries});
+    }
     Return<void> getBasebandVersionResponse(const RadioResponseInfo& i,
                                             const hidl_string& v) override {
         return ok(i, std::string(v));
@@ -120,6 +145,11 @@ struct Indication : stubs::HidlIndication {
     Indication(Slot* s, const Events* e, int n) : slot(s), events(e), number(n) {}
     void onType(RadioIndicationType type) override {
         if (type == RadioIndicationType::UNSOLICITED_ACK_EXP) slot->radio->responseAcknowledgement();
+    }
+    Return<void> simStatusChanged(RadioIndicationType type) override {
+        onType(type);
+        events->changed();
+        return Void();
     }
     Return<void> networkStateChanged(RadioIndicationType type) override {
         onType(type);
@@ -226,7 +256,8 @@ class HidlRadio : public Radio {
         n = s.replies.next();
         const bool haveData = get(s, n, s.radio->getDataRegistrationState(n), &data);
         auto in = [](RegState r) { return r == RegState::REG_HOME || r == RegState::REG_ROAMING; };
-        if (!haveVoice && !haveData) return false;
+        // A card that waits for its PIN may have no network to speak of: it is still a card.
+        if (!haveVoice && !haveData) return !ready(*out);
         const bool dataIn = haveData && in(data.regState), voiceIn = haveVoice && in(voice.regState);
         out->registered = dataIn || voiceIn;
         out->dataRegistered = dataIn;
@@ -311,6 +342,39 @@ class HidlRadio : public Radio {
         const int32_t n = s.replies.next();
         Done done;
         return get(s, n, s.radio->hangup(n, index), &done);
+    }
+
+    igsi::modem::PinResult pin(int slot, const igsi::modem::PinRequest& p) override {
+        using Pin = igsi::modem::PinRequest;
+        Slot& s = *slots_[slot];
+        const bool two = p.number == 2;
+        const int32_t n = s.replies.next();
+        // Sent once: without an answer it is not sent again.
+        const auto sent =
+                p.op == Pin::kVerify && two ? s.radio->supplyIccPin2ForApp(n, p.value, p.aid)
+                : p.op == Pin::kVerify      ? s.radio->supplyIccPinForApp(n, p.value, p.aid)
+                : p.op == Pin::kUnblock && two
+                        ? s.radio->supplyIccPuk2ForApp(n, p.value, p.newValue, p.aid)
+                : p.op == Pin::kUnblock ? s.radio->supplyIccPukForApp(n, p.value, p.newValue, p.aid)
+                : p.op == Pin::kChange && two
+                        ? s.radio->changeIccPin2ForApp(n, p.value, p.newValue, p.aid)
+                : p.op == Pin::kChange
+                        ? s.radio->changeIccPinForApp(n, p.value, p.newValue, p.aid)
+                        // The SIM's lock or fixed dialling; for voice, data and fax.
+                        : s.radio->setFacilityLockForApp(n, two ? "FD" : "SC", p.enable, p.value, 7,
+                                                      p.aid);
+        igsi::modem::PinResult out;
+        if (!sent.isOk()) {
+            s.replies.drop(n);
+            return out;
+        }
+        // An error's answer has the tries left too.
+        auto r = s.replies.take(n, std::chrono::seconds(30));
+        if (!r) return out;
+        out.answered = true;
+        out.error = r->error;
+        if (const Retries* left = std::any_cast<Retries>(&r->value)) out.retries = left->left;
+        return out;
     }
 
     bool simIo(int slot, const igsi::modem::SimIo& io, uint8_t* sw1, uint8_t* sw2,
