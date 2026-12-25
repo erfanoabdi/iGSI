@@ -94,7 +94,7 @@ passcode refused. `Domain::BLOB` keys would not get tokens and `Domain::APP` key
 own key from system_server, hence SELINUX.
 
 Tests: record_test.cpp and ikernel's passcodetest.cpp use a stand-in for the two services, so
-they cover neither path. The test phone can cover AIDL only; HIDL needs another phone.
+they cover neither path. HIDL has not been covered.
 
 ## Touch ID (not written)
 

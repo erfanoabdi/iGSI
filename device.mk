@@ -90,7 +90,7 @@ $(call inherit-product, device/igsi/slim/slim.mk)
 PRODUCT_SYSTEM_EXT_PROPERTIES += debug.sf.nobootanimation=1
 
 # Android 17's SurfaceFlinger composes a second screen that is slower than the panel with the GPU.
-# The test phone's composer then asks for the planes back, frames are lost, and a 30 Hz monitor
+# Some composers then asks for the planes back, frames are lost, and a 30 Hz monitor
 # stays black. Off: the composer shows it as it does the panel (extdisplay/).
 PRODUCT_SYSTEM_EXT_PROPERTIES += debug.sf.force_slower_follower_gpu_composition_platform=false
 

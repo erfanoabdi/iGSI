@@ -10,8 +10,8 @@ def Xform "Phone"
 {
     def Scope "Materials" (prepend references = @./TonTpXiIYiwazjS.usdc@</ipdSsJpfgciJzXX/pxtKRhNGiMIVqLI>)
     {
-        # Lit by the page's surroundings alone, the metal is black where those are missing, as on a
-        # Mali G615 (probably SceneKit's compute_specularPreIntegratedDFG_diffuseHammon). So it
+        # Lit by the page's surroundings alone, the metal is black where those are missing, as on some
+        # GPUs (probably SceneKit's compute_specularPreIntegratedDFG_diffuseHammon). So it
         # shines a little by itself.
         over "ULVKgSyPRPDWQjm"
         {

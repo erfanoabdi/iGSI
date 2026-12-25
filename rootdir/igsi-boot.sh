@@ -85,7 +85,10 @@ prepare() {
         # StandBy and the Always-On display (ambient/).
         /system_ext/bin/igsi-ambient-prepare job $H
         # -lockscreen yes: the power key locks iOS only with its lock screen on.
-        $B/fwprep job -root $H/root -island-fill no -lockscreen yes
+        # -carplay: the iPhone's CarPlay daemons, which iOS starts for a head unit. Should that
+        # fail, the rest of the job's work must still be done (GuestFiles.java).
+        $B/fwprep job -root $H/root -island-fill no -lockscreen yes -carplay ||
+            $B/fwprep job -root $H/root -island-fill no -lockscreen yes
         ;;
     pad)
         # The video encoders' cache patch is the phone's alone (GuestFiles.java).

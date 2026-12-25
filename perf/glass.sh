@@ -7,7 +7,7 @@
 # change and is thrown away after; NAME copy runs gpuhost without the display link; any other
 # NAME runs the image's own files. Each run counts the Mali platform HAL's lines in one scroll.
 # POWER="off on" also measures without igsi-power's LAUNCH mode. 0.615 0.705 is the Settings
-# icon on the test phone's first Home Screen page.
+# icon on the first Home Screen page.
 D=/data/local/tmp; B=$D/igsi-bench; T=/mnt/igsi-perf; I=/data/igsi; R=$I/root
 POWER=${POWER:-on}
 i=0; while ! mkdir $D/screen.lock 2>/dev/null; do sleep 2; i=$((i+1)); [ $i -gt 450 ] && { echo "lock busy"; exit 1; }; done

@@ -76,8 +76,10 @@ struct Node {
 class Devices : public Host {
   public:
     Devices(const char* system, int width, int height, void (*send)(const void*, size_t),
-            uint64_t (*picture)())
-        : system(system), mWidth(width), mHeight(height), mSend(send), mPicture(picture) {
+            uint64_t (*picture)(), bool (*external)(float, float, float*, float*),
+            bool (*wakes)(uint64_t))
+        : system(system), mWidth(width), mHeight(height), mSend(send), mPicture(picture),
+          mExternal(external), mWakes(wakes) {
         char swap[PROP_VALUE_MAX] = "";
         __system_property_get("persist.igsi.swap_alt_cmd", swap);
         hub = std::make_unique<Hub>(system, !strcmp(swap, "1"), this);
@@ -93,19 +95,29 @@ class Devices : public Host {
     }
 
     // As igsi-display places a finger (host.cpp, sendTouches).
-    bool screenToPicture(float u, float v, float* x, float* y, int* turns) override {
+    bool screenToPicture(bool external, float u, float v, float* x, float* y, int* turns,
+                         bool* inside) override {
         uint32_t w, h;
         if (!pictureSize(&w, &h)) return false;
         ARect r;
         igsi_fit(w, h, mWidth, mHeight, &r);
-        const float px = std::clamp((u * mWidth - r.left) / (r.right - r.left), 0.f, 1.f);
-        const float py = std::clamp((v * mHeight - r.top) / (r.bottom - r.top), 0.f, 1.f);
+        // The external screen mirrors what the picture covers on the phone's (extdisplay/).
+        float px, py;
+        if (!external || !mExternal(u, v, &px, &py)) {
+            px = (u * mWidth - r.left) / (r.right - r.left);
+            py = (v * mHeight - r.top) / (r.bottom - r.top);
+        }
+        *inside = px >= 0 && px <= 1 && py >= 0 && py <= 1;
+        px = std::clamp(px, 0.f, 1.f);
+        py = std::clamp(py, 0.f, 1.f);
         const bool turned = igsi_rotated(w, h, mWidth, mHeight);
         *x = turned ? py : px;
         *y = turned ? 1 - px : py;
         *turns = turned ? 3 : 0;
         return true;
     }
+
+    bool wakes(uint64_t nanos) override { return mWakes(nanos); }
 
     void leds(int id, uint32_t mask) override {
         auto it = nodes.find(id);
@@ -243,6 +255,8 @@ class Devices : public Host {
     const int mWidth, mHeight;
     void (*const mSend)(const void*, size_t);
     uint64_t (*const mPicture)();
+    bool (*const mExternal)(float, float, float*, float*);
+    bool (*const mWakes)(uint64_t);
 };
 
 Devices* gDevices;  // never freed: its thread runs for good
@@ -254,8 +268,9 @@ bool claims(int fd, const char* system) {
 }
 
 void start(const char* system, int screenWidth, int screenHeight,
-           void (*send)(const void*, size_t), uint64_t (*picture)()) {
-    gDevices = new Devices(system, screenWidth, screenHeight, send, picture);
+           void (*send)(const void*, size_t), uint64_t (*picture)(),
+           bool (*external)(float, float, float*, float*), bool (*wakes)(uint64_t)) {
+    gDevices = new Devices(system, screenWidth, screenHeight, send, picture, external, wakes);
     std::thread([] { gDevices->run(); }).detach();
 }
 
