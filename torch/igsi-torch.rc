@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# iOS's flashlight (torchd.cpp): a client of ikernel's torch socket, as ikernel's user, which the
+# link demands. Not oneshot: init starts it again if cameraserver died.
+service igsi-torch /system_ext/bin/igsi-torch /data/igsi/tmp/torch.sock
+    user 2900
+    group 2900 camera
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.igsi-kernel=running
+    start igsi-torch
+
+on property:init.svc.igsi-kernel=stopped
+    stop igsi-torch

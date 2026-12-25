@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The phone's cameras for iOS, over AOSP's camera service (camera.cpp).
+cc_binary {
+    name: "igsi-camera",
+    srcs: [
+        "camera.cpp",
+        "encoder.cpp",
+        "services.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    shared_libs: [
+        "libbinder",
+        "libcamera2ndk",
+        "libcamera_client",
+        "liblog",
+        "libmediandk",
+        "libutils",
+    ],
+    init_rc: ["igsi-camera.rc"],
+    system_ext_specific: true,
+}
+
+cc_test_host {
+    name: "igsi_camera_test",
+    gtest: false,
+    srcs: ["frames_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

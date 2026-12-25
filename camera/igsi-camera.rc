@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# iOS's camera on the phone's (camera.cpp): the far end of ikernel's camera.sock, as ikernel's
+# user. What cameraserver wants of system_server is in audio/services.cpp.
+service igsi-camera /system_ext/bin/igsi-camera /data/igsi/camera.sock
+    user 2900
+    group 2900 inet
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.igsi-kernel=running
+    start igsi-camera
+
+on property:init.svc.igsi-kernel=stopped
+    stop igsi-camera

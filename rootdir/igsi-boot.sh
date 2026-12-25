@@ -51,6 +51,20 @@ mac)
     ;;
 esac
 
+# iOS's capture profile made of the phone's lenses, and iDroid's provider (camera/). Where
+# Android's camera service gives none this time, the last boot's lenses are used.
+camera() {
+    lenses=$H/camera-capabilities.json
+    # The first boot has no earlier lenses: give a slow camera HAL some more time.
+    for i in 1 2 3 4 5; do
+        timeout 20 /system_ext/bin/igsi-camera --capabilities $lenses && break
+        [ ! -s $lenses ] || break
+        sleep 1
+    done
+    [ -s $lenses ] || return 0
+    $B/fwprep camera $H/root /system_ext/etc/igsi/ISP.mediacapture $lenses -microphone
+}
+
 # What the app does to the root before every boot (GuestFiles.java): iDroid's own files of
 # iOS's side, their launch daemons, the IOKit registry and the time zone.
 prepare() {
@@ -112,6 +126,8 @@ prepare() {
         ;;
     esac
     $B/fwprep registry -root $H/root
+    # After the registry, which it adds the cameras to (GuestFiles.java, camera).
+    case $S in "" | pad) camera ;; esac
     zone=$(getprop persist.sys.timezone)
     if [ -n "$zone" ] && [ -f $H/root/usr/share/zoneinfo.default/$zone ]; then
         ln -sfn /var/db/timezone/zoneinfo/$zone $H/root/private/var/db/timezone/localtime
@@ -203,6 +219,8 @@ kernel)
         CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1; do
         env_args="$env_args --system-env $e"
     done
+    # The camera's end (camera/) listens in $D; ikernel looks beside the root.
+    [ -z "$S" ] || ln -sfn ../camera.sock $H/camera.sock
     cd $D
     # The panel link reads and drives the screen: a socket only ikernel's user gets through
     # (kernel/hostlink.h). persist.igsi.panel_tcp=1 opens TCP 127.0.0.1:27042 as well (and
@@ -221,6 +239,8 @@ kernel)
         args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 iGSI"
         ;;
     esac
+    # The flashlight (torch/), for the iPhone and the iPad.
+    case $S in "" | pad) args="$args --torch-socket $LOG/torch.sock" ;; esac
     # As the app does where no camera is set up; the iPhone's is left as it was.
     [ -z "$S" ] || [ -f $H/root/System/Library/MediaCapture/ISP.mediacapture ] ||
         args="$args --gpu-not cameracaptured"
