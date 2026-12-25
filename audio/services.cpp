@@ -255,6 +255,8 @@ int main() {
             state.sco = calls::parseSco(base::GetProperty(calls::kScoProperty, ""));
             state.volume = calls::parseVolume(base::GetProperty(calls::kVolumeProperty, ""));
             state.muted = base::GetProperty(calls::kMuteProperty, "") == "1";
+            state.callVolume =
+                    calls::parseCallVolume(base::GetProperty(calls::kCallVolumeProperty, ""));
             call.apply(state, calls::audioserverPolicy());
         }
         // Until a property changes, or a second to look for a new audioserver.

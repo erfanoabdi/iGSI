@@ -18,6 +18,7 @@ constexpr char kCallProperty[] = "igsi.call";            // "1": a call has soun
 constexpr char kMuteProperty[] = "igsi.call.mute";       // "1": iOS's mute button (cellular/)
 constexpr char kScoProperty[] = "igsi.bluetooth.sco";    // "AA:BB:CC:DD:EE:FF nb|wb" (bluetooth/)
 constexpr char kVolumeProperty[] = "igsi.audio.volume";  // iOS's level in percent (bridge.cpp)
+constexpr char kCallVolumeProperty[] = "igsi.audio.call_volume";  // and its level for calls
 
 constexpr int kVolumeSteps = 15;
 
@@ -39,7 +40,8 @@ struct State {
     bool call = false;
     bool muted = false;
     Sco sco;
-    int volume = 75;  // percent
+    int volume = 75;      // percent, the media's
+    int callVolume = -1;  // percent; -1: iOS has not said one
 };
 
 inline int parseVolume(const std::string& s) {
@@ -47,13 +49,31 @@ inline int parseVolume(const std::string& s) {
     return std::min(100, atoi(s.c_str()));
 }
 
-// The step of a call's volume, from the upper half of the scale. iOS keeps a volume of its own
-// for calls, which its audio driver does not report: what arrives is the media volume, and with
-// that turned down a call must still be heard.
-inline int voiceIndex(int percent) {
+inline int parseCallVolume(const std::string& s) { return s.empty() ? -1 : parseVolume(s); }
+
+// The step of a call's volume: iOS's level for calls, never silent. Until iOS has said one, the
+// upper half of the scale from the media volume, with which a call is still heard.
+inline int voiceIndex(int callPercent, int mediaPercent) {
+    if (callPercent >= 0) {
+        return std::clamp(static_cast<int>(lround(callPercent * kVolumeSteps / 100.0)), 1,
+                          kVolumeSteps);
+    }
     constexpr int kLowest = (kVolumeSteps + 1) / 2;
-    return std::clamp(kLowest + static_cast<int>(lround(percent * (kVolumeSteps - kLowest) / 100.0)),
-                      kLowest, kVolumeSteps);
+    return std::clamp(
+            kLowest + static_cast<int>(lround(mediaPercent * (kVolumeSteps - kLowest) / 100.0)),
+            kLowest, kVolumeSteps);
+}
+
+// The volume record's level (bridge.cpp): 0..1 the media's, 2..3 calls' (the guest's driver).
+struct Level {
+    bool call = false;
+    int percent = -1;  // -1: not a level
+};
+
+inline Level parseLevel(float v) {
+    if (v >= 0 && v <= 1) return {false, static_cast<int>(lround(v * 100))};
+    if (v >= 2 && v <= 3) return {true, static_cast<int>(lround((v - 2) * 100))};
+    return {};
 }
 
 class Policy {
@@ -97,7 +117,7 @@ class CallAudio {
 
         // Before the mode, so that a call does not start at another level.
         if (want.call || !want.sco.address.empty()) {
-            const int index = voiceIndex(want.volume);
+            const int index = voiceIndex(want.callVolume, want.volume);
             if (mVolume != index) policy.voiceVolume(index);
             mVolume = index;
         }

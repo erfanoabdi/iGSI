@@ -68,12 +68,14 @@ void volumeLink(const std::string& path) {
             } record;
             while (readFully(fd, &record, sizeof record)) {
                 if (record.magic != kVolumeMagic && record.magic != kVolumeReplayMagic) continue;
-                if (!(record.volume >= 0 && record.volume <= 1)) continue;
-                gVolume = record.volume;
+                const auto level = igsi::audio::parseLevel(record.volume);
+                if (level.percent < 0) continue;
+                if (!level.call) gVolume = record.volume;
                 // A call's sound does not pass through here: its level is set from this.
-                android::base::SetProperty(igsi::audio::kVolumeProperty,
-                                           std::to_string(lround(record.volume * 100)));
-                ALOGI("volume %.2f", record.volume);
+                android::base::SetProperty(level.call ? igsi::audio::kCallVolumeProperty
+                                                      : igsi::audio::kVolumeProperty,
+                                           std::to_string(level.percent));
+                ALOGI("%svolume %d%%", level.call ? "call " : "", level.percent);
             }
             close(fd);
         }

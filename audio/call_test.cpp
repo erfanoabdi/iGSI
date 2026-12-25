@@ -37,7 +37,14 @@ int main() {
     assert(!parseSco("AA:BB:CC:DD:EE:FF nb").wideband);
     assert(parseVolume("") == 75 && parseVolume("x") == 75 && parseVolume("0") == 0);
     assert(parseVolume("500") == 100);
-    assert(voiceIndex(0) == 8 && voiceIndex(100) == 15 && voiceIndex(75) == 13);
+    assert(voiceIndex(-1, 0) == 8 && voiceIndex(-1, 100) == 15 && voiceIndex(-1, 75) == 13);
+    assert(voiceIndex(0, 100) == 1 && voiceIndex(100, 0) == 15 && voiceIndex(50, 0) == 8);
+    assert(parseCallVolume("") == -1 && parseCallVolume("40") == 40);
+    assert(parseLevel(0.5f).percent == 50 && !parseLevel(0.5f).call);
+    assert(parseLevel(2.0f).call && parseLevel(2.0f).percent == 0);
+    assert(parseLevel(3.0f).call && parseLevel(3.0f).percent == 100);
+    assert(parseLevel(1.5f).percent == -1 && parseLevel(-1).percent == -1);
+    assert(parseLevel(3.5f).percent == -1 && parseLevel(NAN).percent == -1);
 
     CallAudio audio;
     Log log;
@@ -63,6 +70,14 @@ int main() {
     s.muted = false;
     audio.apply(s, log);
     assert((log.take() == Said{"unmute"}));
+    // The level iOS has for calls takes over.
+    s.callVolume = 20;
+    audio.apply(s, log);
+    assert((log.take() == Said{"volume 3"}));
+    s.callVolume = -1;
+    audio.apply(s, log);
+    assert((log.take() == Said{"volume 15"}));
+
     // A headset joins in the call, wideband.
     s.sco = {"11:22:33:44:55:66", true};
     audio.apply(s, log);

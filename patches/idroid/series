@@ -12,3 +12,4 @@ modem.patch
 ambient-job.patch
 wifi-join.patch
 bluetooth-sco.patch
+call-volume.patch

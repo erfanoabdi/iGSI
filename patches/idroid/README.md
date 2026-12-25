@@ -181,3 +181,13 @@ synchronous connection commands and the voice setting. `igsi-bluetooth` tells
 `igsi-audio-services` when the link is up, which routes the phone's audio DSP to it: the voice
 goes over the controller's PCM lines. Voice over HCI is not carried. Host test (`bluetoothtest`,
 run on x86-64 with `signals.h`'s arm64 layout checks taken out); never tried with a headset.
+
+## call-volume.patch: the call volume to the host
+
+The volume keys in a call change iOS's level for the category PhoneCall, not the media volume
+the guest's audio driver read. The driver now reports that level too, on the same link as
+2 + level. It is read from `com.apple.mediaexperience`'s `volumes`, as the media level is; that
+iOS stores it there during a call is inferred. It changes `guest.tar`'s `iDroidAudio.driver` only: build it on a Mac
+with `scripts/build-audio.sh` in the patched source and replace that one file in the archive.
+Never run on a phone.
+
