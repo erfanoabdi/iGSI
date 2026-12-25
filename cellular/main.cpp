@@ -146,13 +146,13 @@ struct Data {
             if (!sims[i].present) iosApn[i].reset();
 
         const bool roamingToo = GetBoolProperty("persist.igsi.cellular.roaming", false);
-        const int want = wish.held ? wish.slot
-                                   : dataSlot({sims[0].present, sims[1].present},
-                                              GetIntProperty("persist.igsi.cellular.slot", 0));
+        const int want = wantedSlot({sims[0].present, sims[1].present},
+                                    GetIntProperty("persist.igsi.cellular.slot", 0), wish.held,
+                                    wish.slot, wish.line);
         const bool wanted = GetProperty("init.svc.igsi-kernel", "") == "running" &&
                             want >= 0 && want < radio.slots() && radio.canData(want) &&
                             sims[want].present &&
-                            dataAllowed(wish.enabled, wish.held, wish.roaming, roamingToo,
+                            dataAllowed(wish.enabled[want], wish.held, wish.roaming, roamingToo,
                                         sims[want].roaming);
         std::optional<Apn> asked;
         if (wish.held && !wish.apn.apn.empty()) {

@@ -101,6 +101,11 @@ void publishWish(const DataWish& wish) {
     {
         std::lock_guard lock(g_wish_lock);
         if (g_wish == wish) return;
+        for (int i = 0; i < kSlots; i++)
+            if (wish.enabled[i] != g_wish.enabled[i])
+                ALOGI("Cellular Data, SIM %d: %s", i + 1,
+                      !wish.enabled[i] ? "not said" : *wish.enabled[i] ? "on" : "off");
+        if (wish.line != g_wish.line) ALOGI("iOS's data line: SIM %d", wish.line + 1);
         g_wish = wish;
     }
     wake();
@@ -391,8 +396,11 @@ class Server {
                         g_inbox.post([number, m, action, o](Server& s) {
                             s.say(number, s.services_.completed(m, action, o), false);
                             if (action.kind != Action::kPin) return;
-                            for (auto& [channel, told] : s.services_.cardChanged(s.phone_))
-                                s.say(channel, told, true);
+                            // After a failure the counts have changed. After success the
+                            // status here is still the locked one: the radio tells anew.
+                            if (!o.ok)
+                                for (auto& [channel, told] : s.services_.cardChanged(s.phone_))
+                                    s.say(channel, told, true);
                             wake();
                         });
                     });

@@ -77,7 +77,8 @@ struct IosApn {
 
 // What iOS wants of mobile data (modem/data.h).
 struct DataWish {
-    std::optional<bool> enabled;  // Settings' Cellular Data switch; empty: not said yet
+    std::optional<bool> enabled[kSlots];  // Settings' Cellular Data switch, as said for each SIM
+    int line = -1;                // the SIM iOS has for data; -1: not said yet
     uint32_t seq = 0;             // counts the connections iOS has asked for
     bool held = false;            // iOS has a connection open, or is waiting for one
     int slot = 0;                 // ... over this SIM

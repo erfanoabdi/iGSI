@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // QMI's data services, WDS and DSD: what iOS's cellular data settings come to. The Cellular Data
-// switch is WDS 0x5566 and a connection, with its APN, is Start Network; both as iOS 27.2's
+// switch is WDS 0x5566, the data line 0x5569, and a connection, with its APN, is Start Network;
+// all as iOS 27.2's
 // libCommCenterMCommandDrivers sends them. Other TLVs as libqmi documents them. Pure:
 // modem/qmux_test.cpp.
 //
@@ -102,10 +103,11 @@ class DataService {
     void releaseAll() {
         clients_.clear();
         holds_.clear();
+        profiles_.clear();  // CommCenter starts over, and makes them anew
     }
 
     DataWish wish() const {
-        DataWish w = wish_;  // the switch and the count
+        DataWish w = wish_;  // the switches, the line and the count
         if (holds_.empty()) return w;
         const Hold& newest = holds_.back();
         w.held = true;
@@ -139,6 +141,7 @@ class DataService {
     struct Profile {
         std::string name;
         uint8_t pdp = 0;
+        uint64_t types = 0;  // QMI's APN types; 1: the Internet's (default), 0: not said
         IosApn apn;
     };
 
@@ -182,10 +185,15 @@ class DataService {
 
     bool start(const Message& request, const Phone& phone, const Client& c, Message& r) {
         IosApn apn;
+        bool internet = true;
         const Bytes index = find(request.tlvs, 0x31);
         if (index.size() == 1) {
             const auto it = profiles_.find(index[0]);
-            if (it != profiles_.end()) apn = it->second.apn;
+            if (it != profiles_.end()) {
+                apn = it->second.apn;
+                // MMS, voicemail and the like are not to become the phone's network.
+                internet = !it->second.types || (it->second.types & 1);
+            }
         }
         auto given = [&](uint8_t type, std::string* out) {
             const Bytes v = find(request.tlvs, type);
@@ -209,10 +217,12 @@ class DataService {
         // One connection a phone: a second is only the same again.
         bool other = false;
         for (const Hold& h : holds_) other |= h.slot == c.slot && !(h.apn == apn);
-        if (special(apn.apn) || other || !s.present || !s.data || wish_.enabled == false) {
+        if (!internet || special(apn.apn) || other || !s.present || !s.data ||
+            wish_.enabled[c.slot] == false) {
             refused(r.tlvs, kCallManager, 0);
             return true;
         }
+        wish_.line = c.slot;
         holds_.push_back({++handle_, ++wish_.seq, c.channel, request.client, c.slot, s.roaming, apn,
                           request});
         return false;
@@ -245,7 +255,6 @@ class DataService {
             case 0x0003:  // register indications
             case 0x00a2:  // bind mux data port: iOS has no interface of the modem's here
             case 0x5568:  // Apple's: whether the data line may be switched
-            case 0x5569:  // Apple's: the data line (the Start says which SIM)
             case 0x556a:  // Apple's: slicing
             case 0x556b:  // Apple's: the active slice
                 result(r.tlvs);
@@ -255,8 +264,18 @@ class DataService {
                     result(r.tlvs, kQmiInvalidArgument);
                     break;
                 }
-                wish_.enabled = ours[0] != 0;
+                wish_.enabled[c.slot] = ours[0] != 0;
                 result(r.tlvs);
+                break;
+            case 0x5569:  // Apple's: the data line, as iOS's SIM slot (1 or 2)
+                if (ours.size() == 1 && ours[0] >= 1 && ours[0] <= kSlots) wish_.line = ours[0] - 1;
+                result(r.tlvs);
+                break;
+            case 0x00cd:  // delete all profiles
+                // Refused: iOS then goes on at once, where after success it waits for an
+                // indication whose layout is not known.
+                profiles_.clear();
+                result(r.tlvs, kQmiInvalidCommand);
                 break;
             case 0x004d:  // set IP family
                 if (first.size() != 1) {
@@ -277,8 +296,10 @@ class DataService {
             case 0x0020: return start(request, phone, c, r);
             case 0x0021: {  // stop network
                 Bytes handle;
-                if (Hold* h = holdOf(request.client)) le32(handle, h->handle);
-                if (handle.empty() || handle != first) {
+                const Hold* mine = holdOf(request.client);
+                if (mine) le32(handle, mine->handle);
+                // A connection still being made: iOS has no handle of it to name.
+                if (!mine || (mine->connected && handle != first)) {
                     result(r.tlvs, kInvalidHandle);
                     break;
                 }
@@ -339,6 +360,8 @@ class DataService {
             given(0x1b, &p.apn.user);
             given(0x1c, &p.apn.password);
             const Bytes pdp = find(request.tlvs, 0x11), auth = find(request.tlvs, 0x1d);
+            const Bytes types = find(request.tlvs, 0xdd);
+            if (types.size() == 8) p.types = types[0];  // the low ones are enough
             if (pdp.size() == 1) p.pdp = pdp[0];
             if (auth.size() == 1) p.apn.auth = auth[0] & 3;
         };
@@ -385,6 +408,7 @@ class DataService {
     // TLV 0x10: how many, then technology (0 3GPP, 1 3GPP2), radio and service options of each.
     Bytes available(const Phone& phone) const {
         const Slot& s = phone.slots[!holds_.empty()          ? holds_.back().slot
+                                    : wish_.line >= 0        ? wish_.line
                                     : phone.slots[0].present ? 0
                                                              : 1];
         uint32_t technology = 0, radio = 0;

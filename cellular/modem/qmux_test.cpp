@@ -274,7 +274,7 @@ static void mobileData() {
     assert(d.wish() == DataWish{});
     assert(wds(0x00a2) && error(r.tlvs) == 0);
     assert(wds(0x00af, one(1, {1, 0, 0, 0})) && error(r.tlvs) == 0);
-    assert(wds(0x5566, one(0x10, {1})) && d.wish().enabled == true);
+    assert(wds(0x5566, one(0x10, {1})) && d.wish().enabled[0] == true);
     // A profile iOS keeps, then a connection through it.
     Bytes made;
     tlv(made, 0x01, {0});
@@ -335,11 +335,32 @@ static void mobileData() {
     assert(wds(0x0020, one(0x14, text("mms.example")), 5) && error(r.tlvs) == 14);
     d.release(kWds, 3);
     assert(!d.wish().held && d.wish().seq == seq + 1);
+    // The switch is each SIM's: off for the second leaves the first on.
+    assert(wds(0x00af, one(1, {2, 0, 0, 0}), 7) && wds(0x5566, one(0x10, {0}), 7));
+    assert(d.wish().enabled[0] == true && d.wish().enabled[1] == false);
+    // iOS's data line holds with nothing open.
+    assert(wds(0x5569, one(0x10, {2})) && error(r.tlvs) == 0 && d.wish().line == 1 && !d.wish().held);
+    assert(wds(0x5569, one(0x10, {1})) && d.wish().line == 0);
+    // Stopped while still being made: iOS has no handle to name.
+    assert(!wds(0x0020, one(0x14, text("web.example")), 8));
+    assert(wds(0x0021, one(1, {0, 0, 0, 0}), 8) && error(r.tlvs) == 0 && more.size() == 1);
+    assert(!d.wish().held);
+    // A profile that is not the Internet's (MMS here) is not connected through.
+    Bytes mms;
+    tlv(mms, 0x01, {0});
+    tlv(mms, 0x14, text("mms.example"));
+    tlv(mms, 0xdd, {4, 0, 0, 0, 0, 0, 0, 0});
+    assert(wds(0x0027, mms));
+    const uint8_t index = find(r.tlvs, 0x01)[1];
+    assert(wds(0x0020, one(0x31, {index})) && error(r.tlvs) == 14);
+    // Delete all: they are gone, and it is refused, which iOS does not wait on.
+    assert(wds(0x00cd, one(1, {3})) && error(r.tlvs) == 71 && more.empty());
+    assert(wds(0x002a) && find(r.tlvs, 0x01) == Bytes{0});
     // Switched off.
-    assert(wds(0x5566, one(0x10, {0})) && d.wish().enabled == false);
+    assert(wds(0x5566, one(0x10, {0})) && d.wish().enabled[0] == false);
     assert(wds(0x0020, {}) && error(r.tlvs) == 14);
     // The second SIM, roaming: asked for then, Data Roaming is on.
-    assert(wds(0x5566, one(0x10, {1})));
+    assert(wds(0x5566, one(0x10, {1}), 7));
     phone.slots[1] = phone.slots[0];
     phone.slots[1].roaming = true;
     assert(wds(0x00af, one(1, {2, 0, 0, 0}), 6) && !wds(0x0020, {}, 6));

@@ -89,6 +89,15 @@ inline int dataSlot(const bool (&present)[kSims], int chosen) {
     return -1;
 }
 
+// The SIM for mobile data, -1 for none: that of the connection iOS has open, else the one the
+// property names, else iOS's data line, else the first card there is.
+inline int wantedSlot(const bool (&present)[kSims], int chosen, bool held, int heldSlot, int line) {
+    if (held) return heldSlot;
+    if (chosen >= 1 && chosen <= kSims) return dataSlot(present, chosen);
+    if (line >= 0 && line < kSims) return present[line] ? line : -1;
+    return dataSlot(present, 0);
+}
+
 // Whether there may be a data call. iOS's switch (empty: it has not said, and it is on) and its
 // Data Roaming: a connection iOS asked for while roaming says it is on, as the property does.
 inline bool dataAllowed(std::optional<bool> enabled, bool held, bool askedRoaming,
