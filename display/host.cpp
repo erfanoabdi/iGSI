@@ -438,6 +438,7 @@ struct Finger {
     bool down = false, changed = false;
     int x = 0, y = 0;
     uint32_t sent = 0;  // the connection its touch-down went to
+    bool waking = false;  // it went down on the Always-On display: iOS does not get it
     float px = 0, py = 0;
     // For a TV's remote and a watch's crown: where and when it went down, on the screen.
     bool held = false;
@@ -551,6 +552,30 @@ void macVolumeUp(bool down) {
     }).detach();
 }
 
+bool lowPower() {
+    std::lock_guard<std::mutex> hold(gPowerLock);
+    return gLowPower;
+}
+
+// Under an iPhone's Always-On display the touchscreen only says that it was tapped, and that
+// turns the display on. iOS given the touches instead acts on them and stays dimmed: a swipe
+// unlocks into a dark home screen. So a finger that goes down there presses the side button,
+// which wakes iOS, and is not passed on. True for such a finger, until it lifts.
+bool wakingTouch(Finger& f, uint64_t nanos) {
+    static uint64_t pressed = 0;
+    if (!f.waking) {
+        if (!f.down || f.sent || !lowPower()) return false;
+        f.waking = true;
+        // Once while iOS is on its way: a second press would lock it again.
+        if (nanos - pressed > 2000000000) {
+            pressed = nanos;
+            tapKey(0x0C, 0x30);
+        }
+    }
+    if (!f.down) f.waking = false;
+    return true;
+}
+
 // The fingers that changed in the report just ended, as touch records after their time.
 void sendTouches(Device& d, uint64_t nanos) {
     const uint64_t size = gPictureSize;
@@ -561,6 +586,7 @@ void sendTouches(Device& d, uint64_t nanos) {
         Finger& f = d.fingers[i];
         if (!f.changed) continue;
         f.changed = false;
+        if (is("") && wakingTouch(f, nanos)) continue;
         if (!f.down && !f.sent && !f.held) continue;
         const float sx = float(f.x - d.x.minimum) * gWidth / (d.x.maximum - d.x.minimum + 1);
         const float sy = float(f.y - d.y.minimum) * gHeight / (d.y.maximum - d.y.minimum + 1);
