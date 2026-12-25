@@ -299,7 +299,7 @@ Open:
 - The buffer to send is read on the window's thread as the present is carried out, not stored with
   the present as it is encoded.
 
-Used with the phone's driver and with the bundled Turnip; not with PanVK. To compare, `setprop
+Used with the phone's driver and with the bundled Turnip and PanVK. To compare, `setprop
 persist.igsi.zero_copy 0` and restart gpuhost (read as it starts). `gpu.log` says `zero copy: on`
 or `off` and why. Turnip on the Adreno is **untested**; read from the sources of its Mesa, not
 seen on a device:
@@ -311,9 +311,22 @@ seen on a device:
   which looks right but is not zero copy.
 
 Where gralloc or the driver gives no buffer or import, that surface is drawn into the window as
-before. With Turnip gpuhost sets `REIMS_VGPU_LOG` (unless set already), so `gpu.log` has the
+before. With a bundled driver gpuhost sets `REIMS_VGPU_LOG` (unless set already), so `gpu.log` has the
 library's warnings and `copies so far:` lines: `rt-over-copies-*` growing by about a screen a
 frame means the copy.
+
+PanVK was run on a CSF GPU (2026-12-25), moving between Home screen pages
+and opening, scrolling and closing Settings: 594 of the 597 frames of the log's display lines went
+in surfaces' own buffers, 593 with a fence; none was dropped, found its next buffer busy or was
+drawn while shown, and `rt-over-copies` came to about 1 MB. Screenshots were right. Flicker in
+motion was not judged by eye. No gain in frame rate was seen: busy seconds had a median of 19
+frames with zero copy and 21 without, in one scripted run each with screenshots being taken, which
+is no benchmark. Other copies remain: the IOSurface device caches filled and downloaded about a
+screen's worth 320 times over the run (not compared with other drivers or with zero copy off,
+where the line is not logged). The fence of an empty submission, which a frame is sent with,
+follows earlier work by the driver's source on CSF (a signal on every subqueue) and on
+job-manager GPUs (a dependency on the atoms tracked); job-manager GPUs and `panvk-small` are
+**untested** on a device.
 
 ## bluetooth-sco.patch: a headset's voice link
 
