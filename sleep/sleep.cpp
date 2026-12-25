@@ -35,8 +35,6 @@
 #include <linux/input.h>
 #include <log/log.h>
 #include <media/AudioSystem.h>
-#include <powermanager/PowerHalController.h>
-#include <powermanager/PowerHalLoader.h>
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -46,11 +44,8 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <condition_variable>
 #include <limits>
-#include <mutex>
 #include <string>
-#include <thread>
 
 #include "clockstore.h"
 #include "counter.h"
@@ -315,49 +310,9 @@ bool startAutosuspend() {
     return control != nullptr;
 }
 
-// The screen's state for a HIDL power HAL. Its calls wait for an answer, and finding it for its
-// start, so they have a thread of their own: the main loop, which holds the phone awake and arms
-// its alarms, never waits for the vendor.
-class HidlPower {
-  public:
-    void set(bool on) {
-        {
-            std::lock_guard<std::mutex> hold(mLock);
-            if (!mStarted) std::thread(&HidlPower::run, this).detach();
-            mStarted = mNews = true;
-            mOn = on;
-        }
-        mChanged.notify_one();
-    }
-
-  private:
-    void run() {
-        if (android::power::PowerHalLoader::loadHidlV1_0() == nullptr) return;  // it has none
-        android::power::PowerHalController hal;
-        for (;;) {
-            bool on;
-            {
-                std::unique_lock<std::mutex> hold(mLock);
-                mChanged.wait(hold, [this] { return mNews; });
-                mNews = false;
-                on = mOn;
-            }
-            hal.setMode(Mode::INTERACTIVE, on);
-        }
-    }
-
-    std::mutex mLock;
-    std::condition_variable mChanged;
-    bool mStarted = false, mNews = false, mOn = true;  // guarded by mLock
-};
-
 void setInteractive(bool on) {
     static const std::string name = std::string(IPower::descriptor) + "/default";
-    if (!AServiceManager_isDeclared(name.c_str())) {
-        static HidlPower& hidl = *new HidlPower;  // never destroyed: its thread has no end
-        hidl.set(on);
-        return;
-    }
+    if (!AServiceManager_isDeclared(name.c_str())) return;
     auto power = IPower::fromBinder(ndk::SpAIBinder(AServiceManager_checkService(name.c_str())));
     if (power) power->setMode(Mode::INTERACTIVE, on);
 }

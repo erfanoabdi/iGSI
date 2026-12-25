@@ -11,9 +11,7 @@ cc_binary {
     defaults: ["android.hardware.power-ndk_shared"],
     shared_libs: [
         "libbinder_ndk",
-        "libhidlbase",
         "liblog",
-        "libpowermanager",
         "libutils",
     ],
     init_rc: ["igsi-power.rc"],
