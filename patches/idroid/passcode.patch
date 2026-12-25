@@ -10,8 +10,38 @@ index 2bc2c297..744a97e4 100644
    kernel/cellular.cpp
    kernel/bluetooth.cpp
    kernel/bluetooth_audio.cpp
+diff --git a/kernel/acm.h b/kernel/acm.h
+index 6bfc1a40..b1b6b36c 100644
+--- a/kernel/acm.h
++++ b/kernel/acm.h
+@@ -154,6 +154,25 @@ inline bool absent_env_variable(const void* request, size_t size) {
+   return id == 16 || id == 20;
+ }
+ 
++// Variable 69 is the SEP's room for contexts, which coreauthd reads as u16 at 0 (all
++// disposable and in-use non-disposable slots), at 2 (non-disposable slots), at 6 and 8
++// (those in use), 26 bytes in all. A shorter answer is a pool of nothing: coreauthd then
++// invalidates contexts as soon as it tracks them ("exceeded number of allocated
++// contexts"), and Settings cannot read the new passcode back. The sizes are ours: there is
++// no SEP, so nothing is ever in use.
++inline constexpr uint32_t kPoolInfoBytes = 26;
++inline bool pool_info(const void* request, size_t size, uint8_t (&out)[kPoolInfoBytes]) {
++  if (size < 8 + 4) return false;
++  uint32_t id = 0;
++  memcpy(&id, static_cast<const uint8_t*>(request) + 8, 4);
++  if (id != 69) return false;
++  memset(out, 0, sizeof out);
++  const uint16_t disposable = 128, non_disposable = 64;
++  memcpy(out, &disposable, 2);
++  memcpy(out + 2, &non_disposable, 2);
++  return true;
++}
++
+ // SEPControl's request: the command header (8 bytes: 'DRCS', 0x33, version), the context
+ // (16), a parameter count (u32) and that many parameters (type u32, length u32, data), then
+ // the input's length (u32) and the input. Sets `length` to the number of bytes the answer
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index b0377a57..7235ebb5 100644
+index b0377a57..e10850f7 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
 @@ -35,6 +35,7 @@
@@ -118,6 +148,19 @@ index b0377a57..7235ebb5 100644
          } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4)) {
            // The commands of the client library (ACMLib's LibCall_*, by the id at +4; the
            // library's own code says which reply it reads). No passcode is set, so no
+@@ -7157,6 +7187,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+                 out.ret = kIOReturnNotFound;
+                 return true;
+               }
++              if (uint8_t pools[acm::kPoolInfoBytes]; acm::pool_info(inband.data(), inband.size(), pools)) {
++                if (inband_out < sizeof pools) { out.ret = kIOReturnNoSpace; return true; }
++                inband_out = sizeof pools;
++                obytes.assign(pools, pools + sizeof pools);
++                break;
++              }
+               [[fallthrough]];
+             case 0x29:
+               if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
 diff --git a/kernel/main.cpp b/kernel/main.cpp
 index a4210e6a..436f765f 100644
 --- a/kernel/main.cpp
@@ -1523,6 +1566,26 @@ index 94f6a378..2d860990 100644
      "acmtest",
      "commpagetest",
      "aiotest",
+diff --git a/tests/host/acmtest.cpp b/tests/host/acmtest.cpp
+index eac6bb5e..3fb857ac 100644
+--- a/tests/host/acmtest.cpp
++++ b/tests/host/acmtest.cpp
+@@ -97,7 +97,14 @@ int main() {
+   check(v16.size() == 12, "GetEnvironmentVariable request is 12 bytes");
+   check(idroid::acm::absent_env_variable(v16.data(), v16.size()), "preboot variable 16 is absent");
+   check(idroid::acm::absent_env_variable(v20.data(), v20.size()), "preboot variable 20 is absent");
+-  check(!idroid::acm::absent_env_variable(v69.data(), v69.size()), "pool info variable 69 keeps zero reply");
++  check(!idroid::acm::absent_env_variable(v69.data(), v69.size()), "pool info variable 69 is not absent");
++  uint8_t pools[idroid::acm::kPoolInfoBytes];
++  check(idroid::acm::pool_info(v69.data(), v69.size(), pools) && pools[0] == 128 && pools[2] == 64 &&
++            !pools[6] && !pools[8],
++        "variable 69 describes empty context pools");
++  check(!idroid::acm::pool_info(v16.data(), v16.size(), pools) &&
++            !idroid::acm::pool_info(v69.data(), 8, pools),
++        "no other request is answered with pools");
+   check(!idroid::acm::absent_env_variable(v16.data(), 8), "truncated env variable request is not absent");
+ 
+   const auto policy = verify("DeviceOwnerAuthentication");
 diff --git a/tests/host/passcodetest.cpp b/tests/host/passcodetest.cpp
 new file mode 100644
 index 00000000..93bcd3b1
