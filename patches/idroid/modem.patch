@@ -407,6 +407,22 @@ index 00000000..28f5e3a7
 +}
 +
 +}  // namespace idroid::modem
+diff --git a/tools/fwprep/cache.go b/tools/fwprep/cache.go
+index b5f26fb4..c1311f32 100644
+--- a/tools/fwprep/cache.go
++++ b/tools/fwprep/cache.go
+@@ -209,6 +209,11 @@ var codePatches = []codePatch{
+ 	// framebuffer has 8 bits a colour in any case.
+ 	{addr: 0x1A88B49DC, phone: true, alsoPad: true, sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
+ 		words: []uint32{0x52800002}},
++	// capabilities::abs::shouldBoot (libTelephonyCapabilities): false, so that the baseband
++	// manager fakes the boot. There is no modem to load firmware into (kernel/modem.h); with
++	// true it looks for that firmware, finds no path and calls the baseband dead. mov w0, #0; ret.
++	{addr: 0x1CDF873B0, cpuSubcache: ".19", always: true, phone: true, sum: "a2373e0120bc28fcc8d52fbd976b01a7ae2860fba31113143021ca03ad10b6d8",
++		words: []uint32{0x52800000, 0xD65F03C0}},
+ 	// +[PUIImageOnDiskFormat defaultFormat]: use the framework's png
+ 	// format. The software compositor cannot display ASTC snapshots.
+ 	{addr: 0x1B409055C, cpuSubcache: ".13", sum: "bcd421e838a0c4da10dfe6fbc5722e0402ce81a3eac35dee0ded37210d008096",
 diff --git a/tools/fwprep/launchd.go b/tools/fwprep/launchd.go
 index 9446f9f8..15158f67 100644
 --- a/tools/fwprep/launchd.go
