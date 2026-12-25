@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The radio HAL (android.hardware.radio) as igsi-cellular uses it, without the framework.
-// AIDL (radio_aidl.cpp) does status and mobile data; HIDL (radio_hidl.cpp) status only.
+// AIDL in radio_aidl.cpp, HIDL (older vendors) in radio_hidl.cpp.
 #pragma once
 #include <any>
 #include <chrono>
@@ -24,14 +24,6 @@ struct SimState {
     int rat = 0;  // the HAL's RadioTechnology
     uint8_t bars = 0;
     std::string carrier;
-};
-
-struct DataCall {
-    int cid = -1;
-    std::string ifname, address, gateway;
-    int prefix = 32;
-    int mtu = 0;
-    std::vector<std::string> dns;
 };
 
 class Radio {

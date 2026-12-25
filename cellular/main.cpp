@@ -166,7 +166,7 @@ int main(int argc, char** argv) {
     const char* kind = "AIDL";
     if (!radio) {
         radio = hidlRadio();
-        kind = "HIDL, status only";
+        kind = "HIDL";
     }
     if (!radio) {
         ALOGE("no radio HAL");
