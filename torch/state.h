@@ -106,7 +106,7 @@ class State {
         Record s = {kStatusMagic, kFlagKnown, 0, 0.f};
         if (mMax <= 0) return s;
         s.flags |= kFlagHasFlash;
-        s.maxStrength = mMax;
+        s.maxStrength = std::min(mMax, 1024);  // more is no valid record (kMaxStrengthBound)
         if (mAvailable) s.flags |= kFlagAvailable;
         if (mOn) {
             s.flags |= kFlagOn;

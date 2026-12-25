@@ -27,8 +27,11 @@
 #include <system/camera_metadata.h>
 #include <unistd.h>
 
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "state.h"
 
@@ -41,9 +44,11 @@ using namespace igsi::torch;
 
 namespace {
 
-std::mutex gLock;  // gState, gCamera
+std::mutex gLock;  // gState, gCamera, gCameras, gSeen
 State gState;
 std::string gCamera;  // the camera with the LED
+std::map<std::string, int32_t> gSeen;  // until that is known: each camera's torch, as reported
+std::set<std::string> gCameras;
 int gWake = -1;
 
 void publish() {
@@ -51,16 +56,22 @@ void publish() {
     if (write(gWake, &one, sizeof(one)) < 0) ALOGE("eventfd: %s", strerror(errno));
 }
 
+// gLock held. false: a late report, not to be passed on.
+bool reported(int32_t status) {
+    using android::hardware::ICameraServiceListener;
+    if (status != ICameraServiceListener::TORCH_STATUS_NOT_AVAILABLE) {
+        return gState.changed(status == ICameraServiceListener::TORCH_STATUS_AVAILABLE_ON);
+    }
+    gState.unavailable();
+    return true;
+}
+
 class Listener : public android::hardware::BnCameraServiceListener {
     Status onTorchStatusChanged(int32_t status, const std::string& id, int32_t) override {
         {
             std::lock_guard<std::mutex> lock(gLock);
-            if (id != gCamera) return Status::ok();
-            if (status == TORCH_STATUS_NOT_AVAILABLE) {
-                gState.unavailable();
-            } else if (!gState.changed(status == TORCH_STATUS_AVAILABLE_ON)) {
-                return Status::ok();
-            }
+            if (gCamera.empty()) gSeen[id] = status;
+            if (id != gCamera || !reported(status)) return Status::ok();
         }
         publish();
         return Status::ok();
@@ -76,7 +87,11 @@ class Listener : public android::hardware::BnCameraServiceListener {
         return Status::ok();
     }
 
-    Status onStatusChanged(int32_t, const std::string&, int32_t) override { return Status::ok(); }
+    Status onStatusChanged(int32_t status, const std::string& id, int32_t) override {
+        std::lock_guard<std::mutex> lock(gLock);
+        if (status == STATUS_PRESENT) gCameras.insert(id);
+        return Status::ok();
+    }
     Status onPhysicalCameraStatusChanged(int32_t, const std::string&, const std::string&,
                                          int32_t) override {
         return Status::ok();
@@ -107,13 +122,17 @@ AttributionSourceState attribution() {
 }
 
 // The back camera with a flash, else any with one. Its strength levels; 0: no flash anywhere.
-int findFlash(const sp<ICameraService>& service,
-              const std::vector<android::hardware::CameraStatus>& cameras, std::string* id) {
+int findFlash(const sp<ICameraService>& service, std::string* id) {
+    std::set<std::string> cameras;
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        cameras = gCameras;
+    }
     int found = 0;
-    for (const auto& camera : cameras) {
+    for (const std::string& camera : cameras) {
         android::CameraMetadata m;
         const Status s = service->getCameraCharacteristics(
-                camera.cameraId, __ANDROID_API_FUTURE__,
+                camera, __ANDROID_API_FUTURE__,
                 android::content::res::CameraCompatibilityInfo(), attribution(), 0, &m);
         if (!s.isOk()) continue;
         const auto flash = m.find(ANDROID_FLASH_INFO_AVAILABLE);
@@ -123,7 +142,7 @@ int findFlash(const sp<ICameraService>& service,
         if (found && !back) continue;
         const auto levels = m.find(ANDROID_FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
         found = levels.count && levels.data.i32[0] > 1 ? levels.data.i32[0] : 1;
-        *id = camera.cameraId;
+        *id = camera;
         if (back) break;
     }
     return found;
@@ -234,7 +253,8 @@ int main(int argc, char** argv) {
     const sp<android::IBinder> binder =
             android::defaultServiceManager()->waitForService(String16("media.camera"));
     if (binder == nullptr) return 1;
-    binder->linkToDeath(sp<CameraGone>::make());
+    const auto gone = sp<CameraGone>::make();  // binder keeps only a weak reference
+    binder->linkToDeath(gone);
     const auto service = android::interface_cast<ICameraService>(binder);
 
     std::vector<android::hardware::CameraStatus> cameras;
@@ -244,12 +264,22 @@ int main(int argc, char** argv) {
         ALOGE("addListener: %s", added.toString8().c_str());
         return 1;
     }
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        for (const auto& c : cameras) gCameras.insert(c.cameraId);
+    }
+    // cameraserver may not have the HAL's cameras yet.
     std::string camera;
-    const int max = findFlash(service, cameras, &camera);
+    int max = findFlash(service, &camera);
+    for (int i = 0; max == 0 && i < 20; i++) {
+        sleep(1);
+        max = findFlash(service, &camera);
+    }
     {
         std::lock_guard<std::mutex> lock(gLock);
         gCamera = camera;
         gState.configure(max);
+        if (const auto seen = gSeen.find(camera); seen != gSeen.end()) reported(seen->second);
     }
     ALOGI("flash: camera \"%s\", %d levels", camera.c_str(), max);
 
