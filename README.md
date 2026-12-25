@@ -90,8 +90,10 @@ There is no network location: the first position can take minutes, outdoors.
 
 ## Bluetooth
 
-iOS's own Bluetooth on the phone's controller, untested on hardware. Only for the iPhone's iOS. To
-turn it off, as root, from the next start of iOS:
+iOS's own Bluetooth on the phone's controller, only for the iPhone's iOS. The controller runs and
+scans on the test phone; not yet seen working in iOS. Where it does not start, Bluetooth is on in
+iOS and finds nothing. Call audio is not carried. To turn it off, as root, from the next start of
+iOS:
 
     setprop persist.igsi.bluetooth 0
 

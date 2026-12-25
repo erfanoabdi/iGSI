@@ -161,6 +161,20 @@ run pad >/dev/null
 hasnt '--bluetooth-hci' pad
 run "" >/dev/null
 has '--bluetooth-hci /data/igsi/tmp/bluetooth.sock' iOS
+# The keychain stays with its key, and goes without it.
+keys=$t/data/root/private/var/Keychains
+mkdir -p "$keys"
+echo kept >"$keys/keychain-2.db"
+echo kept >"$keys/keychain-2.db-wal"
+run "" >/dev/null
+[ -e "$keys/keychain-2.db" ] || fail "iOS: the keychain is gone"
+mv "$t/data/aks.key" "$t/aks.key"
+run "" >/dev/null
+[ ! -e "$keys/keychain-2.db" ] && [ -e "$keys/keychain-2.db.lost" ] &&
+    [ -e "$keys/keychain-2.db-wal.lost" ] || fail "iOS: a keychain without its key is left"
+run "" >/dev/null
+[ ! -e "$keys/keychain-2.db.lost.lost" ] || fail "iOS: a lost keychain is moved again"
+mv "$t/aks.key" "$t/data/aks.key"
 [ ! -L "$t/data/volume.sock" ] || fail "iOS: another system's volume.sock is left"
 job=$t/data/root/private/var/jb/Library/LaunchDaemons/dev.igsi.ambient.plist
 export AOD STANDBY BUTTON
