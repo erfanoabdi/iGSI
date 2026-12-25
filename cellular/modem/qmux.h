@@ -130,6 +130,9 @@ class Control {
             }
             case 0x0026:  // set data format
             case 0x0027:  // sync
+            case 0x0028:  // set event report
+            case 0x0029:  // set power save configuration
+            case 0x002a:  // set power save mode
                 result(r.tlvs);
                 break;
             default:
