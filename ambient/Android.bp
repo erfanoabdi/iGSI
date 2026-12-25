@@ -13,6 +13,18 @@ cc_binary {
     ],
 }
 
+cc_binary {
+    name: "igsi-usdz",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["usdz.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
+
 sh_binary {
     name: "igsi-ambient-prepare",
     src: "prepare.sh",
@@ -20,13 +32,23 @@ sh_binary {
     system_ext_specific: true,
     required: [
         "igsi-ambient",
+        "igsi-action-button-scene",
         "igsi-gestalt",
+        "igsi-usdz",
     ],
 }
 
 prebuilt_etc {
     name: "igsi-ambient",
     src: "prebuilt/igsi-ambient",
+    sub_dir: "igsi",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "igsi-action-button-scene",
+    src: "model/action-button.usda",
+    filename: "action-button.usda",
     sub_dir: "igsi",
     system_ext_specific: true,
 }
