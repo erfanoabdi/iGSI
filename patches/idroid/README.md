@@ -85,9 +85,16 @@ wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
 Not working yet:
 - iOS shows the full keyboard instead of the number pad. The kind is stored right
   (`systembag.kb`: keyboardType 0, simpleType 1); SpringBoard never reads that file, though it
-  does get the passcode generation (selector 31). Next: the `userKeybagOpaqueData` request to
-  usermanagerd, which answers from the user session or migrates from `systembag.kb`.
-- Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up).
+  does get the passcode generation (selector 31). It asks usermanagerd
+  (`userKeybagOpaqueData`), which only answers from the user session in memory. That is filled
+  at usermanagerd's start from `systembag.kb`'s OpaqueStuff (unless DEVICECONFIG is 1; here the
+  saved value is 0) or by `setUserKeybagOpaqueData`, which ManagedConfiguration does not call.
+  Next, on a device: whether usermanagerd reaches that step at start with a passcode saved
+  (its log, or `MKBUserSessionKeybagOpaqueData` in `usersession.kb`).
+- Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up). Fixed in
+  the patch, host tests only, not run on a device: LocalAuthentication allows removal only when
+  the biometrics policy fails as "not enrolled" or "not available", and we named the passcode as
+  that policy's requirement.
 
 ## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
 
