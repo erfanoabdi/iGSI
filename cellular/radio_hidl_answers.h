@@ -254,6 +254,7 @@ struct Response : stubs::HidlResponse {
     Return<void> dialResponse(const Info& i) override { return ok(i, Done{}); }
     Return<void> acceptCallResponse(const Info& i) override { return ok(i, Done{}); }
     Return<void> hangupConnectionResponse(const Info& i) override { return ok(i, Done{}); }
+    Return<void> setMuteResponse(const Info& i) override { return ok(i, Done{}); }
     Return<void> sendSmsResponse(const Info& i, const V1_0::SendSmsResult& v) override {
         return ok(i, v);
     }

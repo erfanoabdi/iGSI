@@ -84,7 +84,11 @@ bool apnFor(Radio& radio, int slot, Apn* out) {
 // For audio/, which switches the phone to a call's sound.
 void setInCall(bool in) {
     static int said = -1;
-    if (in != said) SetProperty("igsi.call", in ? "1" : "0");
+    if (in != said) {
+        // A call starts and ends unmuted: CommCenter's next mute says otherwise.
+        if (!in) SetProperty("igsi.call.mute", "0");
+        SetProperty("igsi.call", in ? "1" : "0");
+    }
     said = in;
     // The CPU stays up: iOS is what runs the call. Ends by itself should this process.
     if (in) android::base::WriteStringToFile("igsi-call 15000000000", "/sys/power/wake_lock");
@@ -276,6 +280,8 @@ int main(int argc, char** argv) {
     if (!print) {
         igsi::modem::setBackend(radio.get());
         igsi::modem::setWake(events.changed);
+        igsi::modem::setMuteListener(
+                [](bool muted) { SetProperty("igsi.call.mute", muted ? "1" : "0"); });
         igsi::modem::start();
     }
 
@@ -314,6 +320,12 @@ int main(int argc, char** argv) {
             for (int i = 0; i < radio->slots(); i++) {
                 for (const auto& c : sims[i].calls) inCall |= callHasSound(c.state);
             }
+            static bool wasInCall = false;
+            // The modem's mute must not outlive its call.
+            if (wasInCall && !inCall) {
+                for (int i = 0; i < radio->slots(); i++) radio->setMute(i, false);
+            }
+            wasInCall = inCall;
             setInCall(inCall);
             data.step(*radio, sims, igsi::modem::dataWish(), inCall);
             igsi::modem::Phone phone;

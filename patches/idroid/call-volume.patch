@@ -1,0 +1,74 @@
+audio: the call volume to the host
+
+The volume keys in a call set the level iOS keeps for the category PhoneCall, which the host
+never heard of: the driver only read the media volume. Report that level too, on the same link
+as 2 + level, which ikernel passes on unchanged. igsi-audio tells the two apart.
+
+diff --git a/guest/audio/idroid_audio.c b/guest/audio/idroid_audio.c
+index 6637c452..9b3dcc2e 100644
+--- a/guest/audio/idroid_audio.c
++++ b/guest/audio/idroid_audio.c
+@@ -262,13 +262,14 @@ static void* volume_reader(void* arg) {
+ #define kVolumeDeviceKey CFSTR("Speaker~Speaker")
+ #define kVolumeValueKey CFSTR("Audio/Video")
+ 
+-static float system_volume(void) {
++// A category's level on the speaker: the media's, or that of calls.
++static float category_volume(CFStringRef category) {
+   CFPropertyListRef volumes = CFPreferencesCopyAppValue(CFSTR("volumes"), kVolumeDomain);
+   float out = -1;
+   if (volumes && CFGetTypeID(volumes) == CFDictionaryGetTypeID()) {
+     CFTypeRef device = CFDictionaryGetValue(volumes, kVolumeDeviceKey);
+     if (device && CFGetTypeID(device) == CFDictionaryGetTypeID()) {
+-      CFTypeRef value = CFDictionaryGetValue(device, kVolumeValueKey);
++      CFTypeRef value = CFDictionaryGetValue(device, category);
+       if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {
+         double d = -1;
+         if (CFNumberGetValue(value, kCFNumberFloat64Type, &d)) out = (float)d;  // the plist's precision
+@@ -279,6 +280,8 @@ static float system_volume(void) {
+   return out;
+ }
+ 
++static float system_volume(void) { return category_volume(kVolumeValueKey); }
++
+ // Setting it is MediaExperience's too: the preference file alone is mediaserverd's to write.
+ static id gAVController;
+ static bool gAVTried;
+@@ -313,6 +316,22 @@ static void haptic_retry(void) {
+   pthread_mutex_unlock(&gLock);
+ }
+ 
++// In a call the volume keys set the level of the category PhoneCall, not the media's. Its record
++// carries 2 + level, so that ikernel passes it on as any volume and the host tells the two apart.
++// The media level follows it: ikernel replays the last record to a host that comes back.
++#define kCallVolumeBase 2.0f
++static float gCallVolume = -1;  // what was reported last
++
++static void call_volume_poll(void) {
++  const float v = category_volume(CFSTR("PhoneCall"));
++  if (v < 0 || v > 1) return;  // none stored before the first call
++  const float d = v > gCallVolume ? v - gCallVolume : gCallVolume - v;
++  if (gCallVolume >= 0 && d <= 0.002f) return;
++  gCallVolume = v;
++  volume_report(kCallVolumeBase + v);
++  if (gVolume >= 0) volume_report(gVolume);
++}
++
+ // Half a second's pace: the HUD and the players change it, no notification comes to a HAL
+ // plug-in.
+ static void* volume_reader(void* arg) {
+@@ -348,12 +367,12 @@ static void* volume_reader(void* arg) {
+       nanosleep(&ts, NULL);
+     }
+     float v = system_volume();
+-    if (v < 0) continue;
+     float d = v > gVolume ? v - gVolume : gVolume - v;
+-    if (gVolume < 0 || d > 0.002f) {
++    if (v >= 0 && (gVolume < 0 || d > 0.002f)) {
+       gVolume = v;
+       volume_report(v);  // the phone follows
+     }
++    call_volume_poll();
+   }
+   return NULL;
+ }

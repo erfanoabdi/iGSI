@@ -160,6 +160,19 @@ struct Link {
 }  // namespace
 
 int main() {
+    // A telephoto camera's still, to the size the guest was told.
+    {
+        const uint8_t luma[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+        const uint8_t chroma[8] = {60, 200, 60, 200, 60, 200, 60, 200};
+        const Picture small{luma, chroma, chroma + 1, 4, 1, 4, 2, 4, 2, 4, 4, 90};
+        std::vector<uint8_t> out, scratch;
+        const Picture big = scale_picture(small, 8, 8, out, scratch);
+        if (big.width != 8 || big.height != 8 || big.rotation != 90 || big.u_pixel != 1 ||
+            out.size() != 96 || big.y[63] != 9 || big.u[15] != 60 || big.v[15] != 200) {
+            fprintf(stderr, "scale_picture\n");
+            return 1;
+        }
+    }
     // The copy, byte for byte against the stream's: every rotation and chroma layout, cut at
     // the sides and at top and bottom, into padded rows.
     for (int rotation : {0, 90, 180, 270}) {

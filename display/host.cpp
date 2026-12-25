@@ -8,7 +8,7 @@
 // a watch's crown is turned by the volume keys.
 //
 // The sensors iOS asks for go the same way (sensors/), as do external keyboards, mice,
-// trackpads, pens and controllers, and a Mac's cursor comes back (input/).
+// trackpads, touchscreens, pens and controllers, and a Mac's cursor comes back (input/).
 // An external screen mirrors the phone's, and takes its sound (extdisplay/).
 //
 //   igsi-display [--socket PATH] [--z N]
@@ -570,20 +570,31 @@ bool lowPower() {
     return gLowPower;
 }
 
+// Presses the side button if iOS shows its Always-On display; true if it does.
+bool wake(uint64_t nanos) {
+    if (!lowPower()) return false;
+    static std::atomic<uint64_t> pressed{0};
+    // Once while iOS is on its way: a second press would lock it again.
+    if (nanos > pressed && nanos - pressed > 2000000000) {  // two threads' events
+        pressed = nanos;
+        tapKey(0x0C, 0x30);
+    }
+    return true;
+}
+
+bool dark() {
+    std::lock_guard<std::mutex> hold(gPowerLock);
+    return !gPowered;
+}
+
 // Under an iPhone's Always-On display the touchscreen only says that it was tapped, and that
 // turns the display on. iOS given the touches instead acts on them and stays dimmed: a swipe
 // unlocks into a dark home screen. So a finger that goes down there presses the side button,
 // which wakes iOS, and is not passed on. True for such a finger, until it lifts.
 bool wakingTouch(Finger& f, uint64_t nanos) {
-    static uint64_t pressed = 0;
     if (!f.waking) {
-        if (!f.down || f.sent || !lowPower()) return false;
+        if (!f.down || f.sent || !wake(nanos)) return false;
         f.waking = true;
-        // Once while iOS is on its way: a second press would lock it again.
-        if (nanos - pressed > 2000000000) {
-            pressed = nanos;
-            tapKey(0x0C, 0x30);
-        }
     }
     if (!f.down) f.waking = false;
     return true;
@@ -710,6 +721,7 @@ void inputLoop() {
         if (poll(fds.data(), fds.size(), -1) < 0) continue;
         for (size_t i = 0; i < fds.size(); i++) {
             if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                close(fds[i].fd);
                 fds[i].fd = -1;  // the device went
                 continue;
             }
@@ -818,8 +830,10 @@ int main(int argc, char** argv) {
         _exit(0);
     }).detach();
     igsi::sensors::start(gWidth, gHeight, sendVariable);
-    igsi::input::start(gSystem, gWidth, gHeight, sendVariable,
-                       [] { return gPictureSize.load(); });
+    igsi::input::start(
+            gSystem, gWidth, gHeight, sendVariable, [] { return gPictureSize.load(); },
+            igsi::extdisplay::locate, // The phone's own touchscreen says nothing in the dark; a monitor's goes on.
+            [](uint64_t nanos) { return dark() || (is("") && wake(nanos)); });
     igsi::extdisplay::start(gClient, gRoot);
     std::thread(panelLink, path).detach();
     if (is("")) std::thread(watchGuest).detach();

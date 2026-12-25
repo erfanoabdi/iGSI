@@ -94,8 +94,8 @@ void power() {
 // Lays the mirror out on the screen (g.lock held).
 void apply() {
     if (g.display == nullptr || g.source.isEmpty()) return;
-    const int turns = quarterTurns(g.turned, g.orientation);
-    const Box b = place(g.source.getWidth(), g.source.getHeight(), turns & 1, g.width, g.height);
+    const auto [b, turns] = view(g.source.getWidth(), g.source.getHeight(), g.turned, g.orientation,
+                                 g.width, g.height);
     Transaction t;
     t.setDisplayLayerStack(g.display, kStack);
     t.setDisplayProjection(g.display, static_cast<ui::Rotation>(turns), g.source,
@@ -240,6 +240,15 @@ void picture(const Rect& on_screen, bool turned) {
     g.source = on_screen;
     g.turned = turned;
     apply();
+}
+
+bool locate(float u, float v, float* x, float* y) {
+    std::lock_guard<std::mutex> hold(g.lock);
+    if (g.display == nullptr || g.source.isEmpty()) return false;
+    unproject(view(g.source.getWidth(), g.source.getHeight(), g.turned, g.orientation, g.width,
+                   g.height),
+              g.width, g.height, u, v, x, y);
+    return true;
 }
 
 void screen(bool on) {

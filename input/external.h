@@ -12,9 +12,12 @@ namespace igsi::input {
 bool claims(int fd, const char* system);
 
 // `send` takes whole records to the panel link; `picture` is iOS's picture's size as
-// width << 32 | height, 0 before there is one.
+// width << 32 | height, 0 before there is one. `external` gives a point of the external screen
+// (0..1 each way) as a fraction of iOS's picture on it, outside 0..1 beside it; false with no
+// external screen. `wakes`: core.h.
 void start(const char* system, int screenWidth, int screenHeight,
-           void (*send)(const void* records, size_t size), uint64_t (*picture)());
+           void (*send)(const void* records, size_t size), uint64_t (*picture)(),
+           bool (*external)(float u, float v, float* x, float* y), bool (*wakes)(uint64_t nanos));
 
 // The panel link's: it began, it ended, or a header came that may be for a device.
 void connected();

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "audio.h"
 #include "data.h"
 #include "dms.h"
 #include "pds.h"
@@ -376,6 +377,37 @@ static void mobileData() {
     assert(told.size() == 1 && told[0].message.id == 0x26 && find(told[0].message.tlvs, 0x10) == Bytes{0});
 }
 
+// CommCenter's audio client: the mute button, and an answer to everything else.
+static void audio() {
+    Message request;
+    request.service = kAudio;
+    request.client = 1;
+    std::optional<bool> mute;
+    auto ask = [&](uint16_t id, const Bytes& tlvs) {
+        request.id = id;
+        request.tlvs = tlvs;
+        const Message r = answerAudio(request, &mute);
+        assert(r.service == kAudio && r.client == 1 && r.id == id);
+        return find(r.tlvs, 0x02);
+    };
+    const Bytes done{0, 0, 0, 0};
+    assert(ask(0x003b, {1, 1, 0, 1}) == done && mute == true);
+    assert(ask(0x003b, {1, 1, 0, 0}) == done && mute == false);
+    assert(ask(0x003b, {}) != done && !mute);
+    assert(ask(0x0020, {0x10, 4, 0, 1, 0, 0, 0}) == done && !mute);
+    assert(ask(0x0099, {}) != done && !mute);
+
+    // The service is offered: CommCenter asks for no client of one that is not listed.
+    Control control;
+    request.service = kCtl;
+    request.id = 0x0021;
+    request.tlvs.clear();
+    const Bytes list = find(control.answer(request).tlvs, 0x01);
+    bool there = false;
+    for (size_t i = 1; i + 5 <= list.size(); i += 5) there |= list[i] == kAudio;
+    assert(there);
+}
+
 int main() {
     // CTL get client id for DMS, transaction 3.
     const Bytes request{1, 0x0f, 0, 0, 0, 0, 0, 3, 0x22, 0, 4, 0, 1, 1, 0, 2};
@@ -425,6 +457,7 @@ int main() {
     assert(find(pds(0x20), 0x01) == (Bytes{1, 2}));
     pds(0x21, {1, 1, 0, 0});
     assert(find(pds(0x20), 0x01) == (Bytes{1, 1}));
+    audio();
     services();
     files();
     pins();

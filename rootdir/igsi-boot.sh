@@ -106,7 +106,10 @@ prepare() {
         # the launch daemons of the bootstrap's packages, taken out again without it.
         packages=
         ! jailbroken || packages=-packages
-        $B/fwprep job -root $H/root -island-fill no -lockscreen yes $packages
+        # -carplay: the iPhone's CarPlay daemons, which iOS starts for a head unit. Should that
+        # fail, the rest of the job's work must still be done (GuestFiles.java).
+        $B/fwprep job -root $H/root -island-fill no -lockscreen yes -carplay $packages ||
+            $B/fwprep job -root $H/root -island-fill no -lockscreen yes $packages
         ;;
     pad)
         # The video encoders' cache patch is the phone's alone (GuestFiles.java).

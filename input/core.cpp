@@ -169,6 +169,10 @@ std::string uuidOf(const Caps& c, int kind, int n) {
 uint32_t roles(const Caps& c, const std::string& system) {
     if (system == "watch") return 0;  // the app gives a watch none of these
     const bool mac = system == "mac";
+    // A touchscreen that was plugged in; a TV's remote works by any (igsi-display's own loop).
+    const bool screen = c.props[INPUT_PROP_DIRECT] && !c.keys[BTN_TOOL_PEN] &&
+                        (c.abs[ABS_MT_POSITION_X] || (c.keys[BTN_TOUCH] && c.abs[ABS_X]));
+    if (screen && external(c)) return system == "tv" ? 0 : kTouchscreen;
     // The phone's screen and buttons are never taken, whatever else their node claims to be.
     if (c.props[INPUT_PROP_DIRECT] && c.abs[ABS_MT_POSITION_X]) return 0;
     if (!external(c) &&
@@ -220,9 +224,11 @@ struct Device {
     uint32_t mouseKeys = 0, mouseSent = 0, buttonCount = 5;
     int dx = 0, dy = 0, wheel = 0, hwheel = 0;
 
-    // Trackpads: the node's contacts, and which of ikernel's two each is.
+    // Trackpads and touchscreens: the node's contacts, and which of ikernel's each is (two of
+    // a trackpad's, five of a screen's).
     struct Contact {
         bool down = false, changed = false;
+        bool ignored = false;  // a screen's: it began beside the picture, or only woke iOS
         int x = 0, y = 0;
         int finger = -1;
         float nx = 0, ny = 0;
@@ -329,10 +335,29 @@ void Hub::add(int id, const Caps& caps) {
     d.roles = roles(caps, mSystem);
     if (!d.roles) return;
     for (int i = 0; i < ABS_CNT; i++) d.raw[i] = caps.info[i].value;
+    d.mtSlot = caps.info[ABS_MT_SLOT].value;  // the slot the next events are about
     mDevices.emplace(id, std::move(owned));
 
+    // A touch controller's HID descriptor often has a keyboard nobody types on: announced, iOS
+    // would take away the on-screen keyboard. So one that is part of a touchscreen is a
+    // keyboard from its first key on (hidKey).
+    auto together = [](const Device& a, const Device& b) {
+        return !a.caps.phys.empty() && sibling(a.caps) == sibling(b.caps);
+    };
+    if (d.roles & kTouchscreen) {
+        for (auto& [other, o] : mDevices) {
+            if (!(o->roles & kKeyboard) || o->slot[kKeyboardSlot] < 0 || !together(d, *o)) continue;
+            releaseKeys(*o);
+            announce(kKeyboardSlot, o->slot[kKeyboardSlot], nullptr);
+            o->slot[kKeyboardSlot] = -1;
+        }
+    }
     if (d.roles & kKeyboard) {
-        if (!mac() && claimSlot(d, kKeyboardSlot)) announce(kKeyboardSlot, d.slot[kKeyboardSlot], &d);
+        bool screen = false;
+        for (auto& [other, o] : mDevices) screen |= (o->roles & kTouchscreen) && together(d, *o);
+        if (!screen && !mac() && claimSlot(d, kKeyboardSlot)) {
+            announce(kKeyboardSlot, d.slot[kKeyboardSlot], &d);
+        }
     }
     if (d.roles & (kMouse | kTrackpad)) {
         // A typing keyboard's mouse interface appears to iOS only once it is used.
@@ -402,7 +427,11 @@ void Hub::disconnected() {
         d->held.clear();
         d->mouseKeys = d->mouseSent = d->click = 0;
         d->clickHeld = d->clicked = d->inRange = d->touching = false;
-        for (auto& c : d->contacts) c.finger = -1, c.changed = c.down;
+        for (auto& c : d->contacts) {
+            c.finger = -1;
+            c.changed = c.down;
+            c.ignored = c.down && (d->roles & kTouchscreen);  // its down went to the old link
+        }
         padReset(*d);
         if (d->roles & kGamepad) mHost->rumble(id, 0, 0, 0);
     }
@@ -417,6 +446,7 @@ void Hub::drop(Device& d) {
         buttons(d, 0, 0, 0, 0, 0, 0);
     }
     if (d.roles & kTrackpad) trackpadCancel(d);
+    if (d.roles & kTouchscreen) touchCancel(d);
     if (d.roles & kPen) penCancel(d);
     if (d.slot[kPadSlot] >= 0) {
         padReset(d);
@@ -453,6 +483,10 @@ void Hub::feedback(const uint32_t h[4]) {
 // A key of a keyboard's, to iOS as that keyboard's, to macOS as its own.
 void Hub::hidKey(Device& d, uint32_t usage, bool down, uint64_t nanos) {
     const uint32_t page = usage >> 16, id = usage & 0xffff;
+    if (!mac() && down && (d.roles & kKeyboard) && d.slot[kKeyboardSlot] < 0 &&
+        claimSlot(d, kKeyboardSlot)) {
+        announce(kKeyboardSlot, d.slot[kKeyboardSlot], &d);
+    }
     if (!mac() && d.slot[kKeyboardSlot] >= 0) {
         Packet p(nanos);
         p.put({kKeyboardKey, uint32_t(d.slot[kKeyboardSlot]), page, id, down});
@@ -622,6 +656,82 @@ void Hub::trackpadCancel(Device& d) {
     p.send(mHost);
 }
 
+// ---- touchscreens ----
+//
+// One that was plugged in: its touches are iOS's own ('IDTC'), placed where the external screen
+// shows iOS's picture. An iPhone takes five fingers, and its own screen counts from 0 up.
+
+int Hub::freeFinger() const {
+    for (int finger : {3, 2, 1, 0, 4}) {  // 4 is also a pen's tip
+        bool used = false;
+        for (const auto& [id, o] : mDevices) {
+            used |= finger == int(kFinger) && (o->roles & kPen) && o->touching;
+            if (!(o->roles & kTouchscreen)) continue;
+            for (const auto& c : o->contacts) used |= c.finger == finger;
+        }
+        if (!used) return finger;
+    }
+    return -1;
+}
+
+void Hub::touchSync(Device& d, uint64_t nanos) {
+    const Caps& caps = d.caps;
+    const bool mt = caps.abs[ABS_MT_POSITION_X];
+    const input_absinfo& ax = caps.info[mt ? ABS_MT_POSITION_X : ABS_X];
+    const input_absinfo& ay = caps.info[mt ? ABS_MT_POSITION_Y : ABS_Y];
+    if (ax.maximum <= ax.minimum || ay.maximum <= ay.minimum) return;
+    Packet p(nanos);
+    bool any = false;
+    for (auto& c : d.contacts) {
+        if (!c.changed) continue;
+        c.changed = false;
+        const bool starts = c.down && c.finger < 0 && !c.ignored;
+        if (starts && !mac() && mHost->wakes(nanos)) c.ignored = true;
+        if (c.ignored || (!c.down && c.finger < 0)) {
+            c.ignored &= c.down;
+            continue;
+        }
+        float x = c.nx, y = c.ny;
+        int turns = 0;
+        bool inside = false;
+        const bool placed = mHost->screenToPicture(true, unit(ax, c.x), unit(ay, c.y), &x, &y,
+                                                   &turns, &inside);
+        uint32_t phase = 1;
+        if (starts) {
+            if (placed && inside) c.finger = freeFinger();
+            if (c.finger < 0) {
+                c.ignored = true;
+                continue;
+            }
+            phase = 0;
+        } else if (!c.down) {
+            phase = 2;
+        }
+        if (placed) c.nx = x, c.ny = y;
+        if (mac()) {  // macOS has no touchscreen: the first finger is its pointer, held down
+            if (c.finger == 3) penPointer(d, c.down ? 1 : 0, c.nx, c.ny, nanos);
+        } else {
+            p.put({kTouch, uint32_t(c.finger), phase, bitsOf(c.nx), bitsOf(c.ny)});
+            any = true;
+        }
+        if (!c.down) c.finger = -1;
+    }
+    if (any) p.send(mHost);
+}
+
+void Hub::touchCancel(Device& d) {
+    Packet p;
+    for (auto& c : d.contacts) {
+        if (c.finger >= 0 && !mac()) {
+            p.put({kTouch, uint32_t(c.finger), 3, bitsOf(c.nx), bitsOf(c.ny)});
+        }
+        c.down = c.changed = c.ignored = false;
+        c.finger = -1;
+    }
+    p.send(mHost);
+    if (mac() && d.mouseSent) penPointer(d, 0, d.penX, d.penY, 0);
+}
+
 // ---- controllers ----
 
 void Hub::padReset(Device& d) {
@@ -728,7 +838,11 @@ void Hub::penSync(Device& d, uint64_t nanos) {
         x = unit(c.info[ABS_X], d.raw[ABS_X]);
         y = unit(c.info[ABS_Y], d.raw[ABS_Y]);
         // A pen on the screen is where it looks; a tablet of its own spans iOS's picture.
-        if (c.props[INPUT_PROP_DIRECT] && !mHost->screenToPicture(x, y, &x, &y, &turns)) return;
+        bool inside;
+        if (c.props[INPUT_PROP_DIRECT] &&
+            !mHost->screenToPicture(external(c), x, y, &x, &y, &turns, &inside)) {
+            return;
+        }
     }
     const bool click = d.pen.button(nanos, d.stylusButton, touch);
     const bool enter = range && !d.inRange, down = touch && !d.touching;
@@ -851,6 +965,12 @@ void Hub::event(int id, const input_event& e) {
             else if (e.code == BTN_STYLUS || e.code == BTN_STYLUS2) d.stylusButton = down;
         } else if (d.roles & kTrackpad) {
             if (e.code == BTN_LEFT) d.clickHeld = down;
+        } else if (d.roles & kTouchscreen) {
+            // A screen without multitouch says when its one finger is down with BTN_TOUCH.
+            if (e.code == BTN_TOUCH && !d.caps.abs[ABS_MT_POSITION_X]) {
+                d.contacts[0].down = down;
+                d.contacts[0].changed = true;
+            }
         } else if ((d.roles & kMouse) && e.code >= BTN_LEFT && e.code <= BTN_TASK) {
             const uint32_t bit = 1u << (e.code - BTN_LEFT);
             d.mouseKeys = down ? d.mouseKeys | bit : d.mouseKeys & ~bit;
@@ -865,7 +985,13 @@ void Hub::event(int id, const input_event& e) {
         else if (e.code == REL_HWHEEL) d.hwheel += e.value;
     } else if (e.type == EV_ABS && e.code < ABS_CNT) {
         d.raw[e.code] = e.value;
-        if (!(d.roles & kTrackpad)) return;
+        if (!(d.roles & (kTrackpad | kTouchscreen))) return;
+        if ((d.roles & kTouchscreen) && !d.caps.abs[ABS_MT_POSITION_X]) {
+            if (e.code != ABS_X && e.code != ABS_Y) return;
+            (e.code == ABS_X ? d.contacts[0].x : d.contacts[0].y) = e.value;
+            d.contacts[0].changed = true;
+            return;
+        }
         if (e.code == ABS_MT_SLOT) {
             d.mtSlot = e.value;
             return;
@@ -880,6 +1006,7 @@ void Hub::event(int id, const input_event& e) {
     } else if (e.type == EV_SYN && e.code == SYN_REPORT) {
         if (d.roles & kMouse) mouseSync(d, nanos);
         if (d.roles & kTrackpad) trackpadSync(d, nanos);
+        if (d.roles & kTouchscreen) touchSync(d, nanos);
         if (d.slot[kPadSlot] >= 0) padSync(d, nanos, false);
         if (d.roles & kPen) penSync(d, nanos);
     }

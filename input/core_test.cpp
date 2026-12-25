@@ -44,9 +44,16 @@ struct Sink : Host {
         }
     }
     bool pictureSize(uint32_t* w, uint32_t* h) override { return *w = 1170, *h = 2532, true; }
-    bool screenToPicture(float u, float v, float* x, float* y, int* turns) override {
-        return *x = u, *y = v, *turns = 0, true;
+    bool asleep = false;
+    // The picture covers the middle half of the screen's width.
+    bool screenToPicture(bool external, float u, float v, float* x, float* y, int* turns,
+                         bool* inside) override {
+        if (external) u = u * 2 - 0.5f;
+        *inside = u >= 0 && u <= 1;
+        *x = u < 0 ? 0 : u > 1 ? 1 : u;
+        return *y = v, *turns = 0, true;
     }
+    bool wakes(uint64_t) override { return asleep; }
     void leds(int, uint32_t mask) override { led = mask; }
     void rumble(int, uint16_t s, uint16_t w, uint16_t) override { strong = s, weak = w; }
     std::vector<std::vector<uint32_t>> take() {
@@ -266,6 +273,90 @@ static void testPen() {
     EXPECT(r.size() == 2 && r[0][0] == id("IDMD") && r[1][0] == id("IDTC") && r[1][1] == 4 && r[1][2] == 0);
 }
 
+// A monitor's touch controller, as an ELAN reports itself: four nodes of one interface.
+static Caps screen() {
+    Caps c;
+    c.bus = 3, c.vendor = 0x04f3, c.name = "Screen", c.phys = "usb-3.4/input0";
+    c.keys[BTN_TOUCH] = c.props[INPUT_PROP_DIRECT] = true;
+    range(c, ABS_X, 0, 999), range(c, ABS_Y, 0, 999), range(c, ABS_MT_SLOT, 0, 9);
+    range(c, ABS_MT_POSITION_X, 0, 999), range(c, ABS_MT_POSITION_Y, 0, 999);
+    range(c, ABS_MT_TRACKING_ID, 0, 65535);
+    return c;
+}
+
+static void finger(Hub& h, int slot, int tracking, int x = -1, int y = -1) {
+    ev(h, 1, EV_ABS, ABS_MT_SLOT, slot);
+    if (tracking != -2) ev(h, 1, EV_ABS, ABS_MT_TRACKING_ID, tracking);
+    if (x >= 0) ev(h, 1, EV_ABS, ABS_MT_POSITION_X, x);
+    if (y >= 0) ev(h, 1, EV_ABS, ABS_MT_POSITION_Y, y);
+    syn(h, 1);
+}
+
+static void testTouchscreen() {
+    Caps panel = screen();
+    panel.bus = 0x1c, panel.phys = "panel_ts/input0";
+    EXPECT(roles(screen(), "") == kTouchscreen && roles(panel, "") == 0);
+    EXPECT(roles(screen(), "tv") == 0 && roles(screen(), "watch") == 0);
+
+    Sink s;
+    Hub h("", false, &s);
+    h.add(1, screen());
+    finger(h, 0, 7, 500, 250);
+    auto r = s.take();
+    EXPECT(r.size() == 1 && r[0][0] == id("IDTC") && r[0][1] == 3 && r[0][2] == 0);
+    EXPECT(f(r[0][3]) == 0.5f && f(r[0][4]) == 0.25f);
+    // A second finger; the first drifts into the bar and stays at the picture's edge.
+    finger(h, 1, 8, 500, 500), finger(h, 0, -2, 10);
+    r = s.take();
+    EXPECT(r.size() == 2 && r[0][1] == 2 && r[0][2] == 0 && r[1][1] == 3 && r[1][2] == 1);
+    EXPECT(f(r[1][3]) == 0);
+    finger(h, 0, -1), finger(h, 1, -1);
+    r = s.take();
+    EXPECT(r.size() == 2 && r[0][2] == 2 && r[1][2] == 2);
+    // Beside the picture: nothing, also once it moves onto it.
+    finger(h, 0, 9, 10, 10), finger(h, 0, -2, 500), finger(h, 0, -1);
+    EXPECT(s.take().empty());
+    // Unplugged while down: cancelled.
+    finger(h, 0, 10, 500);
+    s.take();
+    h.remove(1);
+    r = s.take();
+    EXPECT(r.size() == 1 && r[0][0] == id("IDTC") && r[0][2] == 3);
+
+    // On the Always-On display a touch only wakes.
+    h.add(1, screen());
+    s.asleep = true;
+    finger(h, 0, 11, 500, 500), finger(h, 0, -2, 600), finger(h, 0, -1);
+    EXPECT(s.take().empty());
+    s.asleep = false;
+
+    // Events lost: the finger is let go, and nothing until the next report.
+    finger(h, 0, 12, 500, 500);
+    s.take();
+    ev(h, 1, EV_SYN, SYN_DROPPED, 0), syn(h, 1);
+    r = s.take();
+    EXPECT(r.size() == 1 && r[0][2] == 3);
+}
+
+// The keyboard of a touch controller's is one only once it types.
+static void testScreenKeyboard() {
+    Caps k = keyboard();
+    k.phys = screen().phys;
+    for (int screenFirst = 0; screenFirst < 2; screenFirst++) {
+        Sink s;
+        Hub h("", false, &s);
+        if (screenFirst) h.add(1, screen());
+        h.add(2, k);
+        if (!screenFirst) h.add(1, screen());
+        auto r = s.take();
+        // Never announced, or announced and taken back.
+        EXPECT(screenFirst ? r.empty() : r.size() == 2 && r[1][2] == 0 && r[1][3] == 0);
+        ev(h, 2, EV_KEY, KEY_A, 1);
+        r = s.take();
+        EXPECT(r.size() == 2 && r[0][0] == id("IDKB") && r[1][0] == id("IDKK"));
+    }
+}
+
 int main() {
     testRoles();
     testKeyboard();
@@ -275,6 +366,8 @@ int main() {
     testPad();
     testTrackpad();
     testPen();
+    testTouchscreen();
+    testScreenKeyboard();
     printf(gFailed ? "%d failed\n" : "all passed\n", gFailed);
     return gFailed != 0;
 }

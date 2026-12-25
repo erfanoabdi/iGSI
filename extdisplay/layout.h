@@ -41,6 +41,31 @@ inline Box place(int width, int height, bool turned, int screenWidth, int screen
     return {left, top, left + int(w), top + int(h)};
 }
 
+// The projection of the picture on an external screen: where it goes, and how far turned.
+struct View {
+    Box box;
+    int turns;
+};
+inline View view(int width, int height, bool turned, int orientation, int screenWidth,
+                 int screenHeight) {
+    const int turns = quarterTurns(turned, orientation);
+    return {place(width, height, turns & 1, screenWidth, screenHeight), turns};
+}
+
+// The projection backwards, for a touch on the external screen: a point of the screen (0..1
+// each way) as a fraction of what the picture covers on the phone's screen, outside 0..1 in
+// the bars.
+inline void unproject(const View& view, int screenWidth, int screenHeight, float u, float v,
+                      float* x, float* y) {
+    const float px = u * screenWidth, py = v * screenHeight;
+    float across = px, down = py;  // in the projection's space
+    if (view.turns == 1) across = py, down = screenWidth - px;
+    if (view.turns == 2) across = screenWidth - px, down = screenHeight - py;
+    if (view.turns == 3) across = screenHeight - py, down = px;
+    *x = (across - view.box.left) / (view.box.right - view.box.left);
+    *y = (down - view.box.top) / (view.box.bottom - view.box.top);
+}
+
 struct Panel {
     int width, height, ppi;
 };

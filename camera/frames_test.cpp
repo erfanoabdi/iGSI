@@ -48,6 +48,20 @@ int main() {
     CHECK(max_guest_zoom(1.0f, 10.0f) == 10.0f);
     CHECK(max_guest_zoom(1.0f, 0.0f) == 1.0f);
 
+    // A 3x and a 5x lens.
+    std::vector<TeleStep> tele = {{3.0f, true}, {5.0f, true}};
+    CHECK(pick_tele(tele, 0, -1) == -1 && pick_tele(tele, 2.9f, -1) == -1);
+    CHECK(pick_tele(tele, 3.0f, -1) == 0 && pick_tele(tele, 2.9f, 0) == 0);
+    CHECK(pick_tele(tele, 2.8f, 0) == -1);
+    CHECK(pick_tele(tele, 6.0f, -1) == 1 && pick_tele(tele, 4.8f, 1) == 1);
+    CHECK(pick_tele(tele, 4.8f, 0) == 0 && pick_tele(tele, 4.0f, 1) == 0);
+    tele[1].usable = false;
+    CHECK(pick_tele(tele, 6.0f, 1) == 0);
+    CHECK((same_shape(sizes, {4096, 3072}, {1920, 1440}) == Size{4096, 3072}));
+    CHECK((same_shape({{3264, 2448}, {3264, 1836}, {1920, 1440}}, {4096, 3072}, {1920, 1440}) ==
+           Size{3264, 2448}));
+    CHECK(same_shape({{1440, 1080}, {3840, 2160}}, {4096, 3072}, {1920, 1440}).empty());
+
     const uint8_t annexb[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0};
     const auto units = split_annexb(annexb, sizeof(annexb));
     CHECK(units.size() == 2 && units[0].size() == 2 && units[1].size() == 2);

@@ -14,6 +14,7 @@
 // frame as without surfaces, or 0.
 #pragma once
 
+#include <libyuv/convert.h>
 #include <libyuv/scale.h>
 #include <libyuv/scale_uv.h>
 
@@ -32,6 +33,30 @@ struct Picture {
     int width, height;
     int rotation;  // clockwise, what the guest's picture needs
 };
+
+// The picture at another size, as I420 in `out`: for a still from a sensor with fewer pixels than
+// the guest was told. Black if that fails: the size is what the guest's stream is read by.
+inline Picture scale_picture(const Picture& p, int width, int height, std::vector<uint8_t>& out,
+                             std::vector<uint8_t>& scratch) {
+    const int w = p.width, h = p.height;
+    scratch.resize(static_cast<size_t>(w) * h * 3 / 2);
+    uint8_t* y = scratch.data();
+    uint8_t* u = y + static_cast<size_t>(w) * h;
+    uint8_t* v = u + static_cast<size_t>(w / 2) * (h / 2);
+    out.resize(static_cast<size_t>(width) * height * 3 / 2);
+    uint8_t* to_y = out.data();
+    uint8_t* to_u = to_y + static_cast<size_t>(width) * height;
+    uint8_t* to_v = to_u + static_cast<size_t>(width / 2) * (height / 2);
+    if (p.u_pixel != p.v_pixel ||
+        libyuv::Android420ToI420(p.y, p.y_row, p.u, p.u_row, p.v, p.v_row, p.u_pixel, y, w, u,
+                                 w / 2, v, w / 2, w, h) != 0 ||
+        libyuv::I420Scale(y, w, u, w / 2, v, w / 2, w, h, to_y, width, to_u, width / 2, to_v,
+                          width / 2, width, height, libyuv::kFilterBilinear) != 0) {
+        memset(to_y, 0, static_cast<size_t>(width) * height);
+        memset(to_u, 128, out.size() - static_cast<size_t>(width) * height);
+    }
+    return {to_y, to_u, to_v, width, 1, width / 2, 1, width / 2, 1, width, height, p.rotation};
+}
 
 // Centre-crops and scales the picture into an NV12 surface of dw x dh with rows of `stride`
 // bytes. One pass over the camera's planes, except to scale a picture that has to be rotated or
