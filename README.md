@@ -13,7 +13,7 @@ phone itself. Apple's license limits iOS to Apple devices: using it here is your
 ## Status
 
 Experimental. iOS boots, draws and reaches Wi-Fi on the one phone it was developed on. Much of
-it has not been tried on real hardware. Not supported yet: camera.
+it has not been tried on real hardware.
 
 ## Required patch
 
@@ -59,19 +59,23 @@ The first boot opens iGSI Recovery: join Wi-Fi and install iOS, or another of iD
 only iOS has been run on a device). Later boots go straight to the system in use.
 Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
-## SIM cards
+## SIM cards, calls and messages
 
-iOS's status bar shows the signal and carrier of a card that is in the phone, and mobile data is
-used while there is no Wi-Fi: **your carrier may charge for it**. Untested on hardware.
+iOS drives a modem of iGSI's own, which asks the phone's radio HAL: registration and signal,
+Settings' modem lines (firmware, IMEI), SIM PIN and PUK, calls, SMS and mobile data. **Apart from
+the modem lines none of this has been tried with a SIM card**: the test phone has none. Do not rely
+on it for any call that matters. **There are no emergency calls.** There is no IMS (VoLTE, VoWiFi,
+RCS), so a network without circuit-switched calls gives no calls.
 
-With two SIM cards mobile data uses the first one (`persist.igsi.cellular.slot` picks the other). It stays off while
-roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
-([`cellular/main.cpp`](cellular/main.cpp)). iOS and its apps may use a lot of data by themselves.
-A SIM card locked by a PIN stays locked: nothing here asks for it. Turned off again, the radio
-stays on until the phone restarts, and a text message sent to the phone meanwhile may be lost.
+Mobile data is on until iOS's Cellular Data switch says otherwise, and is used while there is no
+Wi-Fi: **your carrier may charge for it**. It stays off while roaming unless iOS's Data Roaming is
+on (or `persist.igsi.cellular.roaming` is 1). With two SIM cards it uses iOS's data line
+(`persist.igsi.cellular.slot` picks one until iOS says). It needs an APN that gives an IPv4
+address; `persist.igsi.cellular.apn` replaces the carrier's
+([`cellular/main.cpp`](cellular/main.cpp)). A PIN or PUK goes to the card only as typed into iOS.
 
-iOS has no modem here: there are **no calls, not even emergency calls, and no SMS**, and Settings
-and apps find no SIM card. Mobile data needs an APN that gives an IPv4 address.
+A call's sound stays in the vendor's audio path (untested); mute and the speaker button are not
+carried.
 
 ## Older vendors
 
@@ -91,7 +95,8 @@ There is no network location: the first position can take minutes, outdoors.
 
 iOS's own Bluetooth on the phone's controller, only for the iPhone's iOS. The controller runs and
 scans on the test phone; not yet seen working in iOS. Where it does not start, Bluetooth is on in
-iOS and finds nothing. Call audio is not carried.
+iOS and finds nothing. A headset's call audio goes over the controller's PCM lines, never tried with
+a headset; voice over HCI is not carried.
 
 ## Sleep
 
