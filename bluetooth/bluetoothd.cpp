@@ -6,18 +6,23 @@
 // HIDL 1.0). The host stack is iOS's own. The controller is powered only while connected.
 //
 //   igsi-bluetooth SOCKET
+//   igsi-bluetooth --check    whether the phone has such a HAL (exit status)
 
 #define LOG_TAG "igsi-bluetooth"
 
 #include <aidl/android/hardware/bluetooth/BnBluetoothHciCallbacks.h>
 #include <aidl/android/hardware/bluetooth/IBluetoothHci.h>
+#include <android-base/file.h>
 #include <android-base/unique_fd.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
 #include <android/hardware/bluetooth/1.0/IBluetoothHci.h>
 #include <android/hardware/bluetooth/1.0/IBluetoothHciCallbacks.h>
+#include <android/hidl/manager/1.0/IServiceManager.h>
 #include <hidl/HidlTransportSupport.h>
+#include <hidl/ServiceManagement.h>
 #include <log/log.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/un.h>
@@ -28,6 +33,8 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#include "connections.h"
 
 namespace {
 
@@ -46,6 +53,15 @@ std::mutex g_lock;
 std::condition_variable g_initialized;
 int g_client = -1;
 int g_status = -1;  // the controller's start: -1 not yet, 0 failed, 1 done
+igsi::bluetooth::Connections g_connections;
+
+// A connection (sound, input, a transfer) keeps the CPU from suspending (sleep/): iOS is what
+// answers it. The wake lock is renewed while there is one, and ends by itself if this does.
+constexpr int kAwakeMs = 5000;
+void stayAwake() {
+    if (!android::base::WriteStringToFile("igsi-bluetooth 15000000000", "/sys/power/wake_lock"))
+        ALOGE("wake lock: %s", strerror(errno));
+}
 
 void initialized(bool ok) {
     std::lock_guard<std::mutex> hold(g_lock);
@@ -57,6 +73,11 @@ void initialized(bool ok) {
 void deliver(uint8_t type, const uint8_t* p, size_t n) {
     std::lock_guard<std::mutex> hold(g_lock);
     if (g_client < 0) return;
+    if (type == kEvent) {
+        const bool before = g_connections.any();
+        g_connections.event(p, n);
+        if (!before && g_connections.any()) stayAwake();
+    }
     iovec parts[] = {{&type, 1}, {const_cast<uint8_t*>(p), n}};
     msghdr message = {};
     message.msg_iov = parts;
@@ -118,6 +139,22 @@ struct HidlDeath : android::hardware::hidl_death_recipient {
     }
 };
 
+std::string aidlName() {
+    return std::string(aidlbt::IBluetoothHci::descriptor) + "/default";
+}
+
+// Whether the vendor has either, without waiting for it to start.
+bool declared() {
+    if (AServiceManager_isDeclared(aidlName().c_str())) return true;
+    using android::hidl::manager::V1_0::IServiceManager;
+    const auto manager = android::hardware::defaultServiceManager();
+    if (manager == nullptr) return false;
+    // One of version 1.1 counts as 1.0 as well.
+    return manager->getTransport(hidlbt::IBluetoothHci::descriptor, "default")
+                   .withDefault(IServiceManager::Transport::EMPTY) !=
+           IServiceManager::Transport::EMPTY;
+}
+
 // Whichever of the two the vendor has.
 struct Hal {
     std::shared_ptr<aidlbt::IBluetoothHci> aidl;
@@ -126,7 +163,7 @@ struct Hal {
     sp<HidlCallbacks> hidlCallbacks = new HidlCallbacks;
 
     bool find() {
-        const std::string name = std::string(aidlbt::IBluetoothHci::descriptor) + "/default";
+        const std::string name = aidlName();
         if (AServiceManager_isDeclared(name.c_str())) {
             ndk::SpAIBinder binder(AServiceManager_waitForService(name.c_str()));
             aidl = aidlbt::IBluetoothHci::fromBinder(binder);
@@ -175,6 +212,7 @@ void serve(Hal& hal, int client) {
         std::lock_guard<std::mutex> hold(g_lock);
         g_client = client;
         g_status = -1;
+        g_connections.clear();
     }
     bool ok = hal.initialize();
     if (ok) {
@@ -188,9 +226,23 @@ void serve(Hal& hal, int client) {
         ALOGI("controller on");
         // A type byte and the longest ACL packet ikernel passes on.
         uint8_t packet[1 + 4 + 2048];
-        ssize_t n;
-        while ((n = recv(client, packet, sizeof packet, MSG_TRUNC)) > 1) {
-            if (n > static_cast<ssize_t>(sizeof packet) ||
+        for (;;) {
+            pollfd p = {client, POLLIN, 0};
+            const int ready = poll(&p, 1, kAwakeMs);
+            if (ready < 0 && errno != EINTR) break;
+            {
+                static int64_t renewed;
+                timespec t = {};
+                clock_gettime(CLOCK_BOOTTIME, &t);
+                std::lock_guard<std::mutex> hold(g_lock);
+                if (g_connections.any() && t.tv_sec - renewed >= kAwakeMs / 1000) {
+                    renewed = t.tv_sec;
+                    stayAwake();
+                }
+            }
+            if (ready <= 0) continue;
+            const ssize_t n = recv(client, packet, sizeof packet, MSG_TRUNC);
+            if (n < 2 || n > static_cast<ssize_t>(sizeof packet) ||
                 (packet[0] != kCommand && packet[0] != kAcl) ||
                 !hal.send(packet[0], packet + 1, n - 1))
                 break;
@@ -223,9 +275,10 @@ int listenOn(const char* path) {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        fprintf(stderr, "usage: %s SOCKET\n", argv[0]);
+        fprintf(stderr, "usage: %s SOCKET|--check\n", argv[0]);
         return 2;
     }
+    if (!strcmp(argv[1], "--check")) return declared() ? 0 : 1;
     ABinderProcess_setThreadPoolMaxThreadCount(1);
     ABinderProcess_startThreadPool();
     android::hardware::configureRpcThreadpool(1, true /* callerWillJoin */);

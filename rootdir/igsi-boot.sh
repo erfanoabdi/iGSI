@@ -192,8 +192,11 @@ kernel)
         ;;
     esac
     # Bluetooth (bluetooth/): only an ikernel built with patches/idroid takes a real
-    # controller, and only the iPhone's iOS gets one.
-    if [ -z "$S" ] && grep -qF -e --bluetooth-hci $B/ikernel; then
+    # controller, and only the iPhone's iOS gets one. Not without a HAL for it: iOS's bluetoothd
+    # is then restarted forever, where without the flag it stays idle. persist.igsi.bluetooth=0
+    # turns it off.
+    if [ -z "$S" ] && [ "$(getprop persist.igsi.bluetooth)" != 0 ] &&
+        grep -qF -e --bluetooth-hci $B/ikernel && /system_ext/bin/igsi-bluetooth --check; then
         args="$args --bluetooth-hci $LOG/bluetooth.sock"
     fi
     $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \

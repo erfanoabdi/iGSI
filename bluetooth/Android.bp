@@ -13,6 +13,7 @@ cc_binary {
     static_libs: ["android.hardware.bluetooth-V1-ndk"],
     shared_libs: [
         "android.hardware.bluetooth@1.0",
+        "android.hidl.manager@1.0",
         "libbase",
         "libbinder_ndk",
         "libhidlbase",
@@ -20,4 +21,11 @@ cc_binary {
         "libutils",
     ],
     init_rc: ["igsi-bluetooth.rc"],
+}
+
+cc_test_host {
+    name: "igsi-bluetooth-test",
+    srcs: ["connections_test.cpp"],
+    gtest: false,
+    cflags: ["-Wall", "-Werror", "-UNDEBUG"],
 }

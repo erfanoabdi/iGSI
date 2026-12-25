@@ -3,7 +3,8 @@
 # which the socket demands. Not oneshot: init starts it again if it ends.
 service igsi-bluetooth /system_ext/bin/igsi-bluetooth /data/igsi/tmp/bluetooth.sock
     user 2900
-    group 2900 bluetooth
+    group 2900 bluetooth wakelock
+    capabilities BLOCK_SUSPEND
     seclabel u:r:su:s0
     disabled
 
