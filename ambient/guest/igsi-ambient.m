@@ -111,8 +111,8 @@ static BOOL externalPower(void) {
   [self tell];
 }
 
-// The accelerometer runs only on external power. With the screen off it gives nothing
-// (igsi-display stops the sensors then) and what was so stays so.
+// The accelerometer runs only on external power. With the screen off or the Always-On display it
+// gives samples for a while after the phone moved (sensors/watch.h); else what was so stays so.
 - (void)powerChanged {
   const BOOL power = externalPower();
   if (power == _motion.accelerometerActive) return;

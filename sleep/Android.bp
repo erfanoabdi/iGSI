@@ -30,3 +30,11 @@ cc_test_host {
     shared_libs: ["libsqlite"],
     cflags: ["-Wall", "-Werror", "-UNDEBUG"],
 }
+
+// The wakes under the Always-On display (aod.h).
+cc_test_host {
+    name: "igsi-sleep-aod-test",
+    srcs: ["aod_test.cpp"],
+    gtest: false,
+    cflags: ["-Wall", "-Werror", "-UNDEBUG"],
+}

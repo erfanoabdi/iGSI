@@ -39,3 +39,13 @@ cc_test_host {
         "-Werror",
     ],
 }
+
+cc_test_host {
+    name: "igsi_watch_test",
+    gtest: false,
+    srcs: ["watch_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

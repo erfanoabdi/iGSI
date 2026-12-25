@@ -58,6 +58,7 @@ static struct Buffer g_buffers[kBuffers];
 static uint64_t g_uses;
 static int64_t g_period_ns;                   // the screen's refresh period
 static void (*g_on_frame)(uint32_t width, uint32_t height);
+static void (*g_on_activity)(void);
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
 // Layers, guarded by g_lock. g_layer is the bottom one; those above it lie over it, and black
@@ -676,6 +677,7 @@ static void serve(int fd) {
         if (fence >= 0) close(fence);
         break;
       }
+      if (g_on_activity) g_on_activity();  // the panel may have to leave DOZE_SUSPEND first
       if (id == 0) {  // the host hides the layer: the panel link's pictures under it show
         if (fence >= 0) close(fence);
         pthread_mutex_lock(&g_lock);
@@ -780,6 +782,8 @@ int igsi_link_start(ASurfaceControl* parent, int screen_width, int screen_height
   pthread_detach(t);
   return 0;
 }
+
+void igsi_link_set_on_activity(void (*call)(void)) { g_on_activity = call; }
 
 void igsi_link_set_powered(int on) {
   pthread_mutex_lock(&g_lock);
