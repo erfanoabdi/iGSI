@@ -220,7 +220,11 @@ gpu)
         fi
         wait $host
         status=$?
-        grep -q 'gpu-host: listening on ' $LOG/gpu.log && break
+        if grep -q 'gpu-host: listening on ' $LOG/gpu.log; then
+            # It may have ended before the loop above saw it.
+            [ "$(recorded)" = $d ] || remember $d
+            break
+        fi
         grep -q "below the runtime.*floor" $LOG/gpu.log || break
         # A record that no longer holds: all of them again, on the next start.
         rm -f $record

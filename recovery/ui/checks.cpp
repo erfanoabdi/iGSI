@@ -17,7 +17,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <filesystem>
 
 #include <android-base/file.h>
@@ -190,14 +189,11 @@ std::string lacking(const std::string& said) {
     if (at == std::string::npos) return "";
     at += 9;
     std::string line = said.substr(at, said.find('\n', at) - at);
+    // The line goes on: "…); refused (rt-refused-no-device), the first of its kind".
+    line = line.substr(0, line.find("); refused ("));
     std::string out;
     for (auto item : android::base::Split(line, ";")) {
         item = android::base::Trim(item);
-        // The line may end with the parenthesis that opened before the GPU's name.
-        while (!item.empty() && item.back() == ')' &&
-               std::count(item.begin(), item.end(), ')') > std::count(item.begin(), item.end(), '(')) {
-            item.pop_back();
-        }
         // VkPhysicalDeviceVulkan12Features.shaderOutputLayer: the member says it.
         const size_t dot = item.find("Features.");
         if (dot != std::string::npos) item = item.substr(dot + 9);
@@ -295,7 +291,14 @@ Check gpuCheck(const std::string& dir, const std::string& bin) {
                     driver == "system" ? "" : " with " + gpuDriverName(driver);
             return {"Graphics", "The GPU can draw for iOS" + with, Level::kOk, ""};
         }
-        const std::string lacks = lacking(said);
+        std::string lacks = lacking(said);
+        // Where Turnip does not load, the phone's own driver answers in its place, and its
+        // gaps are not Turnip's. Turnip's GPUs are named "Turnip Adreno (TM) …".
+        if (driver == "turnip" && !lacks.empty() && said.find("(Turnip ") == std::string::npos) {
+            if (!missing.empty()) missing += "\n\n";
+            missing += "Turnip did not load.";
+            break;
+        }
         // Only a driver below what iOS needs has the next one tried, as at boot.
         if (lacks.empty()) {
             if (missing.empty()) {

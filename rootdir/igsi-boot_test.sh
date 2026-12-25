@@ -48,12 +48,14 @@ case \${IDROID_VULKAN_DRIVER_NAME:-} in *freedreno*) d=turnip ;; *panfrost*) d=p
 echo "env \$d TU=\${TU_DEBUG:-} PAN=\${PAN_I_WANT_A_BROKEN_VULKAN_DRIVER:-} LD=\${LD_LIBRARY_PATH:-}" |
     sed "s|$t/system_ext|/system_ext|g" >>"$t/calls"
 case " \${REFUSE:-} " in *" \$d "*)
-    echo "GPU: the device is below the runtime's floor: it lacks VkPhysicalDeviceFeatures.shaderInt64"
+    echo "2026-12-25T00:00:00.000000Z reims-vgpu: newDevice: metal2vulkan-runtime refused it (GPU: the device is below the runtime's floor: it lacks VkPhysicalDeviceFeatures.shaderInt64); refused (rt-refused-no-device), the first of its kind"
+    echo "gpu-host: no graphics device (status 6)"
     exit 1 ;;
 esac
 case " \${CRASH:-} " in *" \$d "*) echo crashed; exit 139 ;; esac
 echo "gpu-host: listening on @igsi.gpu"
-sleep 1
+# STAY: a host that is still running, for the record to be made meanwhile.
+[ -z "\${STAY:-}" ] || { /bin/sleep 2; echo "host ends: \$(cat "$t/data/gpu-driver" 2>/dev/null | head -n 1)" >>"$t/calls"; }
 EOF
 stub "$t/bin/sleep" </dev/null
 for p in ikernel fwprep; do
@@ -277,6 +279,12 @@ drivers "a crash" ""
 expect system "a crash"
 [ ! -e "$t/data/gpu-driver" ] || fail "a crash: recorded"
 export CRASH=
+
+fresh; : >"$t/dev/kgsl-3d0"
+export REFUSE=system STAY=1
+drivers "recorded while running" ""
+has '^host ends: turnip$' "recorded while running"
+export REFUSE= STAY=
 
 fresh; : >"$t/dev/mali0"
 drivers "PanVK chosen" panvk
