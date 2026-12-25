@@ -32,7 +32,6 @@ cc_binary {
     // The HIDL one is ours (../hidl).
     static_libs: [
         "android.hardware.light-V2-ndk",
-        "//device/igsi/hidl:android.hardware.light@2.0",
         "libigsi_extdisplay",
         "libigsi_input",
         "libigsi_sensors",
