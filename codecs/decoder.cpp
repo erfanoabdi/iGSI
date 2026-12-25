@@ -14,6 +14,7 @@
 #include "codec.h"
 #include "io.h"
 #include "protocol.h"
+#include "sps.h"
 #include "surface.h"
 
 namespace igsi::codecs {
@@ -76,6 +77,8 @@ class Session {
     int width_ = 0, height_ = 0;
     Bytes csd0_, csd1_, sample_, picture_;
     std::set<int64_t> pending_;
+    size_t held_ = 0;  // pictures the codec keeps back until it gets more input
+    int64_t probe_ = 32;  // the request that next checks whether it still does
     int64_t submitted_ = 0, delivered_ = 0, direct_ = 0;
     Codec codec_;
 };
@@ -108,11 +111,17 @@ bool Session::header() {
     if (!readInt(fd_, &width) || !readInt(fd_, &height) || !validSize(width, height)) return false;
     width_ = width;
     height_ = height;
-    if (!hevc_) return parameter(7, &csd0_, nullptr) && parameter(8, &csd1_, nullptr);
-    Bytes sps;
-    return parameter(32, &csd0_, nullptr) && parameter(33, &csd0_, &sps) &&
-           parameter(34, &csd0_, nullptr) &&
-           hevcDepth(sps.data(), sps.size(), width_, height_, &tenBit_);
+    if (!hevc_) {
+        if (!parameter(7, &csd0_, nullptr) || !parameter(8, &csd1_, nullptr)) return false;
+    } else {
+        Bytes sps;
+        if (!parameter(32, &csd0_, nullptr) || !parameter(33, &csd0_, &sps) ||
+            !parameter(34, &csd0_, nullptr) ||
+            !hevcDepth(sps.data(), sps.size(), width_, height_, &tenBit_))
+            return false;
+    }
+    decodeOrder(csd0_, hevc_);
+    return true;
 }
 
 bool Session::start() {
@@ -131,6 +140,11 @@ bool Session::start() {
                 if (!codec) return false;
                 AMediaFormat_setInt32(format.get(), "low-latency",
                                       AMediaCodecInfo_isFeatureSupported(info, "low-latency") > 0);
+                // Each request waits for its picture: decode at full clocks, not at the pace of
+                // the frame rate.
+                AMediaFormat_setInt32(format.get(), "priority", 0);
+                AMediaFormat_setInt32(format.get(), "operating-rate", INT16_MAX);
+                LOGI("low latency %d", AMediaCodecInfo_isFeatureSupported(info, "low-latency"));
                 if (AMediaCodec_configure(codec.get(), format.get(), nullptr, nullptr, 0) != AMEDIA_OK ||
                     AMediaCodec_start(codec.get()) != AMEDIA_OK)
                     return false;
@@ -156,7 +170,8 @@ int Session::readSample() {
         return -1;
     sample_.resize(size);
     if (!readAll(fd_, sample_.data(), size) || !annexB(sample_.data(), size, hevc_)) return -1;
-    return hevc_ ? size : int(stripTrailingNonVcl(sample_.data(), size));
+    decodeOrder(sample_, hevc_);  // a stream may repeat its parameter sets
+    return int(hevc_ ? sample_.size() : stripTrailingNonVcl(sample_.data(), sample_.size()));
 }
 
 bool Session::submit(int size) {
@@ -179,18 +194,24 @@ bool Session::submit(int size) {
     if (AMediaCodec_queueInputBuffer(codec_.get(), index, 0, size, pts,
                                      eos ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0) != AMEDIA_OK)
         return false;
-    // Wait briefly for a first picture, then take what is ready. A drain takes all there is.
-    int64_t wait = submitted_ == 1 ? 250 : 18;
-    deadline = nowMs() + (eos ? 3000 : wait);
-    int64_t before = delivered_;
+    // A player may send nothing more until it has this picture (Safari's media source does), and
+    // the pictures only travel while a request is open: wait for every one. The stream was told to
+    // have no reordering (sps.h); what a codec keeps back anyway, a wait that ran out tells, and
+    // later requests do not wait for that many until one checks again. A drain takes all there is.
+    if (held_ && submitted_ >= probe_) {
+        held_ = 0;
+        probe_ = submitted_ * 2;
+    }
+    deadline = nowMs() + (eos ? 3000 : 500);
     while (!outputEos_) {
+        bool due = pending_.size() > held_;
         int64_t left = deadline - nowMs();
         if (left <= 0) break;
-        int64_t waitUs = eos ? 10000 : delivered_ == before ? left * 1000 : 0;
-        int got = receive(waitUs);
+        int got = receive(eos ? 10000 : due ? left * 1000 : 0);
         if (got < 0) return false;
-        if (!got && !eos) break;
+        if (!got && !eos && !due) break;
     }
+    if (!eos) held_ = pending_.size();
     return outputEos_ == eos && !(outputEos_ && !pending_.empty());
 }
 
