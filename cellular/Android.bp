@@ -76,7 +76,7 @@ cc_test_host {
     cflags: [
         "-Wall",
         "-Werror",
-        "-UNDEBUG",
+        "-UNDEBUG",  // the test is its asserts
     ],
 }
 

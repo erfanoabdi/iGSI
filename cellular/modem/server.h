@@ -28,6 +28,9 @@ DataWish dataWish();
 // to be set before start().
 void setWake(std::function<void()> wake);
 
+// Told of iOS's mute button, for the phone's microphone; to be set before start().
+void setMuteListener(std::function<void(bool muted)> listener);
+
 // Listens in the iPhone's root, on a thread of its own. Returns at once.
 void start();
 

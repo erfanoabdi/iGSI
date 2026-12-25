@@ -7,7 +7,7 @@
 // user (2900) is made known. Runs as system, which audioserver demands for that push.
 //
 // It is also AudioService for calls and Bluetooth headsets (call.h): the audio mode, the
-// headset's devices and the call's volume.
+// headset's devices, the call's volume and the microphone's mute.
 //
 // Cameras and codecs need two more: "processinfo", without which no camera opens, and
 // "media.camera.proxy", without which cameraserver takes the camera for disabled by policy.
@@ -254,6 +254,9 @@ int main() {
             state.call = base::GetProperty(calls::kCallProperty, "") == "1";
             state.sco = calls::parseSco(base::GetProperty(calls::kScoProperty, ""));
             state.volume = calls::parseVolume(base::GetProperty(calls::kVolumeProperty, ""));
+            state.muted = base::GetProperty(calls::kMuteProperty, "") == "1";
+            state.callVolume =
+                    calls::parseCallVolume(base::GetProperty(calls::kCallVolumeProperty, ""));
             call.apply(state, calls::audioserverPolicy());
         }
         // Until a property changes, or a second to look for a new audioserver.

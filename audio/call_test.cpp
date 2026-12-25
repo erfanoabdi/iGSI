@@ -19,6 +19,7 @@ struct Log : Policy {
     void halParameters(const std::string& p) override { said.push_back(p); }
     void preferSco(const std::string& a) override { said.push_back("prefer " + a.substr(0, 2)); }
     void voiceVolume(int i) override { said.push_back("volume " + std::to_string(i)); }
+    void micMute(bool m) override { said.push_back(m ? "mute" : "unmute"); }
     std::vector<std::string> take() {
         std::vector<std::string> r;
         r.swap(said);
@@ -36,14 +37,22 @@ int main() {
     assert(!parseSco("AA:BB:CC:DD:EE:FF nb").wideband);
     assert(parseVolume("") == 75 && parseVolume("x") == 75 && parseVolume("0") == 0);
     assert(parseVolume("500") == 100);
-    assert(voiceIndex(0) == 8 && voiceIndex(100) == 15 && voiceIndex(75) == 13);
+    assert(voiceIndex(-1, 0) == 8 && voiceIndex(-1, 100) == 15 && voiceIndex(-1, 75) == 13);
+    assert(voiceIndex(0, 100) == 1 && voiceIndex(100, 0) == 15 && voiceIndex(50, 0) == 8);
+    assert(parseCallVolume("") == -1 && parseCallVolume("40") == 40);
+    assert(parseLevel(0.5f).percent == 50 && !parseLevel(0.5f).call);
+    assert(parseLevel(2.0f).call && parseLevel(2.0f).percent == 0);
+    assert(parseLevel(3.0f).call && parseLevel(3.0f).percent == 100);
+    assert(parseLevel(1.5f).percent == -1 && parseLevel(-1).percent == -1);
+    assert(parseLevel(3.5f).percent == -1 && parseLevel(NAN).percent == -1);
 
     CallAudio audio;
     Log log;
     State s;
     // The first time, what may be left of an earlier run is taken back.
     audio.apply(s, log);
-    assert((log.take() == Said{"normal", "prefer ", "BT_SCO=off", "A2dpSuspended=false"}));
+    assert((log.take() ==
+            Said{"normal", "prefer ", "BT_SCO=off", "A2dpSuspended=false", "unmute"}));
     audio.apply(s, log);
     assert(log.take().empty());
 
@@ -51,6 +60,21 @@ int main() {
     audio.apply(s, log);
     assert((log.take() == Said{"volume 13", "call"}));
     s.volume = 100;
+    audio.apply(s, log);
+    assert((log.take() == Said{"volume 15"}));
+
+    // Mute and back.
+    s.muted = true;
+    audio.apply(s, log);
+    assert((log.take() == Said{"mute"}));
+    s.muted = false;
+    audio.apply(s, log);
+    assert((log.take() == Said{"unmute"}));
+    // The level iOS has for calls takes over.
+    s.callVolume = 20;
+    audio.apply(s, log);
+    assert((log.take() == Said{"volume 3"}));
+    s.callVolume = -1;
     audio.apply(s, log);
     assert((log.take() == Said{"volume 15"}));
 
@@ -65,12 +89,19 @@ int main() {
     assert((log.take() == Said{"prefer ", "BT_SCO=off", "A2dpSuspended=false", "disconnect 11",
                                "connect 22", "bt_headset_nrec=on;bt_wbs=off",
                                "A2dpSuspended=true", "BT_SCO=on", "prefer 22", "volume 15"}));
+    // The call ends muted: the mute goes with it, though the property stays.
+    s.muted = true;
+    audio.apply(s, log);
+    assert((log.take() == Said{"mute"}));
     // Both end: the mode first.
     s.call = false;
     s.sco = {};
     audio.apply(s, log);
     assert((log.take() == Said{"normal", "prefer ", "BT_SCO=off", "A2dpSuspended=false",
-                               "disconnect 22"}));
+                               "disconnect 22", "unmute"}));
+    audio.apply(s, log);
+    assert(log.take().empty());
+    s.muted = false;
 
     // Both at once: the headset is there when the call starts.
     s.call = true;
@@ -83,6 +114,6 @@ int main() {
     audio.reset();
     audio.apply(s, log);
     said = log.take();
-    assert(said.front() == "prefer " && said.back() == "call" && said.size() == 10);
+    assert(said.front() == "prefer " && said.back() == "unmute" && said.size() == 11);
     puts("ok");
 }
