@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The SIM cards for iOS's status bar, and mobile data (main.cpp). Off unless
-# persist.igsi.cellular=1: it powers the radio on. From the end of the boot, so that Wi-Fi and
+# The SIM cards for iOS's status bar, and mobile data (main.cpp). Off with
+# persist.igsi.cellular=0. From the end of the boot, so that Wi-Fi and
 # netd are there. Not stopped at 0: it sees that itself, ends the data call and waits, which
 # takes longer than init lets a service it stops.
 service igsi-cellular /system_ext/bin/igsi-cellular

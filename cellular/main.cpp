@@ -6,7 +6,7 @@
 // mobile data turned on it also connects, while there is no Wi-Fi: netd's default network is
 // then the SIM card's, and iOS uses it as any other. iOS itself has no modem: no calls, no SMS.
 //
-//   persist.igsi.cellular=1          status (init.rc starts this; the radio is powered on)
+//   persist.igsi.cellular=1          status (the build's default; powers the radio on for a card)
 //   persist.igsi.cellular.data=1     mobile data too (HAL in AIDL)
 //   persist.igsi.cellular.roaming=1  ... while roaming too
 //   persist.igsi.cellular.slot=2     ... over the second SIM card (needed where there are two)
@@ -193,9 +193,11 @@ int main(int argc, char** argv) {
     while (true) {
         const bool on = print || enabled();
         for (int i = 0; on && i < radio->slots(); i++) {
-            if (!powered[i]) powered[i] = radio->powerOn(i);
             SimState s;
-            if (radio->read(i, &s)) {
+            const bool got = radio->read(i, &s);
+            // Only for a card, which is seen with the radio off too, when the rest may fail.
+            if (s.present && !powered[i]) powered[i] = radio->powerOn(i);
+            if (got) {
                 sims[i] = s;
                 silent = 0;
             } else if (++silent > 12) {

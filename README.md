@@ -62,10 +62,11 @@ Press Volume Down while "Press Volume Down for Recovery" is on screen to open it
 
 ## SIM cards
 
-Off by default, and untested on hardware. As root:
+iOS's status bar shows the signal and carrier of a card that is in the phone. Mobile data is off
+until turned on, as it may cost money. Untested on hardware. As root:
 
-    setprop persist.igsi.cellular 1          # signal and carrier in iOS's status bar (next iOS start)
     setprop persist.igsi.cellular.data 1     # mobile data while there is no Wi-Fi
+    setprop persist.igsi.cellular 0          # neither, and the radio off (next start of the phone)
 
 With two SIM cards mobile data also needs `persist.igsi.cellular.slot` (1 or 2). It stays off while
 roaming unless `persist.igsi.cellular.roaming` is 1, and `.apn` replaces the carrier's APN
