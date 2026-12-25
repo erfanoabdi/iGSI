@@ -13,7 +13,6 @@ cc_binary {
     static_libs: ["android.hardware.bluetooth-V1-ndk"],
     shared_libs: [
         "android.hardware.bluetooth@1.0",
-        "android.hidl.manager@1.0",
         "libbase",
         "libbinder_ndk",
         "libhidlbase",
