@@ -5,10 +5,14 @@
 // answer, and lets an app open a stream only once system_server has told it that app's
 // package and permissions. This stands in for both: nothing is restricted, and only iDroid's
 // user (2900) is made known. Runs as system, which audioserver demands for that push.
+//
+// Cameras and codecs need two more: "processinfo", without which no camera opens, and
+// "media.camera.proxy", without which cameraserver takes the camera for disabled by policy.
 
 #define LOG_TAG "igsi-audio-services"
 
 #include <android/media/IAudioPolicyService.h>
+#include <android/os/BnProcessInfoService.h>
 #include <binder/IPCThreadState.h>
 #include <binder/IServiceManager.h>
 #include <binder/Parcel.h>
@@ -19,6 +23,8 @@
 #include <sched.h>
 #include <string.h>
 #include <unistd.h>
+
+#include <vector>
 
 using namespace android;
 using android::media::audio::common::AudioDeviceDescription;
@@ -119,6 +125,25 @@ class PackageNative : public Stub {
     }
 };
 
+// Whoever uses a camera or a codec is in front: there is nothing else to yield to.
+class ProcessInfo : public os::BnProcessInfoService {
+    static constexpr int kStateTop = 2;  // ActivityManager.PROCESS_STATE_TOP
+
+    binder::Status getProcessStatesFromPids(const std::vector<int32_t>& pids,
+                                            std::vector<int32_t>* states) override {
+        states->assign(pids.size(), kStateTop);
+        return binder::Status::ok();
+    }
+
+    binder::Status getProcessStatesAndOomScoresFromPids(const std::vector<int32_t>& pids,
+                                                        std::vector<int32_t>* states,
+                                                        std::vector<int32_t>* scores) override {
+        states->assign(pids.size(), kStateTop);
+        scores->assign(pids.size(), 0);
+        return binder::Status::ok();
+    }
+};
+
 struct Service {
     const char* name;
     const char* descriptor;
@@ -132,6 +157,8 @@ constexpr Service kServices[] = {
         {"permission", "android.os.IPermissionController", IBinder::FIRST_CALL_TRANSACTION},
         {"permission_checker", "android.permission.IPermissionChecker", 0},
         {"appops", "com.android.internal.app.IAppOpsService", 0},
+        // Not disabled, no rotation, no autoframing.
+        {"media.camera.proxy", "android.hardware.ICameraServiceProxy", 0},
 };
 
 void add(const sp<IServiceManager>& sm, const char* name, const sp<IBinder>& binder) {
@@ -200,6 +227,7 @@ int main() {
     }
     add(sm, "scheduling_policy", sp<SchedulingPolicy>::make());
     add(sm, "package_native", sp<PackageNative>::make());
+    add(sm, "processinfo", sp<ProcessInfo>::make());
 
     // Again each time audioserver restarts.
     sp<IBinder> told;
