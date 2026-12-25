@@ -78,6 +78,9 @@ std::string gState = "off", gSsid, gAddress;
 std::atomic<int> gAttempt{0};  // a new CONNECT or a lost link ends the DHCP of the last
 std::atomic<bool> gLinked{false};  // the supplicant says so again and again
 std::atomic<bool> gJoinedByRequest{false};
+std::string gJoin = "none";  // how the last JOIN went
+std::atomic<int> gJoinSerial{0};
+std::mutex gJoinLock;  // JOIN's changes to the saved networks
 std::atomic<bool> gReady{false};  // gIface is settled and the supplicant has it
 
 void setState(const std::string& state) {
@@ -602,7 +605,7 @@ std::string link() {
     std::string freq = value("FREQUENCY");
     if (freq == "-") freq = field(status, "freq");
     return "LINK\t" + bssid + "\t" + (freq.empty() ? "-" : freq) + "\t" + value("RSSI") + "\t" +
-           value("LINKSPEED") + "\n";
+           value("LINKSPEED") + "\t" + security(field(status, "key_mgmt")) + "\n";
 }
 
 std::string accessPoints() {
@@ -615,7 +618,107 @@ std::string accessPoints() {
     return out + "END\n";
 }
 
+// A new saved network's id, or "".
+std::string addNetwork(const std::string& ssid, const std::string& sec, const std::string& pass) {
+    std::string id = android::base::Trim(command("ADD_NETWORK"));
+    if (id.empty() || !isdigit(id[0])) return "";
+    auto set = [&](const std::string& k, const std::string& v) {
+        return ok("SET_NETWORK " + id + " " + k + " " + v);
+    };
+    bool good = set("ssid", igsi::toHex(ssid)) && set("scan_ssid", "1");
+    if (sec == "open") {
+        good = good && set("key_mgmt", "NONE");
+    } else if (sec == "owe") {
+        good = good && set("key_mgmt", "OWE") && set("ieee80211w", "2");
+    } else if (sec == "sae") {
+        good = good && set("key_mgmt", "SAE") && set("ieee80211w", "2") &&
+               set("sae_password", "\"" + pass + "\"");
+    } else {
+        // 64 hex digits are the key itself.
+        const bool raw = pass.size() == 64 &&
+                         pass.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
+        good = good && set("key_mgmt", "WPA-PSK") && set("ieee80211w", "1") &&
+               set("psk", raw ? pass : "\"" + pass + "\"");
+    }
+    if (good) return id;
+    ok("REMOVE_NETWORK " + id);
+    return "";
+}
+
+// Waits for JOIN's network to be joined. Until then nothing is saved, and the others, which
+// SELECT_NETWORK disabled, stay so.
+void finishJoin(int serial, const std::string& ssid, const std::string& id) {
+    std::string result = "failed";
+    for (int i = 0; i < 40 && serial == gJoinSerial; i++) {
+        usleep(500000);
+        const std::string status = command("STATUS");
+        if (field(status, "wpa_state") == "COMPLETED" && field(status, "id") == id) {
+            result = "ok";
+            break;
+        }
+        bool wrong = false;
+        for (const auto& line : Split(command("LIST_NETWORKS"), "\n")) {
+            auto f = Split(line, "\t");
+            wrong |= f.size() >= 4 && f[0] == id && f[3].find("TEMP-DISABLED") != std::string::npos;
+        }
+        if (wrong) {
+            result = "wrong-password";
+            break;
+        }
+    }
+    std::lock_guard<std::mutex> one(gJoinLock);
+    if (serial != gJoinSerial) {
+        ok("REMOVE_NETWORK " + id);  // another request has taken over
+        return;
+    }
+    if (result == "ok") {
+        for (const auto& line : Split(command("LIST_NETWORKS"), "\n")) {
+            auto f = Split(line, "\t");
+            if (f.size() >= 2 && !f[0].empty() && isdigit(f[0][0]) && f[0] != id &&
+                decode(f[1]) == ssid) {
+                ok("REMOVE_NETWORK " + f[0]);
+            }
+        }
+    } else {
+        ok("REMOVE_NETWORK " + id);
+    }
+    ok("ENABLE_NETWORK all");
+    ok("SAVE_CONFIG");
+    if (result != "ok") ok("REASSOCIATE");
+    ALOGI("join: %s", result.c_str());
+    std::lock_guard<std::mutex> l(gLock);
+    gJoin = result;
+}
+
+bool join(const std::string& ssid, const std::string& sec, const std::string& pass) {
+    std::lock_guard<std::mutex> one(gJoinLock);
+    const int serial = ++gJoinSerial;
+    const std::string id = addNetwork(ssid, sec, pass);
+    if (!id.empty()) {
+        ++gAttempt;
+        gLinked = false;
+        gJoinedByRequest = false;  // finishJoin enables the others and saves
+    }
+    const bool good = !id.empty() && ok("SELECT_NETWORK " + id);
+    {
+        std::lock_guard<std::mutex> l(gLock);
+        gJoin = good ? "pending" : "failed";
+        if (good) {
+            gSsid = ssid;
+            gState = "connecting";
+        }
+    }
+    if (good) {
+        std::thread(finishJoin, serial, ssid, id).detach();
+    } else if (!id.empty()) {
+        ok("REMOVE_NETWORK " + id);
+        ok("ENABLE_NETWORK all");
+    }
+    return good;
+}
+
 bool connectTo(const std::string& ssid, const std::string& sec, const std::string& pass) {
+    ++gJoinSerial;  // ends a JOIN in progress
     const auto known = saved();
     std::string id;
     auto it = known.find(ssid);
@@ -623,30 +726,8 @@ bool connectTo(const std::string& ssid, const std::string& sec, const std::strin
         id = it->second;
     } else {
         if (it != known.end()) ok("REMOVE_NETWORK " + it->second);
-        id = android::base::Trim(command("ADD_NETWORK"));
-        if (id.empty() || !isdigit(id[0])) return false;
-        auto set = [&](const std::string& k, const std::string& v) {
-            return ok("SET_NETWORK " + id + " " + k + " " + v);
-        };
-        bool good = set("ssid", igsi::toHex(ssid)) && set("scan_ssid", "1");
-        if (sec == "open") {
-            good = good && set("key_mgmt", "NONE");
-        } else if (sec == "owe") {
-            good = good && set("key_mgmt", "OWE") && set("ieee80211w", "2");
-        } else if (sec == "sae") {
-            good = good && set("key_mgmt", "SAE") && set("ieee80211w", "2") &&
-                   set("sae_password", "\"" + pass + "\"");
-        } else {
-            // 64 hex digits are the key itself.
-            const bool raw = pass.size() == 64 &&
-                             pass.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
-            good = good && set("key_mgmt", "WPA-PSK") && set("ieee80211w", "1") &&
-                   set("psk", raw ? pass : "\"" + pass + "\"");
-        }
-        if (!good) {
-            ok("REMOVE_NETWORK " + id);
-            return false;
-        }
+        id = addNetwork(ssid, sec, pass);
+        if (id.empty()) return false;
     }
     ++gAttempt;
     gLinked = false;
@@ -680,6 +761,14 @@ std::string handle(const std::string& request) {
     if (f[0] == "CONNECT" && f.size() == 4) {
         const std::string pass = f[3] == "-" ? "" : igsi::fromHex(f[3]);
         return connectTo(igsi::fromHex(f[1]), f[2], pass) ? "OK\n" : "FAIL\n";
+    }
+    if (f[0] == "JOIN" && f.size() == 4) {
+        const std::string pass = f[3] == "-" ? "" : igsi::fromHex(f[3]);
+        return join(igsi::fromHex(f[1]), f[2], pass) ? "OK\n" : "FAIL\n";
+    }
+    if (f[0] == "JOINED") {
+        std::lock_guard<std::mutex> l(gLock);
+        return "JOINED\t" + gJoin + "\n";
     }
     if (f[0] == "FORGET" && f.size() == 2) {
         const auto known = saved();

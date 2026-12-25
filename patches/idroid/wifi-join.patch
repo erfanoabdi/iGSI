@@ -1,0 +1,245 @@
+Joining a Wi-Fi network from iOS's Settings
+
+Upstream only mirrors Android's Wi-Fi: an association request is answered with the network in
+use. This passes a request for another one, with its password, to the host over
+--wifi-socket (kCmdJoin, kernel/wifi.h; wifilink/ is the other end). The password is kept only
+until it is sent and is never logged. After the other patches. Against b0020f9.
+
+diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
+index 8e6ae9ca..15ffbb61 100644
+--- a/kernel/hostlink.cpp
++++ b/kernel/hostlink.cpp
+@@ -977,6 +977,14 @@ void run_wifi_client_session(int fd, int wake, uint32_t* cmd_cursor) {
+     uint32_t next_seq = *cmd_cursor;
+     while (wifi::next_command(*cmd_cursor, &cmd, &next_seq)) {
+       *cmd_cursor = next_seq;
++      if (cmd.op == wifi::kCmdJoin) {
++        wifi::JoinRequest join{};
++        if (!wifi::take_join(cmd.seq, &join)) continue;  // a later request replaced it
++        const bool sent = write_all(fd, &cmd, sizeof cmd) && write_all(fd, &join, sizeof join);
++        wifi::wipe(&join, sizeof join);
++        if (!sent) return false;
++        continue;
++      }
+       if (!write_all(fd, &cmd, sizeof cmd)) return false;
+     }
+     return true;
+diff --git a/kernel/wifi.cpp b/kernel/wifi.cpp
+index 0a69c327..0fca17d5 100644
+--- a/kernel/wifi.cpp
++++ b/kernel/wifi.cpp
+@@ -188,6 +188,10 @@ struct Shared {
+   uint32_t scan_channels[kMaxScanChannels]{};
+   ScanEntry active_scans[kMaxScanResults]{};
+   Command cmds[kCmdRingSize]{};
++  JoinRequest join{};        // the key only until the host's sender took it
++  uint32_t join_seq = 0;     // its command
++  bool join_pending = false;
++  int32_t join_failed = 0;   // the last one's result, for ASSOCIATE_RESULT
+   SharedEvent events[kEventRingSize]{};
+ };
+ 
+@@ -679,9 +683,15 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
+       if (!give_guest(req, &ans, sizeof ans)) return Sys::fail(d::EFAULT_);
+       return Sys::ok();
+     }
+-    case 21:  // ASSOCIATE_RESULT: 1=success, 2=failure
+-      req.req_val = assoc ? 1 : 2;
++    case 21: {  // ASSOCIATE_RESULT: 1=success, else failure
++      int32_t failed = 0;
++      if (g_shared) {
++        shm::Hold hold(g_shared->lock);
++        failed = g_shared->join_failed;
++      }
++      req.req_val = failed ? failed : assoc ? 1 : 2;
+       return put_req(arg, req);
++    }
+     case 28:  // LOCALE (1 = FCC/US)
+       req.req_val = 1;
+       return put_req(arg, req);
+@@ -895,6 +905,44 @@ bool push_transition_locked(const Report& prev, const Report& now, uint32_t prev
+   return pushed;
+ }
+ 
++// Offsets of apple80211_assoc_data (656 bytes) as 24B156's Apple80211AssociateAsync fills it.
++enum class JoinParse { kNone, kFault, kUnsupported, kOk };
++JoinParse parse_join(const A80211Req& req, JoinRequest* out) {
++  constexpr size_t kAuthUpper = 0x0c, kSsidLen = 0x10, kSsid = 0x14, kKeyLen = 0x40,
++                   kCipher = 0x44, kKey = 0x4c;
++  constexpr uint32_t kCipherPmk = 6, kCipherPassphrase = 10;
++  uint8_t b[kKey + sizeof out->key];
++  if (!req.req_data || req.req_len < sizeof b) return JoinParse::kNone;
++  if (!vm::range_in_guest(req.req_data, req.req_len) || !trap::copy_in(b, req.req_data, sizeof b))
++    return JoinParse::kFault;
++  auto word = [&](size_t at) {
++    uint32_t v;
++    memcpy(&v, b + at, sizeof v);
++    return v;
++  };
++  const uint32_t ssid_len = word(kSsidLen), key_len = word(kKeyLen), cipher = word(kCipher);
++  JoinParse result = JoinParse::kNone;
++  if (word(0) == 1 && ssid_len >= 1 && ssid_len <= 32) {
++    out->ssid_len = ssid_len;
++    memcpy(out->ssid, b + kSsid, ssid_len);
++    result = JoinParse::kOk;
++    if (cipher == kCipherPmk && key_len == 32)
++      out->kind = kJoinPmk;
++    else if (cipher == kCipherPassphrase && key_len >= 8 && key_len <= 63)
++      out->kind = kJoinPassphrase;
++    else if (!key_len && !word(kAuthUpper))
++      out->kind = kJoinOpen;
++    else
++      result = JoinParse::kUnsupported;
++    if (result == JoinParse::kOk && out->kind != kJoinOpen) {
++      out->key_len = key_len;
++      memcpy(out->key, b + kKey, key_len);
++    }
++  }
++  wipe(b, sizeof b);
++  return result;
++}
++
+ Sys handle_set_a80211(const A80211Req& req) {
+   switch (req.req_type) {
+     case 10:   // SCAN_REQ
+@@ -1003,9 +1051,45 @@ Sys handle_set_a80211(const A80211Req& req) {
+       }
+       return Sys::ok();
+     }
+-    case 20: {  // ASSOCIATE: report current host state
++    case 20: {  // ASSOCIATE: the host joins another network; the one it is on is reported
+       Report r{};
+       current(&r);
++      JoinRequest join{};
++      const JoinParse parsed = parse_join(req, &join);
++      if (parsed == JoinParse::kFault) return Sys::fail(d::EFAULT_);
++      const bool other = parsed != JoinParse::kNone &&
++                         !(r.associated && r.ssid_len == join.ssid_len &&
++                           !memcmp(r.ssid, join.ssid, join.ssid_len));
++      if (g_shared && other) {
++        bool sent = false;
++        {
++          shm::Hold hold(g_shared->lock);
++          g_shared->join_failed = 0;
++          if (parsed == JoinParse::kOk && g_shared->client_connected && !g_shared->guest_off) {
++            g_shared->join = join;
++            g_shared->join_pending = true;
++            g_shared->join_seq = enqueue_command_locked(kCmdJoin, sizeof join);
++            sent = true;
++          } else {
++            g_shared->join_failed = 2;
++            push_assoc_done_locked(2);
++          }
++        }
++        wipe(&join, sizeof join);
++        if (sent)
++          shm::futex_wake_all(&g_shared->cmd_wake_gen);
++        else
++          shm::futex_wake_all(&g_shared->event_seq);
++        logf("ikernel: wifi: the guest asked to join a network, %s",
++             sent ? "asking the host" : "which cannot be done");
++        return Sys::ok();
++      }
++      wipe(&join, sizeof join);
++      if (g_shared) {
++        shm::Hold hold(g_shared->lock);
++        g_shared->join_failed = 0;
++        g_shared->join_pending = false;
++      }
+       if (g_shared && r.powered && r.associated) {
+         uint32_t eff_addr = 0, eff_mask = 0;
+         trap::net_en0_ipv4(&eff_addr, &eff_mask);
+@@ -1231,6 +1315,16 @@ bool next_command(uint32_t after_seq, Command* out, uint32_t* new_cursor) {
+   return true;
+ }
+ 
++bool take_join(uint32_t seq, JoinRequest* out) {
++  if (!g_shared) return false;
++  shm::Hold hold(g_shared->lock);
++  if (g_shared->join_seq != seq) return false;
++  g_shared->join_seq = 0;
++  *out = g_shared->join;
++  wipe(g_shared->join.key, sizeof g_shared->join.key);
++  return true;
++}
++
+ bool wait_for_report_until(std::chrono::steady_clock::time_point deadline) {
+   using Clock = std::chrono::steady_clock;
+   while (g_shared->generation.load(std::memory_order_acquire) == 0) {
+@@ -1276,6 +1370,7 @@ void report(const Report& r) {
+   trap::net_en0_ipv4(&eff_addr, &eff_mask);
+   const bool block = r.carplay_session && (!g_carplay || !identity::phone() || vpn_route());
+   bool reply = false;
++  bool reply_event = false;
+   bool first = false;
+   bool notify_events = false;
+   {
+@@ -1302,6 +1397,19 @@ void report(const Report& r) {
+         reply = true;
+       }
+     }
++    if (g_shared->join_pending) {
++      const bool joined = r.associated && r.ssid_len == g_shared->join.ssid_len &&
++                          !memcmp(r.ssid, g_shared->join.ssid, r.ssid_len);
++      // The host clears the byte when it takes a request, so only a change to non-zero counts.
++      if (r.reserved0 && !g_shared->report.reserved0) {
++        g_shared->join_pending = false;
++        g_shared->join_failed = r.reserved0;
++        push_assoc_done_locked(r.reserved0);
++        reply_event = true;
++      } else if (joined) {
++        g_shared->join_pending = false;  // push_transition_locked tells iOS
++      }
++    }
+     g_shared->report = r;
+     if (block || !g_shared->client_connected) {
+       g_shared->report.carplay_peer = 0;
+@@ -1321,7 +1429,7 @@ void report(const Report& r) {
+     }
+   }
+   shm::futex_wake_all(&g_shared->generation);
+-  if (notify_events) shm::futex_wake_all(&g_shared->event_seq);
++  if (notify_events || reply_event) shm::futex_wake_all(&g_shared->event_seq);
+ 
+   if (reply) shm::futex_wake_all(&g_shared->cmd_wake_gen);
+   if (first || notify_events) {
+diff --git a/kernel/wifi.h b/kernel/wifi.h
+index f5d7bf40..663be45f 100644
+--- a/kernel/wifi.h
++++ b/kernel/wifi.h
+@@ -88,6 +88,7 @@ enum CommandOp : uint32_t {
+   kCmdScan = 1,
+   kCmdLeaveCarPlay = 2,
+   kCmdApproveCarPlay = 3,
++  kCmdJoin = 4,  // arg bytes of JoinRequest follow the command
+ };
+ 
+ // Fixed-size server-to-client control command sent over --wifi-socket.
+@@ -99,6 +100,27 @@ struct Command {
+ };
+ static_assert(sizeof(Command) == 16);
+ 
++// What iOS asked to join (APPLE80211_IOC_ASSOCIATE), for the host to do. Report::reserved0
++// is the host's answer to the last one that failed: the association result, else 0.
++enum JoinKey : uint32_t { kJoinOpen = 0, kJoinPassphrase = 1, kJoinPmk = 2 };
++struct JoinRequest {
++  uint32_t kind;  // JoinKey
++  uint32_t ssid_len;
++  uint32_t key_len;
++  uint8_t ssid[32];
++  uint8_t key[64];
++};
++static_assert(sizeof(JoinRequest) == 108);
++
++// Zeroes a password's copy (explicit_bzero is newer than the API level built for).
++inline void wipe(void* p, size_t n) {
++  __builtin_memset(p, 0, n);
++  asm volatile("" : : "r"(p) : "memory");
++}
++
++// The request a kCmdJoin command announced, once: the shared copy of the key is wiped.
++bool take_join(uint32_t seq, JoinRequest* out);
++
+ // Allocates shared arena state; call once before the first fork.
+ void init();
+ 
