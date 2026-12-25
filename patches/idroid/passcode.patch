@@ -512,7 +512,7 @@ new file mode 100644
 index 00000000..8b570819
 --- /dev/null
 +++ b/kernel/passcode.h
-@@ -0,0 +1,739 @@
+@@ -0,0 +1,747 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// AppleKeyStore and AppleCredentialManager with a passcode (ikernel --passcode-socket PATH): the
@@ -1223,7 +1223,8 @@ index 00000000..8b570819
 +    case 0x28: {
 +      if (size < 8 || word(4) > size - 8) return Acm::kBad;
 +      const uint32_t type = word(0);
-+      if (type != kDataPasscode && type != kDataReadablePasscode) return Acm::kOther;
++      // Anything else Settings stores is taken and not kept: refused, it shows no keypad.
++      if (type != kDataPasscode && type != kDataReadablePasscode) return Acm::kDone;
 +      return c.put(id, type, body + 8, word(4), now) ? Acm::kDone : Acm::kBad;
 +    }
 +    case 0x29: {
@@ -1242,11 +1243,18 @@ index 00000000..8b570819
 +      if (size >= 4 && word(0) == kCredentialPassphrase) c.put(id, 0, nullptr, 0, now);
 +      return Acm::kOther;
 +    case 0x03: {
++      // Stolen Device Protection's wait, which Settings asks about before "Turn Passcode On":
++      // there is none. The passcode itself is still asked of the daemon.
++      constexpr char kRatchet[] = "BiometricRatchetAuthentication";
++      if (size >= sizeof kRatchet && !memcmp(body, kRatchet, sizeof kRatchet)) return Acm::kSatisfied;
 +      // Only the policy a passcode satisfies: not ...WithBiometrics or ...WithWatch.
 +      constexpr char kPolicy[] = "DeviceOwnerAuthentication";
 +      if (size < sizeof kPolicy || memcmp(body, kPolicy, sizeof kPolicy)) return Acm::kOther;
 +      return c.verified(id, now) ? Acm::kSatisfied : Acm::kOther;
 +    }
++    // What Settings sends before it shows the passcode keypad, with no output asked. Without
++    // an answer "Turn Passcode On" does nothing.
++    case 0x2c: return Acm::kDone;
 +    default: return Acm::kOther;
 +  }
 +}
