@@ -5,7 +5,7 @@ It keeps only enough of Android to run the device's own vendor HALs.
 
 **iGSI is based on [iDroid](https://github.com/tiann/idroid).** It is a changed version and is
 not made or endorsed by the iDroid project. The programs `ikernel`, `gpuhost`, `libreims_vgpu`,
-`libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, unmodified.
+`libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, some with [our patches](patches/idroid/README.md).
 
 The image holds no Apple software. iGSI Recovery downloads the iOS firmware from Apple on the
 phone itself. Apple's license limits iOS to Apple devices: using it here is your own risk.
@@ -82,9 +82,8 @@ works) and an APN that gives an IPv4 address.
 ## Location
 
 The phone's GPS as iOS's location, untested on hardware. The receiver runs while iOS's screen is on
-and iOS asks for the location. The `ikernel` in `prebuilt/` cannot say when that is (it needs
-[`patches/idroid/location.patch`](patches/idroid/location.patch)): with it, the receiver runs
-whenever the screen is on. To turn it off, as root:
+and iOS asks for the location, or whenever the screen is on until iOS has said. To turn it off, as
+root:
 
     setprop persist.igsi.location 0
 
@@ -116,13 +115,12 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 
 ## Source of iDroid's binaries
 
-The binaries in `prebuilt/` and `cellular/prebuilt/` are unmodified and were built by the iDroid project from
+`ikernel`, `gpuhost` and `fwprep` in `prebuilt/`, and `idroid-location` in `guest.tar`, are built with the
+changes in [`patches/idroid/`](patches/idroid/README.md), which says how. The other iDroid binaries there and in
+`cellular/prebuilt/` are unmodified, built by the iDroid project. All are from
 [this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
 [`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact
 sources of the graphics libraries. If you update the binaries, update these links with them.
-
-[`patches/idroid/`](patches/idroid/README.md) holds changes that these binaries do **not** have:
-proximity needs `ikernel` and `fwprep` built with them.
 
 ## License
 
