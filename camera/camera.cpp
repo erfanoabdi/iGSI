@@ -117,39 +117,74 @@ std::unique_ptr<Metadata> characteristics(ACameraManager* manager, const char* i
     return m;
 }
 
-// The first camera for the lens, in Android's order. For the wide lens: the first rear one
-// whose zoom goes below 1x (a logical camera that switches to its ultra wide sensor there).
+std::unique_ptr<Source> make_source(const char* id, std::unique_ptr<Metadata> info, float zoom) {
+    auto s = std::make_unique<Source>();
+    const auto configs = info->get(ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS);
+    for (uint32_t c = 0; c + 3 < configs.count; c += 4) {
+        const int32_t* v = configs.data.i32 + c;  // format, width, height, input
+        if (v[0] == AIMAGE_FORMAT_YUV_420_888 && v[3] == 0) s->sizes.push_back({v[1], v[2]});
+    }
+    s->still = still_size(*info, s->sizes);
+    if (s->still.empty()) return nullptr;
+    s->id = id;
+    s->zoom = zoom;
+    s->info = std::move(info);
+    return s;
+}
+
+// The focal length in widths of the sensor: the smaller, the wider the view. 0: not told.
+float reach(const Metadata& info) {
+    const auto focal = info.get(ACAMERA_LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+    const auto size = info.get(ACAMERA_SENSOR_INFO_PHYSICAL_SIZE);
+    return focal.count && size.count >= 2 && size.data.f[0] > 0 ? focal.data.f[0] / size.data.f[0]
+                                                                : 0;
+}
+
+// The first camera for the lens, in Android's order. For the wide lens: the rear camera of its
+// own with the widest view, clearly wider than the first rear one's; without one, the first
+// rear camera whose zoom goes below 1x (a logical one that switches to its ultra wide sensor
+// there). Not the other way round: a vendor's logical camera may need its own Android (the test
+// phone's HAL reads a system property through a null pointer in it, and dies).
 std::unique_ptr<Source> find_source(ACameraManager* manager, int lens) {
     ACameraIdList* ids = nullptr;
     if (ACameraManager_getCameraIdList(manager, &ids) != ACAMERA_OK) return nullptr;
-    std::unique_ptr<Source> found;
-    for (int i = 0; i < ids->numCameras && !found; i++) {
+    const int wanted = lens == kFront ? ACAMERA_LENS_FACING_FRONT : ACAMERA_LENS_FACING_BACK;
+    std::unique_ptr<Source> found, logical;
+    float main = 0, widest = 0;
+    for (int i = 0; i < ids->numCameras; i++) {
         auto info = characteristics(manager, ids->cameraIds[i]);
         if (!info) continue;
         const auto facing = info->get(ACAMERA_LENS_FACING);
-        const int wanted = lens == kFront ? ACAMERA_LENS_FACING_FRONT : ACAMERA_LENS_FACING_BACK;
         if (facing.count == 0 || facing.data.u8[0] != wanted) continue;
-        float zoom = 1.0f;
-        if (lens == kWide) {
-            const auto range = info->get(ACAMERA_CONTROL_ZOOM_RATIO_RANGE);
-            if (range.count < 2 || range.data.f[0] >= 0.95f) continue;
-            zoom = range.data.f[0];
+        if (lens != kWide) {
+            found = make_source(ids->cameraIds[i], std::move(info), 1.0f);
+            if (found) break;
+            continue;
         }
-        auto s = std::make_unique<Source>();
-        const auto configs = info->get(ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS);
-        for (uint32_t c = 0; c + 3 < configs.count; c += 4) {
-            const int32_t* v = configs.data.i32 + c;  // format, width, height, input
-            if (v[0] == AIMAGE_FORMAT_YUV_420_888 && v[3] == 0) s->sizes.push_back({v[1], v[2]});
+        const auto range = info->get(ACAMERA_CONTROL_ZOOM_RATIO_RANGE);
+        if (range.count >= 2 && range.data.f[0] < 0.95f) {
+            const float zoom = range.data.f[0];
+            if (!logical) logical = make_source(ids->cameraIds[i], std::move(info), zoom);
+            continue;
         }
-        s->still = still_size(*info, s->sizes);
-        if (s->still.empty()) continue;
-        s->id = ids->cameraIds[i];
-        s->zoom = zoom;
-        s->info = std::move(info);
+        const float own = reach(*info);
+        if (own <= 0) continue;
+        if (main == 0) {  // the lens "Back Camera" is
+            main = widest = own;
+            continue;
+        }
+        if (own >= widest || own > 0.8f * main ||
+            !info->has_u8(ACAMERA_REQUEST_AVAILABLE_CAPABILITIES,
+                          ACAMERA_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)) {
+            continue;
+        }
+        auto s = make_source(ids->cameraIds[i], std::move(info), 1.0f);
+        if (!s || s->still.width < 1920) continue;  // a macro or depth camera
+        widest = own;
         found = std::move(s);
     }
     ACameraManager_deleteCameraIdList(ids);
-    return found;
+    return found ? std::move(found) : std::move(logical);
 }
 
 void lens_fields(FILE* f, const Metadata& info, const Size& still, float focal_scale) {
@@ -203,7 +238,7 @@ int write_capabilities(const char* path) {
         if (!s) continue;
         fprintf(f, "%s\"%s\":{\"width\":%d,\"height\":%d", found++ ? "," : "", lens.name,
                 s->still.width, s->still.height);
-        if (lens.lens != kWide) {
+        if (lens.lens != kWide || s->zoom == 1.0f) {
             lens_fields(f, *s->info, s->still, 1.0f);
         } else {
             // The logical camera's stream at its widest zoom; the optics are the ultra wide
