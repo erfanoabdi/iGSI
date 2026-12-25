@@ -261,10 +261,22 @@ composition was DEVICE in every run):
 | dev (copy) | 114 | 16 ms |
 | the same linear AHardwareBuffer images, copied | 107 | 16 ms |
 | zero copy | 44 | 58 ms |
-| zero copy, surface given back at once (stale frames expected) | 84 | 16 ms |
+| zero copy, surface given back at once (stale frames expected) | 77 | 24 ms |
 
-So rendering into the linear buffers costs little; the direct path does. Even with the surface
-given back at once it stays below the copy, so a pool of spare buffers alone would not be enough.
+So rendering into the linear buffers costs little; the direct path does, twice over. Waiting for
+the display to release a surface takes it from 77 to 43 frames/s, and even with the surface given
+back at once it stays well under the copy's 114 (checked on the test page, one 10 s window each).
+Both have to go:
+
+1. The frame is sent from the GPU's completion callback with no acquire fence, where the copy's
+   swapchain hands SurfaceFlinger a fence at submission. That needs a SYNC_FD of the present's
+   submission out of metal2vulkan's runtime.
+2. iOS has three surfaces and needs one back at once: spare `AHardwareBuffer`s bound to a surface
+   when iOS starts a frame on one whose buffer is still queued or on screen, copying when none is
+   free. Feasible as far as measured: of 3,500 first render passes into a surface after its
+   present, 3,493 cleared it and 7 loaded the old contents, so a new backing needs no copy of the
+   old. Not checked: sampled, blit and CPU reads of the surfaces, which would have to follow.
+
 The rates from screen recordings (about 30 against 47 changes/s) understate both.
 
 Known problems of this patch:
