@@ -65,8 +65,7 @@ Press Volume Down while "Press Volume Down for Recovery" is on screen to open it
 **Off** until you turn it on in Recovery, under Developer Options. While it is on there is no
 "allow this computer" question: anyone who can plug into the phone gets a shell.
 
-For root, turn on root access there. A plain `adb root` is refused, because LineageOS asks for a
-switch in Android's Settings, which this image does not have.
+That shell is **root**: `adbd` always runs as root here, so there is nothing to switch on.
 
 ## Layout
 
