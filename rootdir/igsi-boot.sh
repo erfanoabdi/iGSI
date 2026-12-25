@@ -284,6 +284,14 @@ kernel)
             args="$args --passcode-socket /dev/socket/igsi-keys"
         fi
     fi
+    # ikernel makes a new aks.key where there is none, as after iOS's files were restored without
+    # it, and nothing in the keychain opens with that: bluetoothd then ends at every start. Such
+    # a keychain is of no use; iOS makes a new one.
+    if [ ! -e $H/aks.key ]; then
+        for f in $H/root/private/var/Keychains/keychain-2.db*; do
+            case $f in *.lost) ;; *) [ ! -e $f ] || mv -f $f $f.lost ;; esac
+        done
+    fi
     # More ikernel options, an argument a line, as the app's ikernel.args: for measurements.
     set --
     if [ -f $H/ikernel.args ]; then
