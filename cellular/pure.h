@@ -78,7 +78,7 @@ inline uint8_t bars(int rat, const Signal& s) {
 }
 
 // The card for mobile data, -1 for none: the one chosen (persist.igsi.cellular.slot, 1 or 2),
-// else the only one there is. With two, which one is to pay is the user's to say.
+// else the first one there is.
 inline int dataSlot(const bool (&present)[kSims], int chosen) {
     if (chosen >= 1 && chosen <= kSims) return present[chosen - 1] ? chosen - 1 : -1;
     // Where none is chosen, the first one there is, as an iPhone has a line for data from the start.
