@@ -2,7 +2,7 @@ From: idroid-gsi
 Subject: [PATCH] Zero copy: surfaces' own AHardwareBuffers go to the display
 
 diff --git a/gpu/host/display_out.hpp b/gpu/host/display_out.hpp
-index 2b27a8b9..fcce57b5 100644
+index 2b27a8b9..5eee7ce4 100644
 --- a/gpu/host/display_out.hpp
 +++ b/gpu/host/display_out.hpp
 @@ -82,6 +82,11 @@ class DisplayOut {
@@ -17,7 +17,7 @@ index 2b27a8b9..fcce57b5 100644
      pace_.set_release_callback(fn, ctx, admit);
    }
  
-@@ -159,6 +164,47 @@ class DisplayOut {
+@@ -159,6 +164,44 @@ class DisplayOut {
      return takes_layers_ && release_fences_ && showing_ && !hidden_by_app_;
    }
  
@@ -33,15 +33,12 @@ index 2b27a8b9..fcce57b5 100644
 +    if (!(o.link_ >= 0 && o.showing_ && !o.hidden_ && !o.hidden_by_app_ && o.release_fences_ &&
 +          o.planes_.empty() && width == o.width_ && height == o.height_))
 +      return 0;
-+    // Not past a copied frame still on its way: the frames go in their presents' order.
-+    if (o.copied_since_ns_ && mono_ns() - o.copied_since_ns_ < 50'000'000) return 0;
 +    // Where the app has not released enough, this one is copied: the thread that sends the frame
 +    // is the one all GPU work goes through, and never waits.
 +    size_t awaited = 0;
 +    for (const auto& [b, d] : o.direct_buffers_) awaited += d.awaited;
 +    if (o.held_.size() + awaited >= kImages || !o.free_locked(static_cast<AHardwareBuffer*>(next))) {
 +      ++o.busy_;
-+      o.copied_since_ns_ = mono_ns();
 +      return 0;
 +    }
 +    // The surface was drawn again for this present: where the screen still has this buffer, it
@@ -65,7 +62,7 @@ index 2b27a8b9..fcce57b5 100644
    // Changes whenever the display no longer holds the layers sent: all go again then.
    uint64_t layers_epoch() {
      std::lock_guard<std::mutex> hold(lock_);
-@@ -257,6 +303,7 @@ class DisplayOut {
+@@ -257,6 +300,7 @@ class DisplayOut {
        if (replaced) {
          discard = reader_;
          reader_ = next;
@@ -73,7 +70,7 @@ index 2b27a8b9..fcce57b5 100644
          held_.clear();  // AImageReader_delete also deletes each acquired image.
          retired_ = false;
          sync_gate_locked();
-@@ -293,6 +340,146 @@ class DisplayOut {
+@@ -293,6 +337,147 @@ class DisplayOut {
      frames_ = presented_ = released_ = dropped_ = waited_ = 0;
    }
  
@@ -146,6 +143,7 @@ index 2b27a8b9..fcce57b5 100644
 +      own->awaited = false;
 +      own->seq = seq_;
 +      own->sent_ns = mono_ns();
++      last_direct_ns_ = std::max(last_direct_ns_, own->queued_ns);
 +    }
 +    fenced_ += fence >= 0;
 +    return true;
@@ -220,17 +218,16 @@ index 2b27a8b9..fcce57b5 100644
    static void release_buffers(const std::vector<AHardwareBuffer*>& buffers) {
      for (AHardwareBuffer* b : buffers) AHardwareBuffer_release(b);
    }
-@@ -343,7 +530,8 @@ class DisplayOut {
+@@ -343,7 +528,7 @@ class DisplayOut {
    // The reader's thread: a frame the library presented.
    void image_available(AImageReader* source) {
      std::unique_lock<std::mutex> hold(lock_);
 -    if (source == reader_ && held_.size() == kImages) {
-+    copied_since_ns_ = 0;
 +    if (source == reader_ && held_.size() >= kImages) {
        // SurfaceFlinger may still be scanning out the oldest image.
        ++waited_;
        image_released_.wait(hold, [&] { return held_.size() < kImages || retired_ || source != reader_; });
-@@ -365,18 +553,8 @@ class DisplayOut {
+@@ -365,18 +550,12 @@ class DisplayOut {
      // is dropped: the images are told apart by their order too (swap_images.hpp).
      int64_t queued_ns = 0;
      AImage_getTimestamp(image, &queued_ns);
@@ -247,11 +244,15 @@ index 2b27a8b9..fcce57b5 100644
 -    } else if (!planes_.empty() && (!swap || (swap & kPlaneKey))) {
 -      // Whose it is cannot be told, among layers: shown as the whole picture it would be wrong.
 +    Of of;
-+    if (!present_of_locked(queued_ns, &of)) {
++    // A frame drawn here comes later than one sent in its surface's own buffer: where a newer
++    // present's has gone already, this one would put an older picture back on the screen.
++    const bool overtaken = queued_ns && queued_ns < last_direct_ns_;
++    if (!present_of_locked(queued_ns, &of) || overtaken) {
++      overtaken_ += overtaken;
        AImage_deleteAsync(image, fence);
        ++dropped_;
        return;
-@@ -435,6 +613,16 @@ class DisplayOut {
+@@ -435,6 +614,16 @@ class DisplayOut {
        ++dropped_;
        return;
      }
@@ -268,7 +269,7 @@ index 2b27a8b9..fcce57b5 100644
      bool ok = true;
      if (!sent_.count(id)) {
        AHardwareBuffer_Desc d = {};
-@@ -460,8 +648,9 @@ class DisplayOut {
+@@ -460,8 +649,9 @@ class DisplayOut {
      if (ok && layer) {
        DisplayPacket at = {kDisplayLayer, plane.index_count, static_cast<uint32_t>(plane.src),
                            static_cast<uint32_t>(plane.src >> 32), 0};
@@ -279,7 +280,7 @@ index 2b27a8b9..fcce57b5 100644
        ok = send(link_, &at, sizeof at, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof at) &&
             send(link_, &to, sizeof to, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof to);
      }
-@@ -491,12 +680,12 @@ class DisplayOut {
+@@ -491,12 +681,12 @@ class DisplayOut {
      if (!ok) {
        // An IDBF header may have arrived without its handle. Restart the packet stream.
        shutdown(link_, SHUT_RDWR);
@@ -295,16 +296,17 @@ index 2b27a8b9..fcce57b5 100644
      // The swap is told of once the app says its frame is on the glass, in the frames' order:
      // with the screen's time where the image is its present's for certain, and with none where
      // it is not. Where the app does not say, at once and with no time.
-@@ -510,10 +699,16 @@ class DisplayOut {
+@@ -510,10 +700,17 @@ class DisplayOut {
      if (!since_) since_ = t;
      if (t - since_ >= 1.0) {
        say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped, %u waits "
 -          "for release, %zu held)",
 -          frames_, t - since_, presented_, released_, dropped_, waited_, held_.size());
-+          "for release, %zu held, %u in surfaces' own buffers, %u with a fence, %u other buffer busy (%u not released, %u fence pending), released %u/%u us after the next frame, %u drawn while shown)",
++          "for release, %zu held, %u in surfaces' own buffers, %u with a fence, %u other buffer busy (%u not released, %u fence pending), released %u/%u us after the next frame, %u drawn while shown, %u older frames dropped)",
 +          frames_, t - since_, presented_, released_, dropped_, waited_, held_.size(), direct_,
 +          fenced_, busy_, busy_held_, busy_fence_, release_count_ ? release_us_ / release_count_ : 0, release_max_us_,
-+          drawn_shown_);
++          drawn_shown_, overtaken_);
++      overtaken_ = 0;
 +      fenced_ = busy_ = busy_held_ = busy_fence_ = release_count_ = release_us_ = release_max_us_ = 0;
 +      direct_ = 0;
 +      drawn_shown_ = 0;
@@ -314,7 +316,7 @@ index 2b27a8b9..fcce57b5 100644
    }
  
    void sync_gate_locked() {
-@@ -626,10 +821,11 @@ class DisplayOut {
+@@ -626,10 +823,11 @@ class DisplayOut {
          if (released) {
            auto it = held_.find(p.a);
            if (it != held_.end()) {
@@ -328,7 +330,7 @@ index 2b27a8b9..fcce57b5 100644
              ++released_;
            }
          } else if (p.magic == kDisplaySlack) {
-@@ -701,9 +897,10 @@ class DisplayOut {
+@@ -701,9 +899,10 @@ class DisplayOut {
          sent_.clear();
          drop = take_fallback_buffers_locked(nullptr);
          // Keep unresolved images acquired while this producer still owns the queue.
@@ -340,7 +342,7 @@ index 2b27a8b9..fcce57b5 100644
        }
        release_buffers(drop);
        close(socket_fd);
-@@ -749,7 +946,16 @@ class DisplayOut {
+@@ -749,7 +948,18 @@ class DisplayOut {
    std::set<uint64_t> sent_;          // the buffers this link's app knows
    std::map<std::pair<AImageReader*, AHardwareBuffer*>, uint64_t> fallback_ids_;
    uint64_t next_fallback_id_ = 1;
@@ -351,7 +353,9 @@ index 2b27a8b9..fcce57b5 100644
 +  void* release_ctx_ = nullptr;
 +  uint64_t direct_presents_ = 0;
 +  unsigned drawn_shown_ = 0, busy_ = 0, fenced_ = 0;
-+  int64_t copied_since_ns_ = 0;
++  // When the present of the latest frame sent from a surface's own buffer was queued.
++  int64_t last_direct_ns_ = 0;
++  unsigned overtaken_ = 0;
 +  unsigned busy_held_ = 0, busy_fence_ = 0, release_count_ = 0, release_us_ = 0, release_max_us_ = 0;
 +  static constexpr size_t kDirectForget = 24;  // under display/link.c's kBuffers
 +  std::map<uint32_t, Held> held_;  // the frames the app has, by sequence

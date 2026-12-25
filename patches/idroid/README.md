@@ -247,46 +247,27 @@ after the display has released it (`ikernel` holds it until the present returns,
 returns after the release), and keeps layers' surfaces off the direct path. This builds; it has
 not been measured with video. The user saw black flicker while test builds were on the phone.
 
-Current design: a direct present is answered when its copy work is submitted (the frame goes to
-the display from the completion handler), and `ikernel` hands a replaced swap's release event to
-`gpuhost` (`kSignalReplaced`), which signals it once the display has released that surface's
-buffer and its fence has passed.
+Current design (**not merged: it flickers**). A direct present goes to the display as its copy is
+submitted, with a SYNC_FD acquire fence from an empty submission behind it. A surface of the
+display's size has three AHardwareBuffers; a present sends the one drawn last, and the next render
+pass or blit into the surface turns to the next one. A frame whose next buffer the display still
+has is drawn into the window instead, and a copied frame older than a direct one is dropped.
 
-Not merged: too slow, and flickering is reported. Measured 2026-12-25 on the dev 25d43ed image
-without screen recording (SurfaceFlinger timestats, Safari with a video and a rAF counter, 10 s;
-composition was DEVICE in every run):
+Checked 2026-12-25 (SurfaceFlinger timestats, 10 s, test page scrolled to the top): 76 frames/s
+against the image's own files' 84 in the same run, p95 24 ms both. By gpuhost's log every frame of
+the test page was sent from a surface's own buffer with a fence, none with its buffer still shown,
+releases coming 6-18 ms (35 ms at most) after the next frame. Screenshots of Safari, the home
+screen and Control Center looked right.
 
-| | frames/s on the layer | frame interval p95 |
-| --- | --- | --- |
-| dev (copy) | 114 | 16 ms |
-| the same linear AHardwareBuffer images, copied | 107 | 16 ms |
-| zero copy | 44 | 58 ms |
-| zero copy, surface given back at once (stale frames expected) | 77 | 24 ms |
-
-So rendering into the linear buffers costs little; the direct path does, twice over. Waiting for
-the display to release a surface takes it from 77 to 43 frames/s, and even with the surface given
-back at once it stays well under the copy's 114 (checked on the test page, one 10 s window each).
-Both have to go:
-
-1. The frame is sent from the GPU's completion callback with no acquire fence, where the copy's
-   swapchain hands SurfaceFlinger a fence at submission. That needs a SYNC_FD of the present's
-   submission out of metal2vulkan's runtime.
-2. iOS has three surfaces and needs one back at once: spare `AHardwareBuffer`s bound to a surface
-   when iOS starts a frame on one whose buffer is still queued or on screen, copying when none is
-   free. Feasible as far as measured: of 3,500 first render passes into a surface after its
-   present, 3,493 cleared it and 7 loaded the old contents, so a new backing needs no copy of the
-   old. Not checked: sampled, blit and CPU reads of the surfaces, which would have to follow.
-
-The rates from screen recordings (about 30 against 47 changes/s) understate both.
-
-Known problems of this patch:
-- `gpuhost` matches frames to presents by order. A present `takes_direct` accepted whose frame
-  never comes (a failed or dropped command buffer) leaves the next releases matched to the wrong
-  surface for a few frames, so iOS could draw into what is on the screen.
-- A surface's buffer goes to the display with no release of the image to an external consumer
-  (no queue family transfer or flush for the dma-buf), unlike a swapchain image. Not checked;
-  a candidate for the flicker.
-- Not checked whether iOS's compositor loads the old contents when it starts a frame (that
-  decides whether spare buffers can be bound without a copy).
-- Releases tried and rejected: waiting inside the present, a thread in `ikernel` (stopped
-  compositing), `CA_FORCE_TRIPLE_BUFFERED_LATENCY=1`, no desired present time.
+On the panel the user sees old content flash (black, the lock screen, the home screen, earlier
+browser frames): what a spare buffer last held. So a frame is sometimes sent from a buffer this
+frame was not drawn into, and the log's counters do not see it. The cause is not found. Not
+checked, in the order to check them:
+- A write to the surface that does not go through `RtTexture::written` (compute, a CPU write,
+  `copy_from_buffer`, a write by resource index into the first buffer, a texture object with no
+  further buffers). Log for each frame sent which buffer each write of it went into.
+- The library's `once!` lines (`log::warn`) do not reach gpu.log, so "a view has no further
+  buffers" and "a shown surface's views are not moved" (retargets are refused now) may have
+  happened unseen.
+- The flip happens as the pass is encoded and the buffer to send is read at present time on
+  another thread; carrying the drawn buffer with the present would close that.
