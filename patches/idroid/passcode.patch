@@ -223,10 +223,10 @@ index a4210e6a..436f765f 100644
    sensors::init();  // the same for location fixes
 diff --git a/kernel/passcode.cpp b/kernel/passcode.cpp
 new file mode 100644
-index 00000000..4d9cd64a
+index 00000000..fa5bb20a
 --- /dev/null
 +++ b/kernel/passcode.cpp
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,319 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +#include "passcode.h"
@@ -411,6 +411,9 @@ index 00000000..4d9cd64a
 +      r.has_scalar = true;
 +      r.scalar = state_bits(g->bag);
 +      return true;
++    case 31:  // get_configuration(handle) -> DER
++      r.out = configuration();
++      return true;
 +    case 8: case 32:  // lock_device(handle)
 +      if (!device_bag(handle)) return false;
 +      if (lock(g->bag, host())) {
@@ -545,10 +548,10 @@ index 00000000..4d9cd64a
 +}  // namespace idroid::passcode
 diff --git a/kernel/passcode.h b/kernel/passcode.h
 new file mode 100644
-index 00000000..159dccdf
+index 00000000..45e6c7bf
 --- /dev/null
 +++ b/kernel/passcode.h
-@@ -0,0 +1,891 @@
+@@ -0,0 +1,904 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// AppleKeyStore and AppleCredentialManager with a passcode (ikernel --passcode-socket PATH): the
@@ -1120,6 +1123,19 @@ index 00000000..159dccdf
 +  return out;
 +}
 +
++// Selector 31 (aks_get_configuration): the same form, of the settings. "cpg" is the current
++// passcode's generation. ManagedConfiguration files what kind of passcode it is (the keypad's
++// shape) under it, and without one reads nothing back and shows the full keyboard. It is
++// always 0 here, which is what was filed under when there was none.
++inline Bytes configuration() {
++  Bytes der, out;
++  aks::write_int(der, 0);
++  std::vector<Bytes> entries;
++  entries.push_back(aks::make_dict_entry("cpg", der.data(), der.size()));
++  aks::write_dict(out, std::move(entries));
++  return out;
++}
++
 +// Selector 42's input: a count, then that many lengths and bytes padded to four: the secret,
 +// and the credential context that learns of the result.
 +inline bool unpack(const uint8_t* p, size_t n, std::vector<aks::DerView>& out) {
@@ -1588,10 +1604,10 @@ index eac6bb5e..3fb857ac 100644
    const auto policy = verify("DeviceOwnerAuthentication");
 diff --git a/tests/host/passcodetest.cpp b/tests/host/passcodetest.cpp
 new file mode 100644
-index 00000000..93bcd3b1
+index 00000000..a87c9e7b
 --- /dev/null
 +++ b/tests/host/passcodetest.cpp
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,453 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +// Host test of AppleKeyStore with a passcode (kernel/passcode.h): the key file's two forms and
@@ -1741,6 +1757,7 @@ index 00000000..93bcd3b1
 +  CHECK(plain.size() == 32 && !b->set);
 +  CHECK(state_bits(*b) == (kStateFromXart | kStateNoPasscode | kStateBeenUnlocked));
 +  CHECK(field(device_state(*b, H), "sls") == 3);
++  CHECK(field(configuration(), "cpg") == 0);
 +  // The keys are those of an ikernel without this.
 +  Items old, fresh;
 +  for (uint32_t c : {kA, kC, kD}) CHECK(make(*b, c, old) == 0 && opens(*b, c, old) == 0);
