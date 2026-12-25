@@ -157,6 +157,8 @@ constexpr Service kServices[] = {
         {"permission", "android.os.IPermissionController", IBinder::FIRST_CALL_TRANSACTION},
         {"permission_checker", "android.permission.IPermissionChecker", 0},
         {"appops", "com.android.internal.app.IAppOpsService", 0},
+        // sensorservice waits five seconds for it at each sensor it turns on or off.
+        {"batterystats", "com.android.internal.app.IBatteryStats", 0},
         // Not disabled, no rotation, no autoframing.
         {"media.camera.proxy", "android.hardware.ICameraServiceProxy", 0},
 };
