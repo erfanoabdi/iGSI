@@ -57,7 +57,8 @@ class Host {
     // the phone's. `turns`: the quarter turns between them, as iDroid's PanelView counts them.
     virtual bool screenToPicture(bool external, float u, float v, float* x, float* y,
                                  int* turns, bool* inside) = 0;
-    // A touch began: true if it only wakes iOS (on its Always-On display) and is not passed on.
+    // A plugged-in screen's touch began: true if it is not passed on (the panel is off, or it
+    // only woke iOS's Always-On display).
     virtual bool wakes(uint64_t nanos) { return false; }
     virtual void leds(int device, uint32_t mask) {}
     // A controller's motors, 0..0xffff each; both 0: stop. `ms` 0: until told otherwise.

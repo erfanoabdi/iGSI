@@ -575,11 +575,16 @@ bool wake(uint64_t nanos) {
     if (!lowPower()) return false;
     static std::atomic<uint64_t> pressed{0};
     // Once while iOS is on its way: a second press would lock it again.
-    if (nanos - pressed > 2000000000) {
+    if (nanos > pressed && nanos - pressed > 2000000000) {  // two threads' events
         pressed = nanos;
         tapKey(0x0C, 0x30);
     }
     return true;
+}
+
+bool dark() {
+    std::lock_guard<std::mutex> hold(gPowerLock);
+    return !gPowered;
 }
 
 // Under an iPhone's Always-On display the touchscreen only says that it was tapped, and that
@@ -827,7 +832,8 @@ int main(int argc, char** argv) {
     igsi::sensors::start(gWidth, gHeight, sendVariable);
     igsi::input::start(
             gSystem, gWidth, gHeight, sendVariable, [] { return gPictureSize.load(); },
-            igsi::extdisplay::locate, [](uint64_t nanos) { return is("") && wake(nanos); });
+            igsi::extdisplay::locate, // The phone's own touchscreen says nothing in the dark; a monitor's goes on.
+            [](uint64_t nanos) { return dark() || (is("") && wake(nanos)); });
     igsi::extdisplay::start(gClient, gRoot);
     std::thread(panelLink, path).detach();
     if (is("")) std::thread(watchGuest).detach();
