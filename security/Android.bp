@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// igsi-keys: iOS's passcode on the phone's gatekeeper and KeyMint (README.md).
+cc_binary {
+    name: "igsi-keys",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["keysd.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    defaults: [
+        "keymint_use_latest_hal_aidl_ndk_shared",
+        "keystore2_use_latest_aidl_ndk_shared",
+    ],
+    shared_libs: [
+        "android.hardware.gatekeeper@1.0",
+        "libbinder",
+        "libbinder_ndk",
+        "libcrypto",
+        "libcutils",
+        "libgatekeeper_aidl",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+    init_rc: ["igsi-keys.rc"],
+}
+
+cc_test_host {
+    name: "igsi_keys_test",
+    gtest: false,
+    srcs: ["record_test.cpp"],
+    shared_libs: ["libcrypto"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

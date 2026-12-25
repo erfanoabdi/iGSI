@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# iOS's passcode (security/): as root, whom gatekeeperd answers. igsi-boot starts it where a
+# passcode may be set or already is. The socket is for ikernel's user alone.
+service igsi-keys /system_ext/bin/igsi-keys /data/igsi/keys
+    user root
+    group root
+    socket igsi-keys seqpacket 0600 2900 2900
+    seclabel u:r:su:s0
+    disabled
+
+on property:igsi.keys=1
+    start igsi-keys

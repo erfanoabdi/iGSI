@@ -56,25 +56,32 @@ The form in use is replaced only by one that has been read back from the disk an
 
 A crash leaves the old or the new form, never neither; at worst a record nothing refers to.
 
+After a passcode was ever set, do not go back to an ikernel without this patch, even with the
+passcode removed: it cannot open the "always" items made meanwhile (they are under D).
+
 What still loses it: wiping `/data/misc/keystore`, `/data/misc/gatekeeper` or `/data/igsi/keys`,
 a secure OS reset, a relocked or differently verified boot, an older image whose security patch
 level KeyMint refuses. **Remove the passcode before any of these.** Files survive, the keychain
 does not (forgotten passcode: the same).
 
-`aks.key` in the locked form without `persist.igsi.passcode=1` still starts igsi-keys:
-the property decides only whether a new passcode can be set.
+Where a passcode is set, igsi-boot starts igsi-keys whatever `persist.igsi.passcode` says: the
+property only decides whether a phone without one can get one. An ikernel without the patch is
+not started on a locked `aks.key`.
 
 ## Protocol
 
 SOCK_SEQPACKET at `/dev/socket/igsi-keys`, made by init for user 2900 and checked again with
 SO_PEERCRED. One request and one answer a connection (protocol.h): probe, enrol, change, verify,
 forget. Changing and forgetting need the passcode. An answer is ok, wrong, wait (milliseconds),
-no record, no hardware or failed; only "wrong" counts as an attempt. Neither end logs a passcode, S or
+no record, no hardware or failed; only "wrong" counts as an attempt. gatekeeperd says "wrong" for
+a failing HAL as well, so iOS is never told of more than nine attempts: it cannot take a fault for
+ten guesses and erase itself. Neither end logs a passcode, S or
 M, and both wipe their buffers.
 
 ## HIDL and AIDL
 
-The daemon does not talk to a HAL. Two of AOSP's services do, and take either kind:
+The daemon only looks whether there is a gatekeeper HAL of either kind. Two of AOSP's services talk
+to the HALs, and take both kinds:
 
 | | through | HAL |
 | --- | --- | --- |
