@@ -116,17 +116,18 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | Path | What |
 | --- | --- |
 | `recovery/` | setup and recovery screens, Wi-Fi, firmware download ([README](recovery/README.md)) |
-| `display/` | puts iOS's picture on the screen; touch, keys, brightness |
+| `display/` | puts iOS's picture on the screen; touch, keys, brightness (composer, else lights HAL) |
 | `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
 | `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
 | `location/` | the phone's GNSS receiver as iOS's location |
 | `ambient/` | iOS's Always-On display, StandBy and Action button: changes to the installed iOS, undone when turned off |
 | `bluetooth/` | the phone's Bluetooth controller, through its HCI HAL, for iOS's own stack |
-| `haptics/` | iOS's haptics on the vibrator HAL |
+| `haptics/` | iOS's haptics on the vibrator HAL (AIDL or HIDL) |
 | `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
 | `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
 | `sleep/` | suspends the phone while iOS's screen is off |
-| `perf/` | power HAL hints |
+| `perf/` | power HAL hints (AIDL or HIDL) |
+| `hidl/` | HIDL interfaces AOSP has removed, for older vendors; Apache-2.0 ([README](hidl/README.md)) |
 | `rootdir/` | init scripts |
 | `prebuilt/` | iDroid's binaries and the download tool |
 | `slim/` | optional removal of unused parts, off by default |

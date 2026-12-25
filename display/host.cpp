@@ -54,6 +54,7 @@
 #include <utils/String16.h>
 #include <utils/String8.h>
 
+#include "backlight.h"
 #include "cursor.h"
 #include "extdisplay.h"
 #include "external.h"
@@ -119,6 +120,10 @@ void onPicture(uint32_t width, uint32_t height) {
     ALOGI("iOS is on the screen, %ux%u", width, height);
 }
 
+std::mutex gPowerLock;
+bool gPowered = true, gLowPower = false;  // guarded by gPowerLock, as the next
+float gBacklight = -1;  // the lights HAL's level; negative: the composer has the brightness
+
 // iOS's brightness slider (0..1) on the backlight, linear and never below the floor the app
 // keeps (WindowBrightness.java). Panel link thread only.
 void setBrightness(float slider) {
@@ -126,14 +131,22 @@ void setBrightness(float slider) {
     const float wanted = std::clamp(slider, 0.04f, 1.f);
     if (wanted == level) return;
     level = wanted;
+    static bool composer = false;  // it may only know once the panel has been on
+    if (!composer) composer = SurfaceComposerClient::getDisplayBrightnessSupport(gDisplay);
+    if (!composer) {
+        std::lock_guard<std::mutex> hold(gPowerLock);
+        gBacklight = level;
+        if (!gPowered || igsi::setBacklight(level, true)) return;
+        gBacklight = -1;  // no lights HAL either: SurfaceFlinger says what is wrong
+    } else {
+        std::lock_guard<std::mutex> hold(gPowerLock);
+        gBacklight = -1;
+    }
     gui::DisplayBrightness b;
     b.sdrWhitePoint = b.displayBrightness = level;
     const status_t status = SurfaceComposerClient::setDisplayBrightness(gDisplay, b);
     if (status != NO_ERROR) ALOGW("brightness %.2f: error %d", level, status);
 }
-
-std::mutex gPowerLock;
-bool gPowered = true, gLowPower = false;  // guarded by gPowerLock
 
 // android::hardware::graphics::composer's PowerMode: OFF, DOZE, ON. SurfaceFlinger makes DOZE
 // ON where the panel has none.
@@ -147,7 +160,9 @@ void setPanelPower(bool on) {
     gPowered = on;
     igsi_link_set_powered(on);
     __system_property_set("igsi.screen", on ? "1" : "0");  // igsi-location
+    if (!on && gBacklight >= 0) igsi::setBacklight(gBacklight, false);
     SurfaceComposerClient::setDisplayPowerMode(gDisplay, powerMode());
+    if (on && gBacklight >= 0) igsi::setBacklight(gBacklight, true);
     igsi::extdisplay::screen(on);  // last: the phone's own does not wait for it
     ALOGI("panel %s", on ? "on" : "off");
 }

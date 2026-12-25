@@ -7,6 +7,7 @@ cc_binary {
     system_ext_specific: true,
     compile_multilib: "64",
     srcs: [
+        "backlight.cpp",
         "host.cpp",
         "link.c",
     ],
@@ -21,12 +22,16 @@ cc_binary {
         "libbinder",
         "libbinder_ndk",
         "libgui",
+        "libhidlbase",
         "liblog",
         "libnativewindow",
         "libui",
         "libutils",
     ],
+    // The HIDL one is ours (../hidl).
     static_libs: [
+        "android.hardware.light-V2-ndk",
+        "android.hardware.light@2.0",
         "libigsi_extdisplay",
         "libigsi_input",
         "libigsi_sensors",
@@ -41,4 +46,15 @@ cc_binary {
     system_ext_specific: true,
     compile_multilib: "64",
     srcs: ["idroid/tools/display-relay.c"],
+}
+
+// The backlight's levels (backlight.h).
+cc_test_host {
+    name: "igsi_backlight_test",
+    gtest: false,
+    srcs: ["backlight_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
 }
