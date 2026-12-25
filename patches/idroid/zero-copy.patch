@@ -363,21 +363,50 @@ index 2b27a8b9..5eee7ce4 100644
    // The presents whose frames have yet to come, the frames the app has yet to tell of, and the
    // swaps shown that no one has been told of.
 diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
-index f579118d..e33b6bb7 100644
+index f579118d..369aec59 100644
 --- a/gpu/host/gpu-host.cpp
 +++ b/gpu/host/gpu-host.cpp
-@@ -465,6 +465,10 @@ class Host {
+@@ -60,6 +60,7 @@
+ #include <sys/stat.h>
+ #include <sys/un.h>
+ #include <sys/syscall.h>
++#include <sys/system_properties.h>
+ #include <unistd.h>
+ #include <unwind.h>
+ 
+@@ -403,6 +404,17 @@ constexpr int kPresentDrawnMs = 50;
+ // PanVK submits in bursts, so a frame's picture can arrive after the default wait.
+ constexpr int kPresentDrawnPanVkMs = 250;
+ 
++// Why surfaces' own buffers do not go to the display (zero copy), or null where they do: with the
++// phone's driver and with Turnip, unless persist.igsi.zero_copy is 0, read as gpuhost starts.
++// Where a surface's buffer is not made or imported, the library draws that surface as before.
++static const char* zero_copy_off() {
++  const char* driver = getenv("IDROID_VULKAN_DRIVER_NAME");
++  if (driver && !strstr(driver, "freedreno")) return "not tried with this driver";
++  char value[PROP_VALUE_MAX] = "";
++  __system_property_get("persist.igsi.zero_copy", value);
++  return strcmp(value, "0") ? nullptr : "persist.igsi.zero_copy is 0";
++}
++
+ class Host {
+  public:
+   // The listener handles the scan so reading /proc never holds up a present.
+@@ -465,6 +477,13 @@ class Host {
        window.mode_width = static_cast<uint16_t>(display->width());
        window.mode_height = static_cast<uint16_t>(display->height());
        rvg_android_set_native_window(display->window());
-+      // Surfaces' own buffers with the phone's driver alone: a bundled Mesa driver
-+      // (igsi-gpuhost) has never run that path.
-+      if (!getenv("IDROID_VULKAN_DRIVER_NAME"))
++      if (const char* off = zero_copy_off()) {
++        say("zero copy: off (%s)", off);
++      } else {
++        const char* driver = getenv("IDROID_VULKAN_DRIVER_NAME");
++        say("zero copy: on (%s)", driver ? driver : "the phone's driver");
 +        rvg_android_set_scanout(&DisplayOut::takes_direct, &DisplayOut::show_direct, display);
++      }
        config.window = &window;
      }
      if (ram_size_) config.memory_map = &ram_map;
-@@ -653,6 +654,13 @@ class Host {
+@@ -653,6 +672,13 @@ class Host {
          case gpulink::kEventSignal:
            rp.result = display_signal(rq.in[0], rq.in[1]);
            break;
@@ -391,7 +420,7 @@ index f579118d..e33b6bb7 100644
          case gpulink::kSwap: {
            if ((rq.scalars_in != 8 && rq.scalars_in != 10) || !rq.in[0] || rq.in[0] > UINT32_MAX ||
                rq.in[5] > UINT32_MAX || (rq.scalars_in == 10 && rq.in[8] > UINT32_MAX)) {
-@@ -3944,6 +3952,7 @@ class Host {
+@@ -3944,6 +3970,7 @@ class Host {
      // Before the device has the present: its frame may come to the image reader at once, and
      // while the layer is hidden that drops it.
      display_out_->note_presented(swap, not_before_ns);
@@ -399,7 +428,7 @@ index f579118d..e33b6bb7 100644
      const uint64_t seqno = stage.posted(post_present(surface, signal));
      auto pending = copies_.emplace(seqno, CopyState::kPending).first;
      const int drawn_ms = present_drawn_ms_ + render_ms;
-@@ -3964,7 +3973,9 @@ class Host {
+@@ -3964,7 +3991,9 @@ class Host {
        // No image queued from now on is an earlier present's: the display tells the frames'
        // swaps by that.
        display_out_->note_drawn(swap);
@@ -410,6 +439,17 @@ index f579118d..e33b6bb7 100644
      } else {
        // Its picture may be drawn yet, after the next present is posted: the display then cannot
        // tell that frame from the next present's, and gives it no time.
+@@ -4511,6 +4540,10 @@ int main(int argc, char** argv) {
+   }
+   const char* path = argv[arg];
+   if ((driver || adapt || extension_filter_requested()) && !use_driver(driver, adapt)) return 1;
++  // Zero copy with Turnip is new: the library's warnings, and its count of the copies it makes
++  // for textures over buffers, a line a second while it grows.
++  if (getenv("IDROID_VULKAN_DRIVER_NAME") && !zero_copy_off())
++    setenv("REIMS_VGPU_LOG", "warn,reims_vgpu::copy_counts=debug", 0);
+   signal(SIGPIPE, SIG_IGN);
+   sockaddr_un addr = {};
+   addr.sun_family = AF_UNIX;
 diff --git a/gpu/patches/metal2vulkan/Runtime-import-a-dma-buf-no-host-mapping-reads-witho.patch b/gpu/patches/metal2vulkan/Runtime-import-a-dma-buf-no-host-mapping-reads-witho.patch
 new file mode 100644
 index 00000000..af8317d2
@@ -2220,10 +2260,10 @@ index 3e722617..db3cc310 100644
  namespace layers {
  inline constexpr unsigned kMax = 4, kScalarsEach = 3, kFirst = 4;
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index 7752d3fd..4f36a97c 100644
+index bfbefd89..27a23fe5 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
-@@ -2978,15 +2978,14 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
+@@ -2984,15 +2984,14 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
        if (!gpu::event_wait(e.name, e.value, kSwapWaitMs)) wait_failed(swap_id, e);
    }
    if (!valid) return false;
@@ -2240,7 +2280,7 @@ index 7752d3fd..4f36a97c 100644
    }
    hostlink::set_scanout(front_lock, front_unlock);
    bool copied = result == Result::Copied || result == Result::Released;
-@@ -2997,6 +2996,9 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
+@@ -3003,6 +3002,9 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
    // shown only where the host's display lets go of the GPU picture it showed before.
    if (!swap && g_front_on_host.load()) gpu::present_surface(0);
    g_front_on_host.store(on_host);
@@ -2250,7 +2290,7 @@ index 7752d3fd..4f36a97c 100644
    if (!on_host) hostlink::changed();
    // The host's screen tells of its swaps itself (carry_frame_info); of any other nothing does,
    // nor of those an older host shows.
-@@ -3219,6 +3221,12 @@ void* show_swaps(void*) {
+@@ -3225,6 +3227,12 @@ void* show_swaps(void*) {
    pthread_setname_np(pthread_self(), "display-swap");
    setpriority(PRIO_PROCESS, 0, -8);
    std::vector<SwapEvent> shown;  // the signals of the swap on the glass
@@ -2263,7 +2303,7 @@ index 7752d3fd..4f36a97c 100644
    bool settle = false;
    for (;;) {
      Swap swap;
-@@ -3244,8 +3252,7 @@ void* show_swaps(void*) {
+@@ -3250,8 +3258,7 @@ void* show_swaps(void*) {
        // The GPU's host shows the surface no longer, so the compositor may let go of it
        // and any pending release signals from the previous swap can fire immediately.
        if (g_front_on_host.exchange(false)) gpu::present_surface(0);
@@ -2273,7 +2313,7 @@ index 7752d3fd..4f36a97c 100644
        continue;
      }
      const bool trace_frames = log_on(Log::kFrames);
-@@ -3272,8 +3279,7 @@ void* show_swaps(void*) {
+@@ -3278,8 +3285,7 @@ void* show_swaps(void*) {
        // A swap put together here is a copy as well, made before it is shown: the swap before's
        // surfaces are off the glass as the copy starts. (The compositor's next frame, which the
        // copy's reading of a surface the GPU draws waits for, may wait for them.)
@@ -2283,7 +2323,7 @@ index 7752d3fd..4f36a97c 100644
        if (Composer::planes(swap) && present_planes(swap, period_ns)) {
          // The host's display shows them, so a later panel link picture hides them first.
          g_front_on_host.store(true);
-@@ -3305,8 +3311,9 @@ void* show_swaps(void*) {
+@@ -3311,8 +3317,9 @@ void* show_swaps(void*) {
      if (swap.held) iosurface::unhold(swap.surface);
      if (trace_frames) frames_note(taken_ms, swap.queued_ns / 1000000);
      // The surfaces of the swap before are off the glass.

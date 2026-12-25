@@ -299,8 +299,21 @@ Open:
 - The buffer to send is read on the window's thread as the present is carried out, not stored with
   the present as it is encoded.
 
-Not used with a bundled Mesa driver (`IDROID_VULKAN_DRIVER_NAME`, set by `igsi-gpuhost`): the
-path was never run with one.
+Used with the phone's driver and with the bundled Turnip; not with PanVK. To compare, `setprop
+persist.igsi.zero_copy 0` and restart gpuhost (read as it starts). `gpu.log` says `zero copy: on`
+or `off` and why. Turnip on the Adreno is **untested**; read from the sources of its Mesa, not
+seen on a device:
+
+- it has dma-buf import, the foreign queue family and sync-file export;
+- it reports a dma-buf image dedicated-only, so the runtime takes the explicit
+  `DRM_FORMAT_MOD_LINEAR` image in an import of its own, in place where the height is a multiple
+  of 4 (the pitch also one of 64 bytes); else it draws beside the buffer and copies into it,
+  which looks right but is not zero copy.
+
+Where gralloc or the driver gives no buffer or import, that surface is drawn into the window as
+before. With Turnip gpuhost sets `REIMS_VGPU_LOG` (unless set already), so `gpu.log` has the
+library's warnings and `copies so far:` lines: `rt-over-copies-*` growing by about a screen a
+frame means the copy.
 
 ## bluetooth-sco.patch: a headset's voice link
 
