@@ -62,10 +62,11 @@ Press Volume Down while "Press Volume Down for Recovery" is on screen to open it
 
 ## SIM cards
 
-iOS's status bar shows the signal and carrier of a card that is in the phone. Mobile data is off
-until turned on, as it may cost money. Untested on hardware. As root:
+iOS's status bar shows the signal and carrier of a card that is in the phone, and mobile data is
+used while there is no Wi-Fi: **your carrier may charge for it**. Untested on hardware. To turn
+them off, as root:
 
-    setprop persist.igsi.cellular.data 1     # mobile data while there is no Wi-Fi
+    setprop persist.igsi.cellular.data 0     # no mobile data
     setprop persist.igsi.cellular 0          # neither, and the radio off (next start of the phone)
 
 With two SIM cards mobile data also needs `persist.igsi.cellular.slot` (1 or 2). It stays off while
@@ -80,12 +81,12 @@ works) and an APN that gives an IPv4 address.
 
 ## Location
 
-The phone's GPS as iOS's location, untested on hardware. The receiver runs only while iOS asks for
-the location and its screen is on. The `ikernel` in `prebuilt/` cannot say when that is (it needs
-[`patches/idroid/location.patch`](patches/idroid/location.patch)), so with it location is off unless
-you choose, as root, to have the receiver on whenever the screen is:
+The phone's GPS as iOS's location, untested on hardware. The receiver runs while iOS's screen is on
+and iOS asks for the location. The `ikernel` in `prebuilt/` cannot say when that is (it needs
+[`patches/idroid/location.patch`](patches/idroid/location.patch)): with it, the receiver runs
+whenever the screen is on. To turn it off, as root:
 
-    setprop persist.igsi.location 1          # 0: never
+    setprop persist.igsi.location 0
 
 There is no network location: the first position can take minutes, outdoors.
 
