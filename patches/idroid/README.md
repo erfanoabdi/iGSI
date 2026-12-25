@@ -247,28 +247,34 @@ after the display has released it (`ikernel` holds it until the present returns,
 returns after the release), and keeps layers' surfaces off the direct path. This builds; it has
 not been measured with video. The user saw black flicker while test builds were on the phone.
 
-Current design (measured 2026-12-25): `ikernel` hands a replaced swap's release event to
+Current design: a direct present is answered when its copy work is submitted (the frame goes to
+the display from the completion handler), and `ikernel` hands a replaced swap's release event to
 `gpuhost` (`kSignalReplaced`), which signals it once the display has released that surface's
-buffer and its fence has passed; nothing blocks, and a present not drawn within 50 ms is covered
-because the frame before stays unreleased. Safari with a video and a rAF counter, four 8 s takes
-each, in one hold:
+buffer and its fence has passed.
 
-| | backward video / canvas frames | screen changes/s | `gpuhost` frames/s |
-| --- | --- | --- | --- |
-| zero copy | 4 (1 plain, 3 scrolling) / 0 | about 30 | 48 |
-| without (dev files) | 4 (1 plain, 3 scrolling) / 0 | about 47 | 81 |
+Not merged: too slow, and flickering is reported. Measured 2026-12-25 on the dev 25d43ed image
+without screen recording (SurfaceFlinger timestats, Safari with a video and a rAF counter, 10 s;
+composition was DEVICE in every run):
 
-Not merged: the stale frames now match, the frame rate does not. The release reaches the guest
-about 27 ms after it is asked for, and with the compositor's three surfaces and about 25 ms of
-GPU work a frame, that serialises the pipeline; a copy gives the surface back at once.
+| | frames/s on the layer | frame interval p95 |
+| --- | --- | --- |
+| dev (copy) | 114 | 16 ms |
+| the same linear AHardwareBuffer images, copied | 107 | 16 ms |
+| zero copy | 44 | 58 ms |
+| zero copy, surface given back at once (stale frames expected) | 84 | 16 ms |
 
-Learned on the way (A/B in one hold): what cost frames before was `gpuhost` waiting inside the
-present for the display's release, not the held event. A release thread in `ikernel` asking the
-host to wait stopped compositing in two of three runs (cause not found). `gpuhost` still refuses
-about 10 presents a run (status 3, no texture over the surface), with and without zero copy.
+So rendering into the linear buffers costs little; the direct path does. Even with the surface
+given back at once it stays below the copy, so a pool of spare buffers alone would not be enough.
+The rates from screen recordings (about 30 against 47 changes/s) understate both.
 
-Tried against the rate gap, on the dev 25d43ed image (its own files gave about 47 screen changes/s
-and 81 `gpuhost` frames/s), neither helped (all about 29-30 changes/s, no new backward frames):
-`CA_FORCE_TRIPLE_BUFFERED_LATENCY=1` for iOS's compositor, and no desired present time for frames
-in surfaces' own buffers. Not tried: making the compositor allocate more surfaces (no property or
-variable for that found), and passing the release fence to the GPU instead of waiting for it.
+Known problems of this patch:
+- `gpuhost` matches frames to presents by order. A present `takes_direct` accepted whose frame
+  never comes (a failed or dropped command buffer) leaves the next releases matched to the wrong
+  surface for a few frames, so iOS could draw into what is on the screen.
+- A surface's buffer goes to the display with no release of the image to an external consumer
+  (no queue family transfer or flush for the dma-buf), unlike a swapchain image. Not checked;
+  a candidate for the flicker.
+- Not checked whether iOS's compositor loads the old contents when it starts a frame (that
+  decides whether spare buffers can be bound without a copy).
+- Releases tried and rejected: waiting inside the present, a thread in `ikernel` (stopped
+  compositing), `CA_FORCE_TRIPLE_BUFFERED_LATENCY=1`, no desired present time.
