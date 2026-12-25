@@ -84,10 +84,18 @@ wrong code refused, unlock from the lock screen, unlock after a restart of iOS.
 
 Not working yet:
 - iOS shows the full keyboard instead of the number pad. The kind is stored right
-  (`systembag.kb`: keyboardType 0, simpleType 1); SpringBoard never reads that file, though it
-  does get the passcode generation (selector 31). Next: the `userKeybagOpaqueData` request to
-  usermanagerd, which answers from the user session or migrates from `systembag.kb`.
+  (`systembag.kb` OpaqueStuff: keyboardType 0, simpleType 1) and iOS asks usermanagerd for it,
+  which only answers from its user session. usermanagerd copies it there at start only on the
+  path for an encrypted data volume. We report no "Encrypted" property on the
+  AppleAPFSVolume, so (by the disassembly) it takes the "IS Encrypted FALSE" path. Seen on the
+  Pixel with a passcode saved: it makes no AKS calls, never opens `systembag.kb`, and
+  `usersession.kb` gets no `MKBUserSessionKeybagOpaqueData`. Reporting the volume as encrypted
+  would send usermanagerd into AKS identity setup, which we do not emulate.
 - Settings > Turn Passcode Off stops at "Face ID Is Set Up" (no Face ID was set up).
+  LocalAuthentication allows removal only when the biometrics-only policy fails as "not
+  enrolled" or "not available". Answering that policy with a biometry requirement (ACM type 3)
+  instead of the passcode one was tried on the device and changed nothing. coreauthd's error
+  is not known: we do not see its log.
 
 ## gpu-compute-pipelines.patch: Metal's compute kernels on ARM's r44p1
 
