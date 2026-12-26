@@ -80,6 +80,7 @@ PRODUCT_PACKAGES += \
 # The phone's cameras for iOS, over AOSP's camera service (camera/).
 PRODUCT_PACKAGES += \
     igsi-camera \
+    igsi-camera-services \
     igsi-isp.mediacapture
 
 # The power HAL's hints while the screen is touched (perf/).
