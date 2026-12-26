@@ -45,7 +45,8 @@ service igsi-wifi /system_ext/bin/igsi-wifi
 
 # First-run setup and recovery, at every boot: ends at once, after a moment for Volume Down,
 # when there is nothing to do. iOS starts once it has ended, however it ended.
-service igsi-recovery /system_ext/bin/igsi-recovery
+# Through igsi-recovery-wait: a touch driver may load after post-fs-data (Pixels).
+service igsi-recovery /system_ext/bin/igsi-recovery-wait
     user root
     group root input graphics inet
     seclabel u:r:su:s0

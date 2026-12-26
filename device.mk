@@ -23,6 +23,7 @@ PRODUCT_PACKAGES += \
 # First-run setup and recovery (recovery/), and what it and each boot need.
 PRODUCT_PACKAGES += \
     igsi-recovery \
+    igsi-recovery-wait \
     igsi-wifi \
     igsi-setup \
     fwprep \
