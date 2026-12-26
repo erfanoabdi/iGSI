@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stands in for system_server towards camera HALs, which may wait for it (hal_services.cpp).
+service igsi-camera-services /system_ext/bin/igsi-camera-services
+    user system
+    group system
+    capabilities SYS_NICE
+    seclabel u:r:su:s0
+    disabled
+
+# Before iOS boots: igsi-boot asks for the phone's lenses.
+on nonencrypted
+    start igsi-camera-services

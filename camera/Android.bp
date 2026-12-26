@@ -25,6 +25,27 @@ cc_binary {
     system_ext_specific: true,
 }
 
+cc_binary {
+    name: "igsi-camera-services",
+    srcs: ["hal_services.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    shared_libs: [
+        "android.frameworks.sensorservice-V1-ndk",
+        "android.frameworks.stats-V2-ndk",
+        "android.hardware.sensors-V3-ndk",
+        "libbinder_ndk",
+        "liblog",
+        "libsensor",
+        "libsensorserviceaidl",
+        "libutils",
+    ],
+    init_rc: ["igsi-camera-services.rc"],
+    system_ext_specific: true,
+}
+
 cc_test_host {
     name: "igsi_camera_test",
     gtest: false,
