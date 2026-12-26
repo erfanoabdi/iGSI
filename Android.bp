@@ -16,6 +16,13 @@ sh_binary {
 }
 
 sh_binary {
+    name: "igsi-recovery-wait",
+    src: "rootdir/igsi-recovery-wait.sh",
+    filename: "igsi-recovery-wait",
+    system_ext_specific: true,
+}
+
+sh_binary {
     name: "igsi-boot",
     src: "rootdir/igsi-boot.sh",
     filename: "igsi-boot",
