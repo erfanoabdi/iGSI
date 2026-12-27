@@ -59,6 +59,29 @@ once:
 
 Build `userdebug`; `user` builds are not supported.
 
+### Tablets and watches
+
+Two more products are the same image with another system first in Recovery (`ro.igsi.system.default`).
+Any of the systems can be installed from each. **Neither has been built or run on a device yet.**
+
+| Product | For | First |
+| --- | --- | --- |
+| `lineage_gsi_igsi_arm64` | phones | iOS |
+| `lineage_gsi_igsi_pad_arm64` | tablets | iPadOS |
+| `lineage_gsi_igsi_watch_arm64` | watches | watchOS |
+
+    lunch lineage_gsi_igsi_pad_arm64-$aosp_target_release-userdebug
+
+**Tablets.** iPadOS is an iPad mini's and keeps its shape, with thin bars on a 16:10 screen. On a
+tablet whose own way up is landscape its picture is turned to fill the screen.
+
+**Watches.** Few can run it. It needs what every iGSI does, a 64-bit vendor that takes a GSI and a
+processor with LSE atomics, and 24 GB of free storage. The Cortex-A53 of the Snapdragon W5 and older
+has no LSE atomics: Recovery refuses such a watch. On a square panel the picture is made small enough
+for a round screen (`persist.igsi.round` 0 or 1 says which it is). The watch's own crown or bezel
+turns the Digital Crown. With no volume keys, hold a finger on the screen while "Hold for Recovery"
+is on it to open Recovery.
+
 ## Flash
 
 Needs an unlocked bootloader and a phone that takes a GSI. Keep your stock firmware at hand.
