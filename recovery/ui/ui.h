@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // iOS's look on LVGL: the few pieces the recovery's screens are made of. Sizes are in
-// points, of a screen 390 points wide.
+// points, of a screen 390 points wide; a watch's is 260.
 #pragma once
 
 #include <functional>
@@ -19,7 +19,9 @@ struct Fonts {
     lv_font_t *largeTitle, *title, *body, *bold, *footnote, *key;
 };
 
-bool init(int width, int height, const char* fontDir);
+// `watch`: a small screen, maybe a circle. A page then scrolls as a whole, title and buttons
+// too, so that each can be brought to the middle, where the screen is widest.
+bool init(int width, int height, const char* fontDir, bool watch = false);
 const Fonts& fonts();
 int pt(float points);
 

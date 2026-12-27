@@ -8,6 +8,7 @@ namespace ui {
 namespace {
 
 float gScale = 1;
+bool gWatch = false;
 Fonts gFonts;
 std::string gRegular, gSemiBold, gBold;  // the font files, which tiny_ttf reads in place
 
@@ -32,6 +33,28 @@ lv_obj_t* column(lv_obj_t* parent, float gap) {
     return o;
 }
 
+void scrolls(lv_obj_t* o) {
+    lv_obj_add_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(o, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
+}
+
+// The box of a question or of choices, in the middle of `dim`.
+lv_obj_t* dialog(lv_obj_t* dim, float gap) {
+    lv_obj_t* box = column(dim, gap);
+    lv_obj_set_width(box, pt(gWatch ? 200 : 300));
+    if (gWatch) {
+        lv_obj_set_style_max_height(box, LV_PCT(80), 0);
+        scrolls(box);
+    }
+    lv_obj_center(box);
+    lv_obj_set_style_bg_color(box, lv_color_hex(kCard), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(box, pt(14), 0);
+    lv_obj_set_style_pad_all(box, pt(18), 0);
+    return box;
+}
+
 }  // namespace
 
 int pt(float points) {
@@ -42,10 +65,11 @@ const Fonts& fonts() {
     return gFonts;
 }
 
-bool init(int width, int height, const char* fontDir) {
-    gScale = width / 390.0f;
+bool init(int width, int height, const char* fontDir, bool watch) {
+    gWatch = watch;
+    gScale = width / (watch ? 260.0f : 390.0f);
     // A screen that is not tall, a tablet's, goes by its height.
-    if (height / gScale < 720) gScale = height / 720.0f;
+    if (!watch && height / gScale < 720) gScale = height / 720.0f;
     const std::string dir = fontDir;
     if (!android::base::ReadFileToString(dir + "/Inter-Regular.ttf", &gRegular) ||
         !android::base::ReadFileToString(dir + "/Inter-SemiBold.ttf", &gSemiBold) ||
@@ -54,8 +78,8 @@ bool init(int width, int height, const char* fontDir) {
         return false;
     }
     lv_display_set_dpi(lv_display_get_default(), static_cast<int>(160 * gScale));
-    gFonts = {font(gBold, 34),    font(gSemiBold, 20), font(gRegular, 17),
-              font(gSemiBold, 17), font(gRegular, 13),  font(gRegular, 23)};
+    gFonts = {font(gBold, watch ? 22 : 34), font(gSemiBold, 20), font(gRegular, 17),
+              font(gSemiBold, 17),          font(gRegular, 13),  font(gRegular, watch ? 15 : 23)};
     return gFonts.largeTitle && gFonts.key;
 }
 
@@ -103,14 +127,18 @@ Page page(const std::string& title, const std::string& back, std::function<void(
     lv_obj_set_style_bg_color(s, lv_color_hex(kBackground), 0);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
     lv_obj_set_flex_flow(s, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_hor(s, pt(16), 0);
+    lv_obj_set_style_pad_hor(s, pt(gWatch ? 24 : 16), 0);
+    if (gWatch) {
+        lv_obj_set_style_pad_bottom(s, pt(60), 0);
+        scrolls(s);
+    }
 
     lv_obj_t* bar = lv_obj_create(s);
     plain(bar);
-    lv_obj_set_size(bar, LV_PCT(100), pt(92));
+    lv_obj_set_size(bar, LV_PCT(100), pt(gWatch ? 60 : 92));
     if (!back.empty()) {
         lv_obj_t* b = label(bar, LV_SYMBOL_LEFT "  " + back, gFonts.body, kBlue);
-        lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, 0, -pt(8));
+        lv_obj_align(b, gWatch ? LV_ALIGN_BOTTOM_MID : LV_ALIGN_BOTTOM_LEFT, 0, -pt(8));
         lv_obj_set_ext_click_area(b, pt(20));
         onClick(b, std::move(onBack));
     }
@@ -119,12 +147,13 @@ Page page(const std::string& title, const std::string& back, std::function<void(
     lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_width(t, LV_PCT(100));
     lv_obj_set_style_pad_bottom(t, pt(12), 0);
+    if (gWatch) lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
 
     lv_obj_t* body = column(s, 14);
-    lv_obj_set_flex_grow(body, 1);
-    lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(body, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_OFF);
+    if (!gWatch) {
+        lv_obj_set_flex_grow(body, 1);
+        scrolls(body);
+    }
 
     lv_obj_t* footer = column(s, 6);
     lv_obj_set_style_pad_top(footer, pt(10), 0);
@@ -192,22 +221,17 @@ lv_obj_t* button(lv_obj_t* parent, const std::string& text, std::function<void()
 
 void confirm(const std::string& title, const std::string& message, const std::string& action,
              std::function<void()> onYes) {
-    lv_obj_t* dim = lv_obj_create(lv_screen_active());
+    // A watch's page scrolls, and would take this with it.
+    lv_obj_t* dim = lv_obj_create(gWatch ? lv_layer_top() : lv_screen_active());
     plain(dim);
     lv_obj_add_flag(dim, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_IGNORE_LAYOUT |
                                                     LV_OBJ_FLAG_CLICKABLE));
     lv_obj_set_size(dim, lv_display_get_horizontal_resolution(nullptr),
                     lv_display_get_vertical_resolution(nullptr));
-    lv_obj_set_pos(dim, -pt(16), 0);
+    if (!gWatch) lv_obj_set_pos(dim, -pt(16), 0);
     lv_obj_set_style_bg_color(dim, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(dim, LV_OPA_40, 0);
-    lv_obj_t* box = column(dim, 10);
-    lv_obj_set_width(box, pt(300));
-    lv_obj_center(box);
-    lv_obj_set_style_bg_color(box, lv_color_hex(kCard), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(box, pt(14), 0);
-    lv_obj_set_style_pad_all(box, pt(18), 0);
+    lv_obj_t* box = dialog(dim, 10);
     paragraph(box, title, gFonts.bold, kText);
     paragraph(box, message, gFonts.footnote, kText);
     lv_obj_t* yes = button(box, action, [dim, onYes] {
@@ -232,13 +256,7 @@ void sheet(const std::string& title, const std::vector<Choice>& choices) {
     lv_obj_set_size(dim, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_bg_color(dim, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(dim, LV_OPA_40, 0);
-    lv_obj_t* box = column(dim, 8);
-    lv_obj_set_width(box, pt(300));
-    lv_obj_center(box);
-    lv_obj_set_style_bg_color(box, lv_color_hex(kCard), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(box, pt(14), 0);
-    lv_obj_set_style_pad_all(box, pt(18), 0);
+    lv_obj_t* box = dialog(dim, 8);
     paragraph(box, title, gFonts.bold, kText);
     for (const auto& c : choices) {
         button(box, c.label, [chosen = c.chosen] {

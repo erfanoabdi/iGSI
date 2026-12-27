@@ -3,7 +3,9 @@
 // fwprep. setup/main.go has what each is downloaded from.
 #pragma once
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 namespace igsi {
 
@@ -26,7 +28,8 @@ constexpr System kSystems[] = {
         {"", "iOS", "iPhone 14", "27.2.1", "24B156", "The most complete", "",
          10813543753, 50000000000, 14.5e9, 6.4e9},
         {"pad", "iPadOS", "iPad mini (6th generation)", "27.2.1", "24B156", "Supported",
-         "The picture has bars: an iPad's screen is not a phone's shape.",
+         "The picture keeps an iPad's shape: it has thin bars on most tablets, and wide ones on a "
+         "phone.",
          10477987939, 50000000000, 14.5e9, 6.4e9},
         {"mac", "macOS", "MacBook Air (M1)", "27.2.1", "26B131", "Experimental",
          "Some apps and services do not work. Turn the device to landscape. Sign in as "
@@ -35,8 +38,9 @@ constexpr System kSystems[] = {
          "support here.",
          13723116709, 65000000000, 18e9, 6.44e9},
         {"watch", "watchOS", "Apple Watch Series 9", "27.2", "24S118", "Experimental",
-         "Some apps and services do not work. The volume keys turn the Digital Crown, a tap "
-         "below the picture presses it, and the power key is the side button.",
+         "Some apps and services do not work. The volume keys, or a watch's own crown or "
+         "bezel, turn the Digital Crown, a tap below the picture presses it, and the power key "
+         "is the side button.",
          5033204428, 24000000000, 11.2e9, 0},
         {"tv", "tvOS", "Apple TV 4K", "27.3", "24K312", "Experimental",
          "There is no sound. Turn the device to landscape; the whole screen is the remote: "
@@ -53,6 +57,15 @@ inline const System& systemFor(const std::string& key) {
         if (key == s.key) return s;
     }
     return kSystems[0];
+}
+
+// The systems as Recovery lists them: the one the image is made for first, then the others in
+// their order.
+inline std::vector<const System*> systemsFrom(const System& first) {
+    std::vector<const System*> list;
+    for (const auto& s : kSystems) list.push_back(&s);
+    std::stable_partition(list.begin(), list.end(), [&](const System* s) { return s == &first; });
+    return list;
 }
 
 // The least any system needs: what a phone must have to be of use at all.

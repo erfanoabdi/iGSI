@@ -20,11 +20,16 @@ The systems are iDroid's: iOS, iPadOS, macOS, watchOS, tvOS and HomeView Softwar
 (`ui/systems.h`; what each downloads, `setup/main.go`, as iDroid's `Device.java` pins it). iOS
 lies in `/data/igsi`, each other in `/data/igsi/{pad,mac,watch,tv,homeview}`, side by side; one
 runs, `persist.igsi.system` (empty: iOS). Only iOS has been run on a device.
+`ro.igsi.system.default` is the one the image is made for (`pad` and `watch` in the products for
+tablets and watches), which the list and the welcome screen name first; it installs nothing itself.
+On the image for watches Recovery's pages scroll as a whole and are drawn larger, and a finger held
+on the screen for a second opens it, as Volume Down does (`ui/ui.cpp`, not yet run).
 
 `rootdir/igsi-boot.sh` gives each system its arguments and `igsi-display` its input: a
-landscape picture is turned a quarter on a screen held upright; a TV takes a swipe as an arrow,
+landscape picture is turned a quarter on a screen held upright, and an iPad's on a tablet whose own
+way up is landscape (`display/fit.h`); a TV takes a swipe as an arrow,
 a tap as Select, a held finger as Home, Volume Down as Back and Volume Up as Play/Pause; a
-watch's crown is turned by the volume keys and pressed by a tap below the picture; on a Mac,
+watch's crown is turned by the volume keys, or the device's own crown or bezel, and pressed by a tap below the picture; on a Mac,
 Volume Up held for two seconds types the login password, `darwin`.
 A watch is told it runs on its battery, or a phone on a cable would leave it in Nightstand mode.
 

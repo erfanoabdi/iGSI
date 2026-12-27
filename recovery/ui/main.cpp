@@ -61,6 +61,15 @@ std::function<void()> gRefresh;  // what keeps the current screen up to date
 const System* gSystem = &igsi::kSystems[0];
 std::string gActive;
 
+// The system the image is made for (ro.igsi.system.default, the product makefiles): iOS, or
+// iPadOS for tablets, watchOS for watches. It only comes first: what runs is gActive.
+const System* gMadeFor = &igsi::kSystems[0];
+
+// Few watches have volume keys: there a finger held on the screen opens Recovery too.
+bool forWatch() {
+    return !strcmp(gMadeFor->key, "watch");
+}
+
 std::string sysDir() {
     return igsi::systemDir(gDir, *gSystem);
 }
@@ -205,19 +214,25 @@ void passwordScreen(const Network& n) {
     };
     ui::button(p.body, "Join", [] { auto f = join; f(); });
 
-    // The keyboard takes the place of the footer, at the screen's very bottom.
-    lv_obj_t* k = lv_keyboard_create(p.screen);
-    lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_set_size(k, lv_display_get_horizontal_resolution(nullptr), ui::pt(290));
-    lv_obj_align(k, LV_ALIGN_BOTTOM_LEFT, -ui::pt(16), 0);
+    // The keyboard takes the place of the footer, at the screen's very bottom. On a watch it
+    // is one more thing to scroll to.
+    lv_obj_t* k = lv_keyboard_create(forWatch() ? p.body : p.screen);
+    if (forWatch()) {
+        lv_obj_set_size(k, LV_PCT(100), ui::pt(170));
+        lv_obj_align(k, LV_ALIGN_DEFAULT, 0, 0);  // lv_keyboard's own place is the bottom
+    } else {
+        lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_set_size(k, lv_display_get_horizontal_resolution(nullptr), ui::pt(290));
+        lv_obj_align(k, LV_ALIGN_BOTTOM_LEFT, -ui::pt(16), 0);
+    }
     lv_keyboard_set_textarea(k, text);
     lv_keyboard_set_popovers(k, true);
     lv_obj_set_style_bg_color(k, lv_color_hex(ui::kKeyboard), 0);
     lv_obj_set_style_border_width(k, 0, 0);
     lv_obj_set_style_radius(k, 0, 0);
     lv_obj_set_style_pad_all(k, ui::pt(4), 0);
-    lv_obj_set_style_pad_bottom(k, ui::pt(24), 0);
-    lv_obj_set_style_pad_gap(k, ui::pt(5), 0);
+    if (!forWatch()) lv_obj_set_style_pad_bottom(k, ui::pt(24), 0);
+    lv_obj_set_style_pad_gap(k, ui::pt(forWatch() ? 2 : 5), 0);
     // lv_font_montserrat_48 first, for the symbols; it has the letters too.
     lv_obj_set_style_text_font(k, ui::fonts().key, LV_PART_ITEMS);
     lv_obj_set_style_radius(k, ui::pt(6), LV_PART_ITEMS);
@@ -370,7 +385,8 @@ void systemsScreen() {
                   "at a time.",
                   ui::fonts().footnote);
     lv_obj_t* c = ui::card(p.body);
-    for (const auto& s : igsi::kSystems) {
+    for (const System* listed : igsi::systemsFrom(*gMadeFor)) {
+        const System& s = *listed;
         std::error_code e;
         const std::filesystem::path firmware = igsi::systemDir(gDir, s) + "/firmware";
         const bool begun = std::filesystem::exists(firmware, e) &&
@@ -400,8 +416,9 @@ void doneScreen() {
                   ui::fonts().body, ui::kText);
     if (*gSystem->note) ui::paragraph(p.body, gSystem->note, ui::fonts().footnote, ui::kText);
     ui::paragraph(p.body,
-                  "To come back to iGSI Recovery, press Volume Down while the device is "
-                  "starting.");
+                  std::string("To come back to iGSI Recovery, ") +
+                  (forWatch() ? "hold a finger on the screen" : "press Volume Down") +
+                  " while the device is starting.");
     ui::button(p.footer, "Start " + name, [] { gQuit = true; });
     show(nullptr);
 }
@@ -527,8 +544,8 @@ void welcomeScreen() {
     auto p = ui::page("Welcome to iGSI");
     ui::paragraph(p.body, "Apple's systems on this device, on Android's kernel.", ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  "Setting up takes three steps: joining a Wi-Fi network, downloading iOS or another "
-                  "system from Apple, and preparing it.");
+                  std::string("Setting up takes three steps: joining a Wi-Fi network, downloading ") +
+                  gMadeFor->name + " or another system from Apple, and preparing it.");
     deviceRows(p.body, [] { welcomeScreen(); });
     ui::paragraph(p.body, "iGSI is based on iDroid.", ui::fonts().footnote);
     ui::button(p.footer, "Get Started", [] { checkScreen(); });
@@ -611,8 +628,10 @@ bool iosInTheWay() {
     if (gDir != "/data/igsi" || GetProperty("init.svc.igsi-kernel", "") != "running") {
         return false;
     }
-    ui::confirm("A System Is Running", "Restart and hold Volume Down, then try again.", "OK",
-                [] {});
+    ui::confirm("A System Is Running",
+                forWatch() ? "Restart and hold a finger on the screen, then try again."
+                           : "Restart and hold Volume Down, then try again.",
+                "OK", [] {});
     return true;
 }
 
@@ -1120,14 +1139,18 @@ void drawName() {
 bool recoveryAsked() {
     drawName();
     lv_obj_t* s = lv_screen_active();
-    lv_obj_align(ui::label(s, "Press Volume Down for Recovery", ui::fonts().footnote,
-                           ui::kSecondary),
+    lv_obj_align(ui::label(s, forWatch() ? "Hold for Recovery" : "Press Volume Down for Recovery",
+                           ui::fonts().footnote, ui::kSecondary),
                  LV_ALIGN_BOTTOM_MID, 0, -ui::pt(48));
     lv_refr_now(nullptr);
     const uint32_t start = lv_tick_get();
-    while (lv_tick_elaps(start) < 4000) {
+    uint32_t touched = start;  // when the finger that is down went down
+    // A finger that is down as the time ends has its second to the end.
+    while (lv_tick_elaps(start) < 4000 || (forWatch() && gInput.touching())) {
         gInput.poll(50);
         if (gInput.held(KEY_VOLUMEDOWN) || gInput.everPressed(KEY_VOLUMEDOWN)) return true;
+        if (!gInput.touching()) touched = lv_tick_get();
+        else if (forWatch() && lv_tick_elaps(touched) >= 1000) return true;
     }
     return false;
 }
@@ -1175,6 +1198,7 @@ int main(int argc, char** argv) {
     // For testing from adb: setprop igsi.recovery.show 1.
     forced |= GetProperty("igsi.recovery.show", "") == "1";
     if (gDir == "/data/igsi") gActive = igsi::systemFor(GetProperty("persist.igsi.system", "")).key;
+    gMadeFor = &igsi::systemFor(GetProperty("ro.igsi.system.default", ""));
     settleActive();
     gFirstRun = !anyInstalled();
     // Opened first, so that a press while the screen is coming up counts.
@@ -1193,7 +1217,7 @@ int main(int argc, char** argv) {
     lv_indev_t* touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, readTouch);
-    if (!ui::init(gDisplay.width(), gDisplay.height(), gFonts.c_str())) return 1;
+    if (!ui::init(gDisplay.width(), gDisplay.height(), gFonts.c_str(), forWatch())) return 1;
     if (logo) {
         // Until iOS has drawn (igsi-display) or the menu is up; never for good.
         drawName();
