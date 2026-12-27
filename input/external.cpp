@@ -28,6 +28,7 @@
 #include <log/log.h>
 
 #include "core.h"
+#include "fit.h"
 #include "link.h"
 
 namespace igsi::input {
@@ -110,10 +111,9 @@ class Devices : public Host {
         *inside = px >= 0 && px <= 1 && py >= 0 && py <= 1;
         px = std::clamp(px, 0.f, 1.f);
         py = std::clamp(py, 0.f, 1.f);
-        const bool turned = igsi_rotated(w, h, mWidth, mHeight);
-        *x = turned ? py : px;
-        *y = turned ? 1 - px : py;
-        *turns = turned ? 3 : 0;
+        const int turned = igsi_turns(w, h, mWidth, mHeight);
+        igsi_fit_point(turned, px, py, x, y);
+        *turns = (4 - turned) % 4;  // back again
         return true;
     }
 

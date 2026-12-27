@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fit.h"
 #include "idroid/kernel/display_link.h"
 #include "link.h"
 
@@ -400,28 +401,21 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   free(shown);
 }
 
+static int g_round;  // the screen is a circle
+
+void igsi_link_set_round(int round) { g_round = round; }
+
+int igsi_turns(uint32_t width, uint32_t height, int screen_width, int screen_height) {
+  return igsi_fit_turns(width, height, screen_width, screen_height);
+}
+
 int igsi_rotated(uint32_t width, uint32_t height, int screen_width, int screen_height) {
-  return width > height && screen_height > screen_width;
+  return igsi_turns(width, height, screen_width, screen_height) == 1;
 }
 
 void igsi_fit(uint32_t width, uint32_t height, int screen_width, int screen_height, ARect* out) {
-  // A phone's picture, at least twice as tall as wide: the whole screen, with no bars.
-  // igsi-boot gives iOS the screen's own shape, so nothing is stretched, save on screens
-  // outside the shapes iOS can draw (19.5:9 to 22.5:9).
-  *out = (ARect){0, 0, screen_width, screen_height};
-  if (!width || !height || height >= 2 * width) return;
-  // The other systems' (an iPad's, a watch's, a Mac's) keep their shape, with bars.
-  const int turned = igsi_rotated(width, height, screen_width, screen_height);
-  const int64_t w = turned ? height : width, h = turned ? width : height;
-  int fit_width = screen_width, fit_height = (int)(screen_width * h / w);
-  if (fit_height > screen_height) {
-    fit_height = screen_height;
-    fit_width = (int)(screen_height * w / h);
-  }
-  out->left = (screen_width - fit_width) / 2;
-  out->top = (screen_height - fit_height) / 2;
-  out->right = out->left + fit_width;
-  out->bottom = out->top + fit_height;
+  const struct IgsiBox box = igsi_fit_box(width, height, screen_width, screen_height, g_round);
+  *out = (ARect){box.left, box.top, box.right, box.bottom};
 }
 
 // Puts a frame's buffer (and its fence, taken) on `layer`, with its release and, where asked,
@@ -554,11 +548,11 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
   if (g_on_screen && (g_frame_width != (uint32_t)g_placed_width || g_frame_height != (uint32_t)g_placed_height)) {
     ARect source = {0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height}, dest;
     igsi_fit(g_frame_width, g_frame_height, g_screen_width, g_screen_height, &dest);
-    ASurfaceTransaction_setGeometry(
-        t, g_layer, &source, &dest,
-        igsi_rotated(g_frame_width, g_frame_height, g_screen_width, g_screen_height)
-            ? ANATIVEWINDOW_TRANSFORM_ROTATE_90
-            : 0);
+    const int turns = igsi_turns(g_frame_width, g_frame_height, g_screen_width, g_screen_height);
+    ASurfaceTransaction_setGeometry(t, g_layer, &source, &dest,
+                                    turns == 1   ? ANATIVEWINDOW_TRANSFORM_ROTATE_90
+                                    : turns == 3 ? ANATIVEWINDOW_TRANSFORM_ROTATE_270
+                                                 : 0);
     ASurfaceTransaction_setBufferTransparency(t, g_layer, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     ASurfaceTransaction_setBufferDataSpace(t, g_layer, ADATASPACE_SRGB);
     ASurfaceTransaction_setZOrder(t, g_layer, 1);

@@ -11,6 +11,14 @@ extern "C" {
 // Mac's, a TV's) on a screen held upright.
 int igsi_rotated(uint32_t width, uint32_t height, int screen_width, int screen_height);
 
+// The quarter turns, clockwise, that a picture is given on the screen: 1 as above, 3 for an
+// iPad's on a tablet whose own way up is landscape, else 0 (fit.h).
+int igsi_turns(uint32_t width, uint32_t height, int screen_width, int screen_height);
+
+// Whether the screen is a circle, as many watches' are: a picture is then small enough for its
+// corners to show. Set before igsi_link_start.
+void igsi_link_set_round(int round);
+
 // Where a picture goes on the screen.
 void igsi_fit(uint32_t width, uint32_t height, int screen_width, int screen_height, ARect* out);
 

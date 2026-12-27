@@ -67,6 +67,17 @@ cc_test_host {
     ],
 }
 
+// Where a picture goes on the screen (fit.h).
+cc_test_host {
+    name: "igsi_fit_test",
+    gtest: false,
+    srcs: ["fit_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}
+
 // The panel's modes (aod.h).
 cc_test_host {
     name: "igsi_aod_test",

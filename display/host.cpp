@@ -5,7 +5,7 @@
 // rest of the pictures and the panel's power over the panel link (kernel/hostlink.h), and
 // touches and the phone's buttons, read from evdev, go back over it. The system that runs
 // (persist.igsi.system, recovery/ui/systems.h) says what they mean: a TV takes remote keys,
-// a watch's crown is turned by the volume keys.
+// a watch's crown is turned by the volume keys, or by the crown or bezel the device has.
 //
 // The sensors iOS asks for go the same way (sensors/), as do external keyboards, mice,
 // trackpads, touchscreens, pens and controllers, and a Mac's cursor comes back (input/).
@@ -60,6 +60,7 @@
 #include "cursor.h"
 #include "extdisplay.h"
 #include "external.h"
+#include "fit.h"
 #include "layout.h"
 #include "link.h"
 #include "sensors.h"
@@ -111,6 +112,7 @@ void onPicture(uint32_t width, uint32_t height) {
     if (gPictureSize.exchange(size) != size) {
         ARect r;
         igsi_fit(width, height, gWidth, gHeight, &r);
+        // An iPad's on a landscape tablet is not on its side to who holds it: shown as it is there.
         igsi::extdisplay::picture(Rect(r.left, r.top, r.right, r.bottom),
                                   igsi_rotated(width, height, gWidth, gHeight));
     }
@@ -282,6 +284,15 @@ void watchGuest() {
     }
 }
 
+// Whether the screen is a circle. Nothing below the framework says so on every device: on the
+// image for watches a square one is taken for it. persist.igsi.round (0, 1) says otherwise.
+bool roundScreen() {
+    char value[PROP_VALUE_MAX] = "";
+    if (__system_property_get("persist.igsi.round", value) > 0) return !strcmp(value, "1");
+    __system_property_get("ro.igsi.system.default", value);
+    return !strcmp(value, "watch") && gWidth == gHeight;
+}
+
 bool openScreen(int32_t z) {
     ProcessState::self()->startThreadPool();
     sp<IBinder> flinger =
@@ -306,6 +317,7 @@ bool openScreen(int32_t z) {
     }
     gWidth = mode.resolution.getWidth();
     gHeight = mode.resolution.getHeight();
+    igsi_link_set_round(roundScreen());
 
     gClient = sp<SurfaceComposerClient>::make();
     gRoot = gClient->createSurface(String8("iDroid"), gWidth, gHeight, PIXEL_FORMAT_RGBA_8888,
@@ -341,14 +353,16 @@ bool openScreen(int32_t z) {
 // A picture of the panel link's: RGBA, on a layer of its own size scaled to the screen.
 void showPicture(const uint8_t* pixels, uint32_t width, uint32_t height) {
     const uint32_t pictureWidth = width, pictureHeight = height;
-    if (igsi_rotated(width, height, gWidth, gHeight)) {
+    if (const int turns = igsi_turns(width, height, gWidth, gHeight)) {
         // Turned here, by the CPU: these are few (the boot's, and what draws with no GPU).
         static std::vector<uint32_t> turned;
         turned.resize(size_t(width) * height);
         const uint32_t* from = reinterpret_cast<const uint32_t*>(pixels);
         for (uint32_t y = 0; y < height; y++) {
             for (uint32_t x = 0; x < width; x++) {
-                turned[size_t(x) * height + (height - 1 - y)] = from[size_t(y) * width + x];
+                const size_t to = turns == 1 ? size_t(x) * height + (height - 1 - y)
+                                             : size_t(width - 1 - x) * height + y;
+                turned[to] = from[size_t(y) * width + x];
             }
         }
         pixels = reinterpret_cast<const uint8_t*>(turned.data());
@@ -705,13 +719,10 @@ void sendTouches(Device& d, uint64_t nanos) {
                 continue;
             }
         }
-        float x = std::clamp((sx - r.left) / (r.right - r.left), 0.f, 1.f);
-        float y = std::clamp((sy - r.top) / (r.bottom - r.top), 0.f, 1.f);
-        if (igsi_rotated(size >> 32, uint32_t(size), gWidth, gHeight)) {
-            const float across = x;
-            x = y;
-            y = 1 - across;
-        }
+        float x, y;
+        igsi_fit_point(igsi_turns(size >> 32, uint32_t(size), gWidth, gHeight),
+                       std::clamp((sx - r.left) / (r.right - r.left), 0.f, 1.f),
+                       std::clamp((sy - r.top) / (r.bottom - r.top), 0.f, 1.f), &x, &y);
         const uint32_t phase = !f.down ? 2 : f.sent ? 1 : 0;  // up, move, down
         Record out[2] = {{kTime, uint32_t(nanos), uint32_t(nanos >> 32), 0, 0},
                          {kTouch, uint32_t(i), phase, 0, 0}};
@@ -722,7 +733,20 @@ void sendTouches(Device& d, uint64_t nanos) {
     }
 }
 
+// Turns the Digital Crown, by degrees; below 0 is up.
+void turnCrown(float degrees) {
+    Record r{kWheel, 0, 0, 0, 0};
+    memcpy(&r.a, &degrees, 4);
+    sendRecords(&r, 1);
+}
+
 void inputEvent(Device& d, int index, const input_event& e) {
+    // A watch's own crown or bezel, which the kernel has as a wheel (Android's
+    // RotaryEncoderInputMapper). How many steps a turn has differs: no device was tried.
+    if (e.type == EV_REL) {
+        if (is("watch") && e.code == REL_WHEEL) turnCrown(-15.f * e.value);
+        return;
+    }
     if (e.type == EV_KEY) {
         // A sleeping touchscreen's own word for a tap on it (the power HAL's
         // DOUBLE_TAP_TO_WAKE, which igsi-sleep sets under the Always-On display).
@@ -734,12 +758,7 @@ void inputEvent(Device& d, int index, const input_event& e) {
         }
         // A watch has no volume keys: these turn its crown (WatchActivity).
         if (is("watch") && (e.code == KEY_VOLUMEUP || e.code == KEY_VOLUMEDOWN)) {
-            if (e.value) {
-                Record r{kWheel, 0, 0, 0, 0};
-                const float turn = e.code == KEY_VOLUMEUP ? -30.f : 30.f;
-                memcpy(&r.a, &turn, 4);
-                sendRecords(&r, 1);
-            }
+            if (e.value) turnCrown(e.code == KEY_VOLUMEUP ? -30.f : 30.f);
             return;
         }
         // Nor has an Apple TV sound: Volume Down is Back, Volume Up is Play/Pause.
